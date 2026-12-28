@@ -61,6 +61,18 @@ mod tests {
     }
 
     #[test]
+    fn a_macs_fonts_are_known_by_their_full_names() {
+        let e = TextEngine::global();
+        let is = |a: &str, b: &str| assert_eq!(e.resolve_font_path(a), e.resolve_font_path(b), "{a}");
+        is("Menlo-Regular", "monospace");
+        is("Menlo-Bold", "monospace:bold");
+        is("SFMono-Regular", "monospace");
+        is("HelveticaNeue-Light", "sans-serif:light");
+        is(".AppleSystemUIFontBold", "sans-serif:bold");
+        assert_ne!(e.resolve_font_path("Menlo-Regular"), e.resolve_font_path("sans-serif"));
+    }
+
+    #[test]
     fn characters_a_font_lacks_are_shown_in_another() {
         let e = TextEngine::global();
         let font = e.resolve_font_path("sans-serif").unwrap();

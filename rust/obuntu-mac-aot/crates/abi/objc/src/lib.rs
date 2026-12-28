@@ -209,22 +209,22 @@ mod tests {
     use super::*;
     use std::ffi::{c_char, c_void, CString};
 
-    extern "C" fn custom_add(_obj: *mut c_void, _sel: *const c_char, a: usize, b: usize) -> *mut c_void {
+    extern "C-unwind" fn custom_add(_obj: *mut c_void, _sel: *const c_char, a: usize, b: usize) -> *mut c_void {
         (a + b) as *mut c_void
     }
 
-    extern "C" fn base_val(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn base_val(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
         100 as *mut c_void
     }
 
-    extern "C" fn sub_val(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn sub_val(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
         let sub_cls = runtime::object_getClass(obj);
         let sup = runtime::ObjcSuper { receiver: obj, super_class: sub_cls };
         let parent = runtime::objc_msgSendSuper2(&sup, sel, 0, 0, 0, 0) as usize;
         (parent + 23) as *mut c_void
     }
 
-    extern "C" fn class_magic(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn class_magic(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
         0xCAFE as *mut c_void
     }
 
@@ -550,7 +550,7 @@ mod tests {
         runtime::objc_release(inst);
     }
 
-    extern "C" fn looping_super2_imp(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn looping_super2_imp(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
         // Simulates a miswired super2 call that loops back into the same IMP on the same receiver
         let cls = runtime::object_getClass(obj);
         let sup = runtime::ObjcSuper { receiver: obj, super_class: cls };
@@ -596,7 +596,7 @@ mod tests {
     static REENTRANT_DEALLOC_COUNT: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
 
-    extern "C" fn reentrant_dealloc(obj: *mut c_void, _sel: *const c_char) {
+    extern "C-unwind" fn reentrant_dealloc(obj: *mut c_void, _sel: *const c_char) {
         REENTRANT_DEALLOC_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Simulate ARC/Swift helper retaining & releasing `self` while inside `dealloc`!
         runtime::objc_retain(obj);
@@ -684,7 +684,7 @@ mod tests {
         }
 
         // Base IMP: receives 32-byte `TestRect` by value on the x86_64 stack AND returns a 32-byte `TestRect` via sret!
-        extern "C" fn base_convert_rect(
+        extern "C-unwind" fn base_convert_rect(
             _self: *mut c_void,
             _sel: *const c_char,
             rect: TestRect,
@@ -699,7 +699,7 @@ mod tests {
             }
         }
 
-        extern "C" fn sub_convert_rect(
+        extern "C-unwind" fn sub_convert_rect(
             self_obj: *mut c_void,
             sel: *const c_char,
             rect: TestRect,
@@ -714,7 +714,7 @@ mod tests {
             out
         }
 
-        extern "C" fn sum_8_doubles(
+        extern "C-unwind" fn sum_8_doubles(
             _self: *mut c_void,
             _sel: *const c_char,
             d0: f64,
@@ -748,7 +748,7 @@ mod tests {
         let input = TestRect { x: 10.5, y: 20.25, w: 640.0, h: 480.0 };
 
         // 1. Direct `_objc_msgSend_stret` with stack `TestRect` + extra integer register arg
-        let msg_stret: extern "C" fn(*mut c_void, *const c_char, TestRect, usize) -> TestRect =
+        let msg_stret: extern "C-unwind" fn(*mut c_void, *const c_char, TestRect, usize) -> TestRect =
             unsafe { std::mem::transmute(dispatch::objc_msgSend_stret_x64_trampoline as *const () as usize) };
         let res_base = msg_stret(base_inst, conv_sel, input, 5);
         assert_eq!(res_base, TestRect { x: 15.5, y: 30.25, w: 1280.0, h: 1440.0 });
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(res_missing, TestRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
 
         // 5. All 8 XMM registers (`xmm0..xmm7`) preserved through `_objc_msgSend`, `_objc_msgSend_fpret`, and `_objc_msgSendSuper2`
-        let msg_fpret: extern "C" fn(*mut c_void, *const c_char, f64, f64, f64, f64, f64, f64, f64, f64) -> f64 =
+        let msg_fpret: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64, f64, f64, f64, f64, f64, f64) -> f64 =
             unsafe { std::mem::transmute(dispatch::objc_msgSend_fpret_x64_trampoline as *const () as usize) };
         let sum = msg_fpret(base_inst, sum_sel, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
         assert_eq!(sum, 36.0);
@@ -799,7 +799,7 @@ mod tests {
 
     #[test]
     fn method_type_encodings_are_stored_inherited_and_returned_accurately() {
-        extern "C" fn stub_imp(_self: *mut c_void, _sel: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn stub_imp(_self: *mut c_void, _sel: *const c_char) -> *mut c_void {
             std::ptr::null_mut()
         }
 
@@ -855,18 +855,18 @@ mod tests {
     static CUSTOM_RELEASE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static SELF_FREE_DEALLOC_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    extern "C" fn custom_rr_retain(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn custom_rr_retain(obj: *mut c_void, sel: *const c_char) -> *mut c_void {
         CUSTOM_RETAIN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // Simulate `[super retain]` calling NSObject's default retain without recursing.
         dispatch::nsobject_retain(obj, sel)
     }
 
-    extern "C" fn custom_rr_release(obj: *mut c_void, sel: *const c_char) {
+    extern "C-unwind" fn custom_rr_release(obj: *mut c_void, sel: *const c_char) {
         CUSTOM_RELEASE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         dispatch::nsobject_release(obj, sel);
     }
 
-    extern "C" fn self_freeing_dealloc(obj: *mut c_void, _sel: *const c_char) {
+    extern "C-unwind" fn self_freeing_dealloc(obj: *mut c_void, _sel: *const c_char) {
         SELF_FREE_DEALLOC_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         runtime::objc_destructInstance(obj);
         // Simulate `-[__SwiftValue dealloc]` freeing caller-managed storage itself.

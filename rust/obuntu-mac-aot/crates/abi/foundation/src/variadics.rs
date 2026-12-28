@@ -229,7 +229,7 @@ mod tests {
     use obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline;
 
     /// `objc_msgSend` as compiled code calls it.
-    fn send() -> unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, ...) -> *mut c_void {
+    fn send() -> unsafe extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, ...) -> *mut c_void {
         unsafe { std::mem::transmute(objc_msgSend_x64_trampoline as *const ()) }
     }
     fn class(name: &str) -> *mut c_void {

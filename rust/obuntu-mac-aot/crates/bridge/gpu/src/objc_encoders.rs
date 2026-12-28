@@ -73,11 +73,11 @@ fn valid_region(r: &MtlRegion, max_w: u32, max_h: u32) -> bool {
         && r.origin.y <= max_h.max(16384) as usize
 }
 
-extern "C" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-extern "C" fn mtl_get_label(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_get_label(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = metal_store()
         .lock()
         .unwrap()
@@ -92,7 +92,7 @@ extern "C" fn mtl_get_label(obj: *mut c_void, _: *const c_char, _: usize, _: usi
     }
 }
 
-extern "C" fn mtl_set_label(obj: *mut c_void, _: *const c_char, lbl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_set_label(obj: *mut c_void, _: *const c_char, lbl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = read_nsstring(lbl);
     metal_store().lock().unwrap().labels.insert(obj as usize, s);
     std::ptr::null_mut()
@@ -106,7 +106,7 @@ fn lend_encoder(enc: *mut c_void, command: *mut c_void) -> *mut c_void {
     crate::objc_own::lent(enc)
 }
 
-extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLRenderCommandEncoder\0".as_ptr() as *const c_char);
     let enc = objc_alloc_init(cls);
 
@@ -225,7 +225,7 @@ extern "C" fn cmd_render_encoder(obj: *mut c_void, _: *const c_char, desc_ptr: u
     lend_encoder(enc, obj)
 }
 
-extern "C" fn cmd_blit_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_blit_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLBlitCommandEncoder\0".as_ptr() as *const c_char);
     let enc = objc_alloc_init(cls);
     metal_store().lock().unwrap().blit_encoders.insert(
@@ -240,7 +240,7 @@ extern "C" fn cmd_blit_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: 
     lend_encoder(enc, obj)
 }
 
-extern "C" fn cmd_compute_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_compute_encoder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLComputeCommandEncoder\0".as_ptr() as *const c_char);
     let enc = objc_alloc_init(cls);
     metal_store().lock().unwrap().compute_encoders.insert(
@@ -257,7 +257,7 @@ extern "C" fn cmd_compute_encoder(obj: *mut c_void, _: *const c_char, _: usize, 
     lend_encoder(enc, obj)
 }
 
-extern "C" fn cmd_present_drawable(obj: *mut c_void, _: *const c_char, drawable: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_present_drawable(obj: *mut c_void, _: *const c_char, drawable: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if drawable != 0 {
         let mut st = metal_store().lock().unwrap();
         st.uses(obj as usize, drawable);
@@ -266,7 +266,7 @@ extern "C" fn cmd_present_drawable(obj: *mut c_void, _: *const c_char, drawable:
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_enqueue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_enqueue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let cb = st.command_buffers.entry(obj as usize).or_default();
     if cb.status == 0 {
@@ -275,24 +275,24 @@ extern "C" fn cmd_enqueue(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_commit(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_commit(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     commit_command_buffer(obj as usize);
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_began(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn cmd_began(obj: *mut c_void, _: *const c_char) -> f64 {
     metal_store().lock().unwrap().command_buffers.get(&(obj as usize)).map_or(0.0, |c| c.ran.0)
 }
-extern "C" fn cmd_ended(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn cmd_ended(obj: *mut c_void, _: *const c_char) -> f64 {
     metal_store().lock().unwrap().command_buffers.get(&(obj as usize)).map_or(0.0, |c| c.ran.1)
 }
 
-extern "C" fn cmd_wait_completed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_wait_completed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     wait_for_command_buffer(obj as usize);
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_add_scheduled_handler(obj: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_add_scheduled_handler(obj: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if blk != 0 {
         let copied = block_copy(blk as *const c_void) as usize;
         metal_store()
@@ -307,7 +307,7 @@ extern "C" fn cmd_add_scheduled_handler(obj: *mut c_void, _: *const c_char, blk:
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_add_completed_handler(obj: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_add_completed_handler(obj: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if blk != 0 {
         let copied = block_copy(blk as *const c_void) as usize;
         metal_store()
@@ -322,7 +322,7 @@ extern "C" fn cmd_add_completed_handler(obj: *mut c_void, _: *const c_char, blk:
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_status(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_status(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -340,17 +340,17 @@ fn add_step(cmd: *mut c_void, event: usize, step: EventStep) {
         cb.steps.push_back((cb.passes.len(), step));
     }
 }
-extern "C" fn cmd_encode_signal_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_encode_signal_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
     add_step(obj, ev, EventStep::Signal(ev, val as u64));
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_encode_wait_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_encode_wait_event(obj: *mut c_void, _: *const c_char, ev: usize, val: usize, _: usize, _: usize) -> *mut c_void {
     add_step(obj, ev, EventStep::Wait(ev, val as u64));
     std::ptr::null_mut()
 }
 
-extern "C" fn cmd_queue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cmd_queue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -362,7 +362,7 @@ extern "C" fn cmd_queue(obj: *mut c_void, _: *const c_char, _: usize, _: usize, 
 
 // ---- RenderCommandEncoder ----
 
-extern "C" fn renc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.uses(obj as usize, pso);
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
@@ -371,7 +371,7 @@ extern "C" fn renc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_dss(obj: *mut c_void, _: *const c_char, dss: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_dss(obj: *mut c_void, _: *const c_char, dss: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let ds = st.depth_stencils.get(&dss).cloned().unwrap_or_default();
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
@@ -380,7 +380,7 @@ extern "C" fn renc_set_dss(obj: *mut c_void, _: *const c_char, dss: usize, _: us
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_viewport(obj: *mut c_void, _: *const c_char, v: MtlViewport) -> *mut c_void {
+extern "C-unwind" fn renc_set_viewport(obj: *mut c_void, _: *const c_char, v: MtlViewport) -> *mut c_void {
     let fine = [v.ox, v.oy, v.w, v.h, v.znear, v.zfar].iter().all(|x| x.is_finite() && x.abs() <= 16384.0) && v.w >= 1.0 && v.h >= 1.0;
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)).filter(|_| fine) {
         let far = if v.zfar == 0.0 { 1.0 } else { (v.zfar as f32).clamp(0.0, 1.0) };
@@ -389,7 +389,7 @@ extern "C" fn renc_set_viewport(obj: *mut c_void, _: *const c_char, v: MtlViewpo
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_viewports(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_viewports(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
     if ptr >= 0x10000 && count > 0 {
         let vp = unsafe { *(ptr as *const MtlViewport) };
         renc_set_viewport(obj, std::ptr::null(), vp);
@@ -397,7 +397,7 @@ extern "C" fn renc_set_viewports(obj: *mut c_void, _: *const c_char, ptr: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_scissor(obj: *mut c_void, _: *const c_char, r: MtlScissorRect) -> *mut c_void {
+extern "C-unwind" fn renc_set_scissor(obj: *mut c_void, _: *const c_char, r: MtlScissorRect) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         if r.x < enc.width as usize && r.y < enc.height as usize && (1..=16384).contains(&r.w) && (1..=16384).contains(&r.h) {
             enc.scissor = [r.x as u32, r.y as u32, r.w as u32, r.h as u32];
@@ -406,7 +406,7 @@ extern "C" fn renc_set_scissor(obj: *mut c_void, _: *const c_char, r: MtlScissor
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_scissors(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_scissors(obj: *mut c_void, _: *const c_char, ptr: usize, count: usize, _: usize, _: usize) -> *mut c_void {
     if ptr >= 0x10000 && count > 0 {
         let sr = unsafe { *(ptr as *const MtlScissorRect) };
         renc_set_scissor(obj, std::ptr::null(), sr);
@@ -414,42 +414,42 @@ extern "C" fn renc_set_scissors(obj: *mut c_void, _: *const c_char, ptr: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_cull(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_cull(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.cull_mode = mtl_cull_and_front(mode as u32, 0).0;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fill(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fill(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.raster.lines = mode == 1;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_clip(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_clip(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.raster.clamps = mode == 1;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_winding(obj: *mut c_void, _: *const c_char, w: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_winding(obj: *mut c_void, _: *const c_char, w: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.front_face = mtl_cull_and_front(0, w as u32).1;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_depth_bias(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_depth_bias(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.depth_bias = [read_f32(0, a0), read_f32(1, a1), read_f32(2, a2)];
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_stencil_ref(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_stencil_ref(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.stencil_ref = [v as u32; 2];
     }
@@ -457,21 +457,21 @@ extern "C" fn renc_set_stencil_ref(obj: *mut c_void, _: *const c_char, v: usize,
 }
 
 /// `setStencilFrontReferenceValue:backReferenceValue:`.
-extern "C" fn renc_set_stencil_refs(obj: *mut c_void, _: *const c_char, front: usize, back: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_stencil_refs(obj: *mut c_void, _: *const c_char, front: usize, back: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.stencil_ref = [front as u32, back as u32];
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_blend_color(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_blend_color(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         enc.blend_color = [read_f32(0, a0), read_f32(1, a1), read_f32(2, a2), read_f32(3, a3)];
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
@@ -482,7 +482,7 @@ extern "C" fn renc_set_vs_buf(obj: *mut c_void, _: *const c_char, buf: usize, of
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         if let Some(BufferBind::Vk { offset, range, .. }) = enc.vs.buffers[idx].as_mut() {
@@ -495,7 +495,7 @@ extern "C" fn renc_set_vs_buf_off(obj: *mut c_void, _: *const c_char, off: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS || bytes == 0 || len == 0 { return std::ptr::null_mut(); }
     let data = unsafe { std::slice::from_raw_parts(bytes as *const u8, len.min(64 * 1024)).to_vec() };
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
@@ -504,7 +504,7 @@ extern "C" fn renc_set_vs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_TEXTURES { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let img = st.textures.get(&tex).and_then(|t| t.vk_image.clone());
@@ -514,7 +514,7 @@ extern "C" fn renc_set_vs_tex(obj: *mut c_void, _: *const c_char, tex: usize, id
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_SAMPLERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let s = st.samplers.get(&samp).cloned();
@@ -524,7 +524,7 @@ extern "C" fn renc_set_vs_samp(obj: *mut c_void, _: *const c_char, samp: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
@@ -535,7 +535,7 @@ extern "C" fn renc_set_fs_buf(obj: *mut c_void, _: *const c_char, buf: usize, of
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
         if let Some(BufferBind::Vk { offset, range, .. }) = enc.fs.buffers[idx].as_mut() {
@@ -548,7 +548,7 @@ extern "C" fn renc_set_fs_buf_off(obj: *mut c_void, _: *const c_char, off: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS || bytes == 0 || len == 0 { return std::ptr::null_mut(); }
     let data = unsafe { std::slice::from_raw_parts(bytes as *const u8, len.min(64 * 1024)).to_vec() };
     if let Some(enc) = metal_store().lock().unwrap().render_encoders.get_mut(&(obj as usize)) {
@@ -557,7 +557,7 @@ extern "C" fn renc_set_fs_bytes(obj: *mut c_void, _: *const c_char, bytes: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_TEXTURES { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let img = st.textures.get(&tex).and_then(|t| t.vk_image.clone());
@@ -567,7 +567,7 @@ extern "C" fn renc_set_fs_tex(obj: *mut c_void, _: *const c_char, tex: usize, id
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_SAMPLERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let s = st.samplers.get(&samp).cloned();
@@ -577,7 +577,7 @@ extern "C" fn renc_set_fs_samp(obj: *mut c_void, _: *const c_char, samp: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: usize, offs: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: usize, offs: usize, loc: usize, len: usize) -> *mut c_void {
     if bufs < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut binds = Vec::new();
@@ -597,7 +597,7 @@ extern "C" fn renc_set_vs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: u
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: usize, offs: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: usize, offs: usize, loc: usize, len: usize) -> *mut c_void {
     if bufs < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut binds = Vec::new();
@@ -617,7 +617,7 @@ extern "C" fn renc_set_fs_bufs_range(obj: *mut c_void, _: *const c_char, bufs: u
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_texs_range(obj: *mut c_void, _: *const c_char, texs: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_texs_range(obj: *mut c_void, _: *const c_char, texs: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
     if texs < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut imgs = Vec::new();
@@ -635,7 +635,7 @@ extern "C" fn renc_set_vs_texs_range(obj: *mut c_void, _: *const c_char, texs: u
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_texs_range(obj: *mut c_void, _: *const c_char, texs: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_texs_range(obj: *mut c_void, _: *const c_char, texs: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
     if texs < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut imgs = Vec::new();
@@ -653,7 +653,7 @@ extern "C" fn renc_set_fs_texs_range(obj: *mut c_void, _: *const c_char, texs: u
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_vs_samps_range(obj: *mut c_void, _: *const c_char, samps: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_vs_samps_range(obj: *mut c_void, _: *const c_char, samps: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
     if samps < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut ss = Vec::new();
@@ -671,7 +671,7 @@ extern "C" fn renc_set_vs_samps_range(obj: *mut c_void, _: *const c_char, samps:
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_set_fs_samps_range(obj: *mut c_void, _: *const c_char, samps: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_set_fs_samps_range(obj: *mut c_void, _: *const c_char, samps: usize, loc: usize, len: usize, _: usize) -> *mut c_void {
     if samps < 0x1000 { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let mut ss = Vec::new();
@@ -731,7 +731,7 @@ fn record_draw_call(enc_obj: usize, prim: u32, kind: DrawKind) {
     }
 }
 
-extern "C" fn renc_draw_prim_3(obj: *mut c_void, _: *const c_char, prim: usize, vstart: usize, vcount: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_draw_prim_3(obj: *mut c_void, _: *const c_char, prim: usize, vstart: usize, vcount: usize, _: usize) -> *mut c_void {
     record_draw_call(
         obj as usize,
         prim as u32,
@@ -745,7 +745,7 @@ extern "C" fn renc_draw_prim_3(obj: *mut c_void, _: *const c_char, prim: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_draw_prim_4(obj: *mut c_void, _: *const c_char, prim: usize, vstart: usize, vcount: usize, icount: usize) -> *mut c_void {
+extern "C-unwind" fn renc_draw_prim_4(obj: *mut c_void, _: *const c_char, prim: usize, vstart: usize, vcount: usize, icount: usize) -> *mut c_void {
     let instances = icount as u32;
     record_draw_call(
         obj as usize,
@@ -760,7 +760,7 @@ extern "C" fn renc_draw_prim_4(obj: *mut c_void, _: *const c_char, prim: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_draw_prim_5(
+extern "C-unwind" fn renc_draw_prim_5(
     obj: *mut c_void,
     _: *const c_char,
     prim: usize,
@@ -823,7 +823,7 @@ fn record_indexed_inner(
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_draw_indexed_5(
+extern "C-unwind" fn renc_draw_indexed_5(
     obj: *mut c_void,
     _: *const c_char,
     prim: usize,
@@ -835,7 +835,7 @@ extern "C" fn renc_draw_indexed_5(
     record_indexed_inner(obj, prim, icount, itype, ibuf, ibuf_off, 1, 0, 0)
 }
 
-extern "C" fn renc_draw_indexed_6(
+extern "C-unwind" fn renc_draw_indexed_6(
     obj: *mut c_void,
     _: *const c_char,
     prim: usize,
@@ -848,7 +848,7 @@ extern "C" fn renc_draw_indexed_6(
     record_indexed_inner(obj, prim, icount, itype, ibuf, ibuf_off, inst_count, 0, 0)
 }
 
-extern "C" fn renc_draw_indexed_8(
+extern "C-unwind" fn renc_draw_indexed_8(
     obj: *mut c_void,
     _: *const c_char,
     prim: usize,
@@ -873,7 +873,7 @@ fn trace_indirect(buf: usize, offset: usize, words: usize) {
 }
 
 /// `drawPrimitives:indirectBuffer:indirectBufferOffset:`.
-extern "C" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize, buf: usize, offset: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize, buf: usize, offset: usize, _: usize) -> *mut c_void {
     let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
     trace_indirect(buf, offset, 4);
     metal_store().lock().unwrap().uses(obj as usize, buf);
@@ -884,7 +884,7 @@ extern "C" fn renc_draw_indirect(obj: *mut c_void, _: *const c_char, prim: usize
 }
 
 /// `drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:`.
-extern "C" fn renc_draw_indexed_indirect(
+extern "C-unwind" fn renc_draw_indexed_indirect(
     obj: *mut c_void,
     _: *const c_char,
     prim: usize,
@@ -914,7 +914,7 @@ extern "C" fn renc_draw_indexed_indirect(
     std::ptr::null_mut()
 }
 
-extern "C" fn renc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn renc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     if let Some(enc) = st.render_encoders.get_mut(&(obj as usize)) {
         if enc.ended {
@@ -945,7 +945,7 @@ extern "C" fn renc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
 
 // ---- BlitCommandEncoder ----
 
-extern "C" fn benc_copy_buf_to_buf(
+extern "C-unwind" fn benc_copy_buf_to_buf(
     obj: *mut c_void,
     _: *const c_char,
     src: usize,
@@ -977,7 +977,7 @@ extern "C" fn benc_copy_buf_to_buf(
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_copy_tex_to_tex_simple(obj: *mut c_void, _: *const c_char, src: usize, dst: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn benc_copy_tex_to_tex_simple(obj: *mut c_void, _: *const c_char, src: usize, dst: usize, _: usize, _: usize) -> *mut c_void {
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-blit] copyFromTexture:toTexture: src=0x{:x} dst=0x{:x}", src, dst);
     }
@@ -1002,7 +1002,7 @@ extern "C" fn benc_copy_tex_to_tex_simple(obj: *mut c_void, _: *const c_char, sr
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_copy_tex_to_tex_sl(obj: *mut c_void, _: *const c_char, src: usize, src_slice: usize, src_level: usize, dst: usize) -> *mut c_void {
+extern "C-unwind" fn benc_copy_tex_to_tex_sl(obj: *mut c_void, _: *const c_char, src: usize, src_slice: usize, src_level: usize, dst: usize) -> *mut c_void {
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         eprintln!("[metal-blit] copyFromTexture:slice:level:toTexture: src=0x{:x} dst=0x{:x}", src, dst);
     }
@@ -1027,7 +1027,7 @@ extern "C" fn benc_copy_tex_to_tex_sl(obj: *mut c_void, _: *const c_char, src: u
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_copy_tex_to_tex_9(
+extern "C-unwind" fn benc_copy_tex_to_tex_9(
     obj: *mut c_void,
     _: *const c_char,
     src: usize,
@@ -1097,7 +1097,7 @@ extern "C" fn benc_copy_tex_to_tex_9(
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_copy_buf_to_tex(
+extern "C-unwind" fn benc_copy_buf_to_tex(
     obj: *mut c_void,
     _: *const c_char,
     src_buf: usize,
@@ -1147,7 +1147,7 @@ extern "C" fn benc_copy_buf_to_tex(
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_copy_tex_to_buf(
+extern "C-unwind" fn benc_copy_tex_to_buf(
     obj: *mut c_void,
     _: *const c_char,
     src_tex: usize,
@@ -1189,7 +1189,7 @@ extern "C" fn benc_copy_tex_to_buf(
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_fill_buffer(obj: *mut c_void, _: *const c_char, buf: usize, loc: usize, len: usize, val: usize) -> *mut c_void {
+extern "C-unwind" fn benc_fill_buffer(obj: *mut c_void, _: *const c_char, buf: usize, loc: usize, len: usize, val: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.uses(obj as usize, buf);
     if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
@@ -1203,7 +1203,7 @@ extern "C" fn benc_fill_buffer(obj: *mut c_void, _: *const c_char, buf: usize, l
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_gen_mipmaps(obj: *mut c_void, _: *const c_char, tex: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn benc_gen_mipmaps(obj: *mut c_void, _: *const c_char, tex: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.uses(obj as usize, tex);
     if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
@@ -1212,7 +1212,7 @@ extern "C" fn benc_gen_mipmaps(obj: *mut c_void, _: *const c_char, tex: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn benc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn benc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     if let Some(enc) = st.blit_encoders.get_mut(&(obj as usize)) {
         if enc.ended {
@@ -1237,7 +1237,7 @@ extern "C" fn benc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
 
 // ---- ComputeCommandEncoder ----
 
-extern "C" fn cenc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.uses(obj as usize, pso);
     if let Some(enc) = st.compute_encoders.get_mut(&(obj as usize)) {
@@ -1246,7 +1246,7 @@ extern "C" fn cenc_set_pipeline(obj: *mut c_void, _: *const c_char, pso: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_set_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let bind = make_buffer_bind(&st, buf, off);
@@ -1257,7 +1257,7 @@ extern "C" fn cenc_set_buf(obj: *mut c_void, _: *const c_char, buf: usize, off: 
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_set_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_buf_off(obj: *mut c_void, _: *const c_char, off: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS { return std::ptr::null_mut(); }
     if let Some(enc) = metal_store().lock().unwrap().compute_encoders.get_mut(&(obj as usize)) {
         if let Some(BufferBind::Vk { offset, range, .. }) = enc.bindings.buffers[idx].as_mut() {
@@ -1270,7 +1270,7 @@ extern "C" fn cenc_set_buf_off(obj: *mut c_void, _: *const c_char, off: usize, i
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_set_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, len: usize, idx: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_BUFFERS || bytes == 0 || len == 0 { return std::ptr::null_mut(); }
     let data = unsafe { std::slice::from_raw_parts(bytes as *const u8, len.min(64 * 1024)).to_vec() };
     if let Some(enc) = metal_store().lock().unwrap().compute_encoders.get_mut(&(obj as usize)) {
@@ -1279,7 +1279,7 @@ extern "C" fn cenc_set_bytes(obj: *mut c_void, _: *const c_char, bytes: usize, l
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_set_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_TEXTURES { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let img = st.textures.get(&tex).and_then(|t| t.vk_image.clone());
@@ -1289,7 +1289,7 @@ extern "C" fn cenc_set_tex(obj: *mut c_void, _: *const c_char, tex: usize, idx: 
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_set_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_set_samp(obj: *mut c_void, _: *const c_char, samp: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if idx >= MAX_STAGE_SAMPLERS { return std::ptr::null_mut(); }
     let mut st = metal_store().lock().unwrap();
     let s = st.samplers.get(&samp).cloned();
@@ -1324,14 +1324,14 @@ fn record_dispatch(obj: *mut c_void, groups: Groups, group: [u32; 3], grid: [u32
 const WHOLE: [u32; 3] = [crate::msl_spirv::WHOLE_GROUPS; 3];
 
 /// `dispatchThreadgroups:threadsPerThreadgroup:`.
-extern "C" fn cenc_dispatch_groups(obj: *mut c_void, _: *const c_char, groups: MtlSize, group: MtlSize) -> *mut c_void {
+extern "C-unwind" fn cenc_dispatch_groups(obj: *mut c_void, _: *const c_char, groups: MtlSize, group: MtlSize) -> *mut c_void {
     record_dispatch(obj, Groups::Direct(sizes(groups)), sizes(group), WHOLE);
     std::ptr::null_mut()
 }
 
 /// `dispatchThreads:threadsPerThreadgroup:`: a grid of threads, not necessarily a whole
 /// number of threadgroups.
-extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, grid: MtlSize, group: MtlSize) -> *mut c_void {
+extern "C-unwind" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, grid: MtlSize, group: MtlSize) -> *mut c_void {
     let (grid, group) = (sizes(grid), sizes(group));
     if group.contains(&0) {
         return std::ptr::null_mut();
@@ -1343,7 +1343,7 @@ extern "C" fn cenc_dispatch_threads(obj: *mut c_void, _: *const c_char, grid: Mt
 }
 
 /// `dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:`.
-extern "C" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: usize, offset: usize, group: MtlSize) -> *mut c_void {
+extern "C-unwind" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: usize, offset: usize, group: MtlSize) -> *mut c_void {
     metal_store().lock().unwrap().uses(obj as usize, buf);
     let arguments = metal_store().lock().unwrap().buffers.get(&buf).map(|b| b.vk_buffer()).unwrap_or(0);
     if arguments != 0 {
@@ -1352,7 +1352,7 @@ extern "C" fn cenc_dispatch_indirect(obj: *mut c_void, _: *const c_char, buf: us
     std::ptr::null_mut()
 }
 
-extern "C" fn cenc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cenc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     if let Some(enc) = st.compute_encoders.get_mut(&(obj as usize)) {
         if enc.ended {
@@ -1377,43 +1377,43 @@ extern "C" fn cenc_end_encoding(obj: *mut c_void, _: *const c_char, _: usize, _:
 
 // ---- ObuntuMTLTexture ----
 
-extern "C" fn tex_width(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_width(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.width as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_height(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_height(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.height as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_depth(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_depth(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.depth as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.pixel_format as usize).unwrap_or(80) as *mut c_void
 }
-extern "C" fn tex_mip_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_mip_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.mipmap_level_count as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.texture_type as usize).unwrap_or(2) as *mut c_void
 }
-extern "C" fn tex_sample_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_sample_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.sample_count as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_array_len(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_array_len(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.array_length as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn tex_usage(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_usage(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.usage as usize).unwrap_or(5) as *mut c_void
 }
-extern "C" fn tex_storage_mode(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_storage_mode(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.desc.storage_mode as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn tex_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.parent_texture).unwrap_or(0) as *mut c_void
 }
-extern "C" fn tex_iosurface(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_iosurface(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.iosurface_ptr).unwrap_or(0) as *mut c_void
 }
-extern "C" fn tex_iosurface_plane(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_iosurface_plane(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().textures.get(&(obj as usize)).map(|t| t.iosurface_plane).unwrap_or(0) as *mut c_void
 }
 
@@ -1500,14 +1500,14 @@ pub(crate) fn fill_texture(t: *mut c_void, w: u32, h: u32, from: usize, row: usi
     upload_tex_region_common(t, 0, 0, w, h, 0, 0, from, row);
 }
 
-extern "C" fn tex_replace_region(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, bytes: usize, bpr: usize) -> *mut c_void {
+extern "C-unwind" fn tex_replace_region(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, bytes: usize, bpr: usize) -> *mut c_void {
     if let Some([x, y, w, h]) = region_in(obj, &r) {
         upload_tex_region_common(obj, x, y, w, h, mip as u32, 0, bytes, bpr);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn tex_replace_region_slice(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, slice: usize, bytes: usize, bpr: usize, _bpi: usize) -> *mut c_void {
+extern "C-unwind" fn tex_replace_region_slice(obj: *mut c_void, _: *const c_char, r: MtlRegion, mip: usize, slice: usize, bytes: usize, bpr: usize, _bpi: usize) -> *mut c_void {
     if let Some([x, y, w, h]) = region_in(obj, &r) {
         upload_tex_region_common(obj, x, y, w, h, mip as u32, slice as u32, bytes, bpr);
     }
@@ -1570,21 +1570,21 @@ fn download_tex_region_common(
     }
 }
 
-extern "C" fn tex_get_bytes(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, r: MtlRegion, mip: usize) -> *mut c_void {
+extern "C-unwind" fn tex_get_bytes(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, r: MtlRegion, mip: usize) -> *mut c_void {
     if let Some([x, y, w, h]) = region_in(obj, &r) {
         download_tex_region_common(obj, to, bpr, x, y, w, h, mip as u32, 0);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn tex_get_bytes_slice(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, _bpi: usize, r: MtlRegion, mip: usize, slice: usize) -> *mut c_void {
+extern "C-unwind" fn tex_get_bytes_slice(obj: *mut c_void, _: *const c_char, to: usize, bpr: usize, _bpi: usize, r: MtlRegion, mip: usize, slice: usize) -> *mut c_void {
     if let Some([x, y, w, h]) = region_in(obj, &r) {
         download_tex_region_common(obj, to, bpr, x, y, w, h, mip as u32, slice as u32);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn tex_new_view(obj: *mut c_void, _: *const c_char, pixel_fmt: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tex_new_view(obj: *mut c_void, _: *const c_char, pixel_fmt: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLTexture\0".as_ptr() as *const c_char);
     let view_obj = objc_alloc_init(cls);
     let mut st = metal_store().lock().unwrap();
@@ -1619,20 +1619,20 @@ extern "C" fn tex_new_view(obj: *mut c_void, _: *const c_char, pixel_fmt: usize,
 
 // ---- CAMetalLayer & ObuntuCAMetalDrawable ----
 
-pub extern "C" fn mtl_layer_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+pub extern "C-unwind" fn mtl_layer_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let (w, h) = (read_f64(0, a0).round().max(1.0) as u32, read_f64(1, a1).round().max(1.0) as u32);
     metal_store().lock().unwrap().layer_sizes.insert(obj as usize, (w, h));
     std::ptr::null_mut()
 }
 
-pub extern "C" fn mtl_layer_set_pixel_format(obj: *mut c_void, _: *const c_char, fmt: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+pub extern "C-unwind" fn mtl_layer_set_pixel_format(obj: *mut c_void, _: *const c_char, fmt: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if fmt != 0 {
         metal_store().lock().unwrap().layer_formats.insert(obj as usize, fmt as u32);
     }
     std::ptr::null_mut()
 }
 
-pub extern "C" fn mtl_layer_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+pub extern "C-unwind" fn mtl_layer_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -1642,7 +1642,7 @@ pub extern "C" fn mtl_layer_pixel_format(obj: *mut c_void, _: *const c_char, _: 
         .unwrap_or(80) as *mut c_void
 }
 
-pub extern "C" fn mtl_layer_next_drawable(layer: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+pub extern "C-unwind" fn mtl_layer_next_drawable(layer: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let layer_ptr = layer as usize;
     // The layer is asked without the store, which it needs to answer.
     let known = metal_store().lock().unwrap().layer_formats.get(&layer_ptr).copied();
@@ -1691,7 +1691,7 @@ pub extern "C" fn mtl_layer_next_drawable(layer: *mut c_void, _: *const c_char, 
     crate::objc_own::lent(drw_obj)
 }
 
-extern "C" fn drawable_texture(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn drawable_texture(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -1701,7 +1701,7 @@ extern "C" fn drawable_texture(obj: *mut c_void, _: *const c_char, _: usize, _: 
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn drawable_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn drawable_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -1711,7 +1711,7 @@ extern "C" fn drawable_layer(obj: *mut c_void, _: *const c_char, _: usize, _: us
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn drawable_id(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn drawable_id(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -1721,14 +1721,14 @@ extern "C" fn drawable_id(obj: *mut c_void, _: *const c_char, _: usize, _: usize
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn drawable_present(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn drawable_present(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     present_drawable_obj(obj as usize);
     std::ptr::null_mut()
 }
 
 // ---- Method Registration ----
 
-fn add_m(c: *mut ObjcClass, sel: &str, f: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
+fn add_m(c: *mut ObjcClass, sel: &str, f: extern "C-unwind" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
     class_addMethod(c, intern_sel(sel), f as *const c_void, std::ptr::null());
 }
 
@@ -1736,7 +1736,7 @@ fn add_m_raw(c: *mut ObjcClass, sel: &str, imp: *const c_void) {
     class_addMethod(c, intern_sel(sel), imp, std::ptr::null());
 }
 
-pub fn register_command_buffer_methods(c: *mut ObjcClass, dev_fn: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
+pub fn register_command_buffer_methods(c: *mut ObjcClass, dev_fn: extern "C-unwind" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
     for (sel, f) in [("GPUStartTime", cmd_began as *const c_void), ("GPUEndTime", cmd_ended as *const c_void), ("kernelStartTime", cmd_began as *const c_void), ("kernelEndTime", cmd_ended as *const c_void)] {
         obuntu_abi_objc::runtime::class_addMethod(c, intern_sel(sel), f, c"d16@0:8".as_ptr());
     }
@@ -1865,7 +1865,7 @@ pub fn register_compute_encoder_methods(c: *mut ObjcClass) {
     add_m(c, "setLabel:", mtl_set_label);
 }
 
-pub fn register_texture_methods(c: *mut ObjcClass, dev_fn: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
+pub fn register_texture_methods(c: *mut ObjcClass, dev_fn: extern "C-unwind" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
     add_m(c, "width", tex_width);
     add_m(c, "height", tex_height);
     add_m(c, "depth", tex_depth);

@@ -251,13 +251,13 @@ fn reveal(paths: Vec<PathBuf>) -> bool {
 
 // --- Methods ---
 
-extern "C" fn open_url(_: Id, _: Sel, url: Id) -> bool {
+extern "C-unwind" fn open_url(_: Id, _: Sel, url: Id) -> bool {
     open_item(address(url))
 }
-extern "C" fn open_file(_: Id, _: Sel, path: Id) -> bool {
+extern "C-unwind" fn open_file(_: Id, _: Sel, path: Id) -> bool {
     open_item(path_of(path).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()))
 }
-extern "C" fn open_file_with(_: Id, _: Sel, path: Id, application: Id) -> bool {
+extern "C-unwind" fn open_file_with(_: Id, _: Sel, path: Id, application: Id) -> bool {
     let Some(path) = path_of(path) else { return false };
     let request = Request {
         application: path_of(application),
@@ -266,16 +266,16 @@ extern "C" fn open_file_with(_: Id, _: Sel, path: Id, application: Id) -> bool {
     };
     request.open(|_| {})
 }
-extern "C" fn open_url_configured(_: Id, _: Sel, url: Id, configuration: Id, completion: Id) {
+extern "C-unwind" fn open_url_configured(_: Id, _: Sel, url: Id, configuration: Id, completion: Id) {
     let request = Request { items: address(url).into_iter().collect(), ..Default::default() };
     open_with_completion(configured(request, configuration), completion);
 }
-extern "C" fn open_urls_with(_: Id, _: Sel, urls: Id, application: Id, configuration: Id, completion: Id) {
+extern "C-unwind" fn open_urls_with(_: Id, _: Sel, urls: Id, application: Id, configuration: Id, completion: Id) {
     let items = nsarray_to_vec(urls).unwrap_or_default().into_iter().filter_map(address).collect();
     let request = Request { application: path_of(application), items, ..Default::default() };
     open_with_completion(configured(request, configuration), completion);
 }
-extern "C" fn open_application(_: Id, _: Sel, application: Id, configuration: Id, completion: Id) {
+extern "C-unwind" fn open_application(_: Id, _: Sel, application: Id, configuration: Id, completion: Id) {
     let request = Request { application: path_of(application), ..Default::default() };
     open_with_completion(configured(request, configuration), completion);
 }
@@ -289,26 +289,26 @@ fn list(path: Option<PathBuf>) -> Id {
 fn opener(url: Id) -> Option<PathBuf> {
     application_for(&kind_of(&address(url)?, path_of(url).as_deref())?)
 }
-extern "C" fn application_to_open(_: Id, _: Sel, url: Id) -> Id {
+extern "C-unwind" fn application_to_open(_: Id, _: Sel, url: Id) -> Id {
     url_or_nil(opener(url))
 }
-extern "C" fn applications_to_open(_: Id, _: Sel, url: Id) -> Id {
+extern "C-unwind" fn applications_to_open(_: Id, _: Sel, url: Id) -> Id {
     list(opener(url))
 }
-extern "C" fn application_with_identifier(_: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn application_with_identifier(_: Id, _: Sel, id: Id) -> Id {
     url_or_nil(text(id).and_then(|id| application_with_id(&id)))
 }
-extern "C" fn applications_with_identifier(_: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn applications_with_identifier(_: Id, _: Sel, id: Id) -> Id {
     list(text(id).and_then(|id| application_with_id(&id)))
 }
-extern "C" fn application_to_open_type(_: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn application_to_open_type(_: Id, _: Sel, kind: Id) -> Id {
     if kind.is_null() {
         return kind;
     }
     let mime = text(send(kind, "preferredMIMEType", std::ptr::null_mut()));
     url_or_nil(mime.and_then(|m| application_for(&m)))
 }
-extern "C" fn full_path_for_application(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn full_path_for_application(_: Id, _: Sel, name: Id) -> Id {
     let Some(name) = text(name) else { return std::ptr::null_mut() };
     let name = name.strip_suffix(".app").unwrap_or(&name).to_owned();
     let entries = entry_folders().into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten();
@@ -316,15 +316,15 @@ extern "C" fn full_path_for_application(_: Id, _: Sel, name: Id) -> Id {
     bundle.map_or(std::ptr::null_mut(), |b| objc_autorelease(nsstring_from_str(&b.to_string_lossy())))
 }
 
-extern "C" fn select_file(_: Id, _: Sel, path: Id, root: Id) -> bool {
+extern "C-unwind" fn select_file(_: Id, _: Sel, path: Id, root: Id) -> bool {
     reveal(path_of(path).or_else(|| path_of(root)).into_iter().collect())
 }
-extern "C" fn select_urls(_: Id, _: Sel, urls: Id) {
+extern "C-unwind" fn select_urls(_: Id, _: Sel, urls: Id) {
     reveal(nsarray_to_vec(urls).unwrap_or_default().into_iter().filter_map(path_of).collect());
 }
 
 /// Moves files to the trash, then calls the block with where each went and any error.
-extern "C" fn recycle(_: Id, _: Sel, urls: Id, completion: Id) {
+extern "C-unwind" fn recycle(_: Id, _: Sel, urls: Id, completion: Id) {
     let files: Vec<PathBuf> = nsarray_to_vec(urls).unwrap_or_default().into_iter().filter_map(path_of).collect();
     let block = if completion.is_null() { 0 } else { block_copy(completion) as usize };
     std::thread::spawn(move || {
@@ -389,18 +389,18 @@ fn set_default(application: Id, kind: Option<String>, completion: Id) {
         call_block(completion as usize, &[error as u64]);
     }
 }
-extern "C" fn set_default_for_scheme(_: Id, _: Sel, application: Id, scheme: Id, completion: Id) {
+extern "C-unwind" fn set_default_for_scheme(_: Id, _: Sel, application: Id, scheme: Id, completion: Id) {
     set_default(application, text(scheme).map(|s| format!("x-scheme-handler/{}", s.to_ascii_lowercase())), completion);
 }
-extern "C" fn set_default_for_file(_: Id, _: Sel, application: Id, file: Id, completion: Id) {
+extern "C-unwind" fn set_default_for_file(_: Id, _: Sel, application: Id, file: Id, completion: Id) {
     set_default(application, address(file).and_then(|a| kind_of(&a, path_of(file).as_deref())), completion);
 }
-extern "C" fn set_default_for_type(_: Id, _: Sel, application: Id, kind: Id, completion: Id) {
+extern "C-unwind" fn set_default_for_type(_: Id, _: Sel, application: Id, kind: Id, completion: Id) {
     let mime = if kind.is_null() { None } else { text(send(kind, "preferredMIMEType", std::ptr::null_mut())) };
     set_default(application, mime, completion);
 }
 
-extern "C" fn is_file_package(_: Id, _: Sel, path: Id) -> bool {
+extern "C-unwind" fn is_file_package(_: Id, _: Sel, path: Id) -> bool {
     path_of(path).is_some_and(|p| obuntu_abi_foundation::uttypes::is_package(&p))
 }
 
@@ -426,7 +426,7 @@ fn bundle_icon(bundle: &Path) -> Option<PathBuf> {
     }
     Some(bundle.join("Contents/Resources").join(name)).filter(|p| p.is_file())
 }
-extern "C" fn icon_for_file(_: Id, _: Sel, path: Id) -> Id {
+extern "C-unwind" fn icon_for_file(_: Id, _: Sel, path: Id) -> Id {
     let Some(path) = path_of(path) else { return themed_icon(&["text-x-generic"]) };
     if let Some(icon) = bundle_icon(&path).filter(|_| is_bundle(&path)) {
         return picture(&icon);
@@ -437,7 +437,7 @@ extern "C" fn icon_for_file(_: Id, _: Sel, path: Id) -> Id {
     names.push(if path.is_dir() { "folder" } else { "text-x-generic" });
     themed_icon(&names)
 }
-extern "C" fn icon_for_type(_: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn icon_for_type(_: Id, _: Sel, kind: Id) -> Id {
     let mime = if kind.is_null() { None } else { text(send(kind, "preferredMIMEType", std::ptr::null_mut())) };
     let Some(mime) = mime else { return themed_icon(&["text-x-generic"]) };
     let general = format!("{}-x-generic", mime.split('/').next().unwrap_or_default());
@@ -449,10 +449,10 @@ fn type_named(kind: Id) -> Option<String> {
     use obuntu_abi_foundation::uttypes;
     uttypes::id_of(kind).or_else(|| text(kind).and_then(|t| if t.contains('.') { Some(t) } else { uttypes::for_extension(&t) }))
 }
-extern "C" fn icon_for_file_type(this: Id, s: Sel, kind: Id) -> Id {
+extern "C-unwind" fn icon_for_file_type(this: Id, s: Sel, kind: Id) -> Id {
     icon_for_type(this, s, type_named(kind).map_or(std::ptr::null_mut(), |t| obuntu_abi_foundation::uttypes::uttype(&t)))
 }
-extern "C" fn type_of_file(_: Id, _: Sel, path: Id, error: *mut Id) -> Id {
+extern "C-unwind" fn type_of_file(_: Id, _: Sel, path: Id, error: *mut Id) -> Id {
     use obuntu_abi_foundation::support;
     match path_of(path).and_then(|p| obuntu_abi_foundation::uttypes::of_file(&p)) {
         Some(t) => support::text(&t),
@@ -466,27 +466,27 @@ extern "C" fn type_of_file(_: Id, _: Sel, path: Id, error: *mut Id) -> Id {
         }
     }
 }
-extern "C" fn type_conforms(_: Id, _: Sel, a: Id, b: Id) -> bool {
+extern "C-unwind" fn type_conforms(_: Id, _: Sel, a: Id, b: Id) -> bool {
     matches!((text(a), text(b)), (Some(a), Some(b)) if obuntu_abi_foundation::uttypes::conforms(&a, &b))
 }
-extern "C" fn ending_of_type(_: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn ending_of_type(_: Id, _: Sel, kind: Id) -> Id {
     use obuntu_abi_foundation::{support, uttypes};
     let e = text(kind).and_then(|k| uttypes::tags(&k, uttypes::EXTENSION).into_iter().next());
     e.map_or(std::ptr::null_mut(), |e| support::text(&e))
 }
-extern "C" fn ending_is_of(_: Id, _: Sel, ending: Id, kind: Id) -> bool {
+extern "C-unwind" fn ending_is_of(_: Id, _: Sel, ending: Id, kind: Id) -> bool {
     use obuntu_abi_foundation::uttypes;
     matches!((text(ending), text(kind)), (Some(e), Some(k)) if uttypes::tags(&k, uttypes::EXTENSION).iter().any(|t| t.eq_ignore_ascii_case(&e)))
 }
-extern "C" fn description_of_type(_: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn description_of_type(_: Id, _: Sel, kind: Id) -> Id {
     use obuntu_abi_foundation::{support, uttypes};
     text(kind).map_or(std::ptr::null_mut(), |k| support::send(uttypes::uttype(&k), "localizedDescription", &[]))
 }
 
 /// The desktop sees changes to files by itself.
-extern "C" fn note_file_system_changed(_: Id, _: Sel, _: Id) {}
+extern "C-unwind" fn note_file_system_changed(_: Id, _: Sel, _: Id) {}
 
-extern "C" fn new_configuration(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn new_configuration(class: Id, _: Sel) -> Id {
     objc_autorelease(send(send(class, "alloc", std::ptr::null_mut()), "init", std::ptr::null_mut()))
 }
 

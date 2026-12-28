@@ -33,8 +33,8 @@ struct Api {
     next: unsafe extern "C" fn(Object) -> Object,
     item_text: unsafe extern "C" fn(Object, *const c_char) -> *const c_char,
     item_float: unsafe extern "C" fn(Object, *const c_char) -> f32,
-    set_float: unsafe extern "C" fn(*mut c_void, *const c_char, f32),
-    get_float: unsafe extern "C" fn(*mut c_void, *const c_char, f32) -> f32,
+    set_float: unsafe extern "C-unwind" fn(*mut c_void, *const c_char, f32),
+    get_float: unsafe extern "C-unwind" fn(*mut c_void, *const c_char, f32) -> f32,
 }
 
 pub struct Voice {

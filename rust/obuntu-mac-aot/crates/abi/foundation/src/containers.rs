@@ -33,35 +33,35 @@ fn set_sort(this: Id, key: Id, ascending: bool, selector: Sel, comparator: Id) -
     with::<Sort, _>(this, |s| *s = Sort { key: string(key), ascending, selector: selector as usize, comparator: Held::new(block) });
     this
 }
-extern "C" fn sort_init(this: Id, _: Sel, key: Id, ascending: bool) -> Id {
+extern "C-unwind" fn sort_init(this: Id, _: Sel, key: Id, ascending: bool) -> Id {
     set_sort(this, key, ascending, std::ptr::null(), NIL)
 }
-extern "C" fn sort_init_selector(this: Id, _: Sel, key: Id, ascending: bool, selector: Sel) -> Id {
+extern "C-unwind" fn sort_init_selector(this: Id, _: Sel, key: Id, ascending: bool, selector: Sel) -> Id {
     set_sort(this, key, ascending, selector, NIL)
 }
-extern "C" fn sort_init_comparator(this: Id, _: Sel, key: Id, ascending: bool, comparator: Id) -> Id {
+extern "C-unwind" fn sort_init_comparator(this: Id, _: Sel, key: Id, ascending: bool, comparator: Id) -> Id {
     set_sort(this, key, ascending, std::ptr::null(), comparator)
 }
-extern "C" fn sort_make(class: Id, _: Sel, key: Id, ascending: bool) -> Id {
+extern "C-unwind" fn sort_make(class: Id, _: Sel, key: Id, ascending: bool) -> Id {
     set_sort(make(class, Sort::default()), key, ascending, std::ptr::null(), NIL)
 }
-extern "C" fn sort_make_selector(class: Id, _: Sel, key: Id, ascending: bool, selector: Sel) -> Id {
+extern "C-unwind" fn sort_make_selector(class: Id, _: Sel, key: Id, ascending: bool, selector: Sel) -> Id {
     set_sort(make(class, Sort::default()), key, ascending, selector, NIL)
 }
-extern "C" fn sort_make_comparator(class: Id, _: Sel, key: Id, ascending: bool, comparator: Id) -> Id {
+extern "C-unwind" fn sort_make_comparator(class: Id, _: Sel, key: Id, ascending: bool, comparator: Id) -> Id {
     set_sort(make(class, Sort::default()), key, ascending, std::ptr::null(), comparator)
 }
-extern "C" fn sort_key(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sort_key(this: Id, _: Sel) -> Id {
     sort_of(this).0.map_or(NIL, |k| text(&k))
 }
-extern "C" fn sort_ascending(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn sort_ascending(this: Id, _: Sel) -> bool {
     sort_of(this).1
 }
-extern "C" fn sort_selector(this: Id, _: Sel) -> Sel {
+extern "C-unwind" fn sort_selector(this: Id, _: Sel) -> Sel {
     let (_, _, s, block) = sort_of(this);
     if s == 0 && block.get().is_null() { obuntu_abi_objc::selector::intern_sel("compare:") } else { s as Sel }
 }
-extern "C" fn sort_comparator(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sort_comparator(this: Id, _: Sel) -> Id {
     sort_of(this).3.get()
 }
 extern "C-unwind" fn sort_compare(this: Id, _: Sel, a: Id, b: Id) -> isize {
@@ -84,7 +84,7 @@ extern "C-unwind" fn sort_compare(this: Id, _: Sel, a: Id, b: Id) -> isize {
     };
     if ascending { order.signum() } else { -order.signum() }
 }
-extern "C" fn sort_reversed(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sort_reversed(this: Id, _: Sel) -> Id {
     let (key, ascending, selector, comparator) = sort_of(this);
     make(class("NSSortDescriptor"), Sort { key, ascending: !ascending, selector, comparator })
 }
@@ -123,55 +123,55 @@ fn put(this: Id, items: &[Id]) -> Id {
     }
     this
 }
-extern "C" fn os_empty(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn os_empty(class: Id, _: Sel) -> Id {
     new_set(class, &[])
 }
-extern "C" fn os_one(class: Id, _: Sel, o: Id) -> Id {
+extern "C-unwind" fn os_one(class: Id, _: Sel, o: Id) -> Id {
     new_set(class, &[o])
 }
-extern "C" fn os_from(class: Id, _: Sel, all: Id) -> Id {
+extern "C-unwind" fn os_from(class: Id, _: Sel, all: Id) -> Id {
     new_set(class, &members(all).unwrap_or_default())
 }
-extern "C" fn os_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn os_init(this: Id, _: Sel) -> Id {
     put(this, &[])
 }
-extern "C" fn os_init_with(this: Id, _: Sel, all: Id) -> Id {
+extern "C-unwind" fn os_init_with(this: Id, _: Sel, all: Id) -> Id {
     put(this, &members(all).unwrap_or_default())
 }
-extern "C" fn os_init_one(this: Id, _: Sel, o: Id) -> Id {
+extern "C-unwind" fn os_init_one(this: Id, _: Sel, o: Id) -> Id {
     put(this, &[o])
 }
-extern "C" fn os_init_counted(this: Id, _: Sel, objects: *const Id, count: usize) -> Id {
+extern "C-unwind" fn os_init_counted(this: Id, _: Sel, objects: *const Id, count: usize) -> Id {
     put(this, if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(objects, count) } })
 }
-extern "C" fn os_array(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn os_array(this: Id, _: Sel) -> Id {
     array(members(this).unwrap_or_default())
 }
-extern "C" fn os_set(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn os_set(this: Id, _: Sel) -> Id {
     send(class("NSSet"), "setWithArray:", &[os_array(this, std::ptr::null()) as usize])
 }
-extern "C" fn os_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn os_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(new_set(class("NSOrderedSet"), &members(this).unwrap_or_default()))
 }
-extern "C" fn os_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn os_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(new_set(class("NSMutableOrderedSet"), &members(this).unwrap_or_default()))
 }
-extern "C" fn os_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn os_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSOrderedSet") && {
         let (a, b) = (members(this).unwrap_or_default(), members(other).unwrap_or_default());
         a.len() == b.len() && a.iter().zip(&b).all(|(&x, &y)| objc_objects_equal(x, y))
     }
 }
-extern "C" fn os_reversed(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn os_reversed(this: Id, _: Sel) -> Id {
     let mut v = members(this).unwrap_or_default();
     v.reverse();
     new_set(class("NSOrderedSet"), &v)
 }
-extern "C" fn os_objects_at(this: Id, _: Sel, indexes: Id) -> Id {
+extern "C-unwind" fn os_objects_at(this: Id, _: Sel, indexes: Id) -> Id {
     let v = members(this).unwrap_or_default();
     array(indexes_of(indexes).into_iter().filter_map(|i| v.get(i).copied()).collect())
 }
-extern "C" fn os_add(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn os_add(this: Id, _: Sel, o: Id) {
     if !o.is_null() && !asks(this, "containsObject:", &[o as usize]) {
         put_at(this, usize::MAX, o);
     }
@@ -183,20 +183,20 @@ fn put_at(this: Id, at: usize, o: Id) {
         v.insert(at, objc_retain(o) as usize);
     }
 }
-extern "C" fn os_insert(this: Id, _: Sel, o: Id, at: usize) {
+extern "C-unwind" fn os_insert(this: Id, _: Sel, o: Id, at: usize) {
     if !o.is_null() && !asks(this, "containsObject:", &[o as usize]) {
         put_at(this, at, o);
     }
 }
-extern "C" fn os_add_all(this: Id, s: Sel, all: Id) {
+extern "C-unwind" fn os_add_all(this: Id, s: Sel, all: Id) {
     members(all).unwrap_or_default().into_iter().for_each(|o| os_add(this, s, o));
 }
-extern "C" fn os_minus(this: Id, _: Sel, all: Id) {
+extern "C-unwind" fn os_minus(this: Id, _: Sel, all: Id) {
     let gone = members(all).unwrap_or_default();
     let kept: Vec<Id> = members(this).unwrap_or_default().into_iter().filter(|&o| !gone.iter().any(|&g| objc_objects_equal(g, o))).collect();
     put(this, &kept);
 }
-extern "C" fn os_intersect(this: Id, _: Sel, all: Id) {
+extern "C-unwind" fn os_intersect(this: Id, _: Sel, all: Id) {
     let other = members(all).unwrap_or_default();
     let kept: Vec<Id> = members(this).unwrap_or_default().into_iter().filter(|&o| other.iter().any(|&g| objc_objects_equal(g, o))).collect();
     put(this, &kept);
@@ -205,21 +205,21 @@ fn subset(a: Id, b: Id) -> bool {
     let all = members(b).unwrap_or_default();
     members(a).unwrap_or_default().into_iter().all(|x| all.iter().any(|&y| objc_objects_equal(x, y)))
 }
-extern "C" fn is_subset(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn is_subset(this: Id, _: Sel, other: Id) -> bool {
     subset(this, other)
 }
-extern "C" fn intersects(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn intersects(this: Id, _: Sel, other: Id) -> bool {
     let all = members(other).unwrap_or_default();
     members(this).unwrap_or_default().into_iter().any(|x| all.iter().any(|&y| objc_objects_equal(x, y)))
 }
-extern "C" fn os_replace(this: Id, _: Sel, at: usize, o: Id) {
+extern "C-unwind" fn os_replace(this: Id, _: Sel, at: usize, o: Id) {
     let mut v = members(this).unwrap_or_default();
     if at < v.len() {
         v[at] = o;
         put(this, &v);
     }
 }
-extern "C" fn os_move(this: Id, _: Sel, indexes: Id, to: usize) {
+extern "C-unwind" fn os_move(this: Id, _: Sel, indexes: Id, to: usize) {
     let (mut v, from) = (members(this).unwrap_or_default(), indexes_of(indexes));
     let moved: Vec<Id> = from.iter().filter_map(|&i| v.get(i).copied()).collect();
     for &i in from.iter().rev() {
@@ -243,14 +243,14 @@ struct Counts(Vec<(Held, usize)>);
 fn counts<R>(this: Id, f: impl FnOnce(&mut Vec<(Held, usize)>) -> R) -> R {
     with::<Counts, _>(this, |c| f(&mut c.0))
 }
-extern "C" fn cs_init_with(this: Id, s: Sel, all: Id) -> Id {
+extern "C-unwind" fn cs_init_with(this: Id, s: Sel, all: Id) -> Id {
     members(all).unwrap_or_default().into_iter().for_each(|o| cs_add(this, s, o));
     this
 }
-extern "C" fn cs_from(class: Id, s: Sel, all: Id) -> Id {
+extern "C-unwind" fn cs_from(class: Id, s: Sel, all: Id) -> Id {
     cs_init_with(make(class, Counts::default()), s, all)
 }
-extern "C" fn cs_add(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn cs_add(this: Id, _: Sel, o: Id) {
     // Asking objects whether they are equal must not happen with the lock held.
     let known = counts(this, |c| c.iter().map(|(h, _)| h.clone()).collect::<Vec<_>>());
     let at = known.iter().position(|h| objc_objects_equal(h.get(), o));
@@ -259,7 +259,7 @@ extern "C" fn cs_add(this: Id, _: Sel, o: Id) {
         None => c.push((Held::new(o), 1)),
     });
 }
-extern "C" fn cs_remove(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn cs_remove(this: Id, _: Sel, o: Id) {
     let known = counts(this, |c| c.iter().map(|(h, _)| h.clone()).collect::<Vec<_>>());
     if let Some(i) = known.iter().position(|h| objc_objects_equal(h.get(), o)) {
         counts(this, |c| {
@@ -270,20 +270,20 @@ extern "C" fn cs_remove(this: Id, _: Sel, o: Id) {
         });
     }
 }
-extern "C" fn cs_count_of(this: Id, _: Sel, o: Id) -> usize {
+extern "C-unwind" fn cs_count_of(this: Id, _: Sel, o: Id) -> usize {
     let known = counts(this, |c| c.iter().map(|(h, n)| (h.clone(), *n)).collect::<Vec<_>>());
     known.iter().find(|(h, _)| objc_objects_equal(h.get(), o)).map_or(0, |(_, n)| *n)
 }
-extern "C" fn cs_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cs_count(this: Id, _: Sel) -> usize {
     counts(this, |c| c.len())
 }
-extern "C" fn cs_all(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cs_all(this: Id, _: Sel) -> Id {
     array(counts(this, |c| c.iter().map(|(h, _)| h.get()).collect()))
 }
-extern "C" fn cs_contains(this: Id, s: Sel, o: Id) -> bool {
+extern "C-unwind" fn cs_contains(this: Id, s: Sel, o: Id) -> bool {
     cs_count_of(this, s, o) > 0
 }
-extern "C" fn cs_clear(this: Id, _: Sel) {
+extern "C-unwind" fn cs_clear(this: Id, _: Sel) {
     counts(this, |c| std::mem::take(c));
 }
 
@@ -382,72 +382,72 @@ fn new_table(class: Id, keys: usize, values: usize) -> Id {
 }
 const WEAK: usize = 5;
 const POINTERS: usize = 2 << 8;
-extern "C" fn mt_make(class: Id, _: Sel, keys: usize, values: usize) -> Id {
+extern "C-unwind" fn mt_make(class: Id, _: Sel, keys: usize, values: usize) -> Id {
     new_table(class, keys, values)
 }
-extern "C" fn mt_init(this: Id, _: Sel, keys: usize, values: usize, _capacity: usize) -> Id {
+extern "C-unwind" fn mt_init(this: Id, _: Sel, keys: usize, values: usize, _capacity: usize) -> Id {
     table(this, |t| *t = Table { keys: Manner(keys), values: Manner(values), entries: Vec::new() });
     this
 }
-extern "C" fn mt_with<const K: usize, const V: usize>(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn mt_with<const K: usize, const V: usize>(class: Id, _: Sel) -> Id {
     new_table(class, K, V)
 }
-extern "C" fn mt_object(this: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn mt_object(this: Id, _: Sel, key: Id) -> Id {
     find(this, key).map_or(NIL, |i| table(this, |t| t.entries[i].1.get()))
 }
-extern "C" fn mt_set(this: Id, _: Sel, value: Id, key: Id) {
+extern "C-unwind" fn mt_set(this: Id, _: Sel, value: Id, key: Id) {
     if value.is_null() { erase(this, key) } else { store(this, key, value) }
 }
-extern "C" fn mt_remove(this: Id, _: Sel, key: Id) {
+extern "C-unwind" fn mt_remove(this: Id, _: Sel, key: Id) {
     erase(this, key);
 }
-extern "C" fn t_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn t_count(this: Id, _: Sel) -> usize {
     entries(this).len()
 }
-extern "C" fn t_clear(this: Id, _: Sel) {
+extern "C-unwind" fn t_clear(this: Id, _: Sel) {
     drop(table(this, |t| std::mem::take(&mut t.entries)));
 }
 fn enumerator(items: Vec<Id>) -> Id {
     send(array(items), "objectEnumerator", &[])
 }
-extern "C" fn mt_keys(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn mt_keys(this: Id, _: Sel) -> Id {
     enumerator(entries(this).into_iter().map(|e| e.0).collect())
 }
-extern "C" fn mt_values(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn mt_values(this: Id, _: Sel) -> Id {
     enumerator(entries(this).into_iter().map(|e| e.1).collect())
 }
-extern "C" fn mt_dictionary(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn mt_dictionary(this: Id, _: Sel) -> Id {
     objc_autorelease(crate::collections::nsdict_from_pairs(entries(this)))
 }
-extern "C" fn ht_make(class: Id, _: Sel, options: usize) -> Id {
+extern "C-unwind" fn ht_make(class: Id, _: Sel, options: usize) -> Id {
     new_table(class, options, 2)
 }
-extern "C" fn ht_weak(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn ht_weak(class: Id, _: Sel) -> Id {
     new_table(class, WEAK, 2)
 }
-extern "C" fn ht_init(this: Id, s: Sel, options: usize, _capacity: usize) -> Id {
+extern "C-unwind" fn ht_init(this: Id, s: Sel, options: usize, _capacity: usize) -> Id {
     mt_init(this, s, options, 2, 0)
 }
-extern "C" fn ht_add(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn ht_add(this: Id, _: Sel, o: Id) {
     store(this, o, NIL);
 }
-extern "C" fn ht_member(this: Id, _: Sel, o: Id) -> Id {
+extern "C-unwind" fn ht_member(this: Id, _: Sel, o: Id) -> Id {
     find(this, o).map_or(NIL, |i| table(this, |t| t.entries[i].0.get()))
 }
-extern "C" fn ht_contains(this: Id, _: Sel, o: Id) -> bool {
+extern "C-unwind" fn ht_contains(this: Id, _: Sel, o: Id) -> bool {
     find(this, o).is_some()
 }
-extern "C" fn ht_all(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ht_all(this: Id, _: Sel) -> Id {
     array(entries(this).into_iter().map(|e| e.0).collect())
 }
-extern "C" fn ht_any(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ht_any(this: Id, _: Sel) -> Id {
     entries(this).first().map_or(NIL, |e| e.0)
 }
-extern "C" fn ht_set(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn ht_set(this: Id, s: Sel) -> Id {
     send(class("NSSet"), "setWithArray:", &[ht_all(this, s) as usize])
 }
 /// `for (x in table)`: the keys, from an array that lasts as long as the pool.
-extern "C" fn t_fast(this: Id, s: Sel, state: *mut u64, buffer: *mut Id, room: usize) -> usize {
+extern "C-unwind" fn t_fast(this: Id, s: Sel, state: *mut u64, buffer: *mut Id, room: usize) -> usize {
     const ARRAY: usize = 4;
     let state_words = unsafe { std::slice::from_raw_parts_mut(state, 8) };
     if state_words[0] == 0 {
@@ -472,45 +472,45 @@ struct Pointers {
 fn pointers<R>(this: Id, f: impl FnOnce(&mut Pointers) -> R) -> R {
     with::<Pointers, _>(this, f)
 }
-extern "C" fn pa_make(class: Id, _: Sel, options: usize) -> Id {
+extern "C-unwind" fn pa_make(class: Id, _: Sel, options: usize) -> Id {
     make(class, Pointers { manner: Manner(options), items: Vec::new() })
 }
-extern "C" fn pa_weak(class: Id, s: Sel) -> Id {
+extern "C-unwind" fn pa_weak(class: Id, s: Sel) -> Id {
     pa_make(class, s, WEAK)
 }
-extern "C" fn pa_strong(class: Id, s: Sel) -> Id {
+extern "C-unwind" fn pa_strong(class: Id, s: Sel) -> Id {
     pa_make(class, s, 0)
 }
-extern "C" fn pa_init(this: Id, _: Sel, options: usize) -> Id {
+extern "C-unwind" fn pa_init(this: Id, _: Sel, options: usize) -> Id {
     pointers(this, |p| p.manner = Manner(options));
     this
 }
-extern "C" fn pa_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn pa_count(this: Id, _: Sel) -> usize {
     pointers(this, |p| p.items.len())
 }
-extern "C" fn pa_at(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn pa_at(this: Id, _: Sel, i: usize) -> Id {
     pointers(this, |p| p.items.get(i).map_or(NIL, Slot::get))
 }
-extern "C" fn pa_add(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn pa_add(this: Id, _: Sel, o: Id) {
     pointers(this, |p| p.items.push(p.manner.hold(o)));
 }
-extern "C" fn pa_insert(this: Id, _: Sel, o: Id, at: usize) {
+extern "C-unwind" fn pa_insert(this: Id, _: Sel, o: Id, at: usize) {
     pointers(this, |p| p.items.insert(at.min(p.items.len()), p.manner.hold(o)));
 }
-extern "C" fn pa_replace(this: Id, _: Sel, at: usize, o: Id) {
+extern "C-unwind" fn pa_replace(this: Id, _: Sel, at: usize, o: Id) {
     pointers(this, |p| {
         if at < p.items.len() {
             p.items[at] = p.manner.hold(o);
         }
     });
 }
-extern "C" fn pa_remove(this: Id, _: Sel, at: usize) {
+extern "C-unwind" fn pa_remove(this: Id, _: Sel, at: usize) {
     drop(pointers(this, |p| (at < p.items.len()).then(|| p.items.remove(at))));
 }
-extern "C" fn pa_compact(this: Id, _: Sel) {
+extern "C-unwind" fn pa_compact(this: Id, _: Sel) {
     pointers(this, |p| p.items.retain(|s| !s.get().is_null()));
 }
-extern "C" fn pa_all(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pa_all(this: Id, _: Sel) -> Id {
     array(pointers(this, |p| p.items.iter().map(Slot::get).filter(|o| !o.is_null()).collect()))
 }
 
@@ -529,7 +529,7 @@ fn cache_find(this: Id, key: Id) -> Option<usize> {
     let keys = with::<Cache, _>(this, |c| c.entries.iter().map(|e| e.0.clone()).collect::<Vec<_>>());
     keys.iter().position(|k| objc_objects_equal(k.get(), key))
 }
-extern "C" fn nc_object(this: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn nc_object(this: Id, _: Sel, key: Id) -> Id {
     let Some(i) = cache_find(this, key) else { return NIL };
     with::<Cache, _>(this, |c| {
         let e = c.entries.remove(i.min(c.entries.len() - 1));
@@ -538,7 +538,7 @@ extern "C" fn nc_object(this: Id, _: Sel, key: Id) -> Id {
         v
     })
 }
-extern "C" fn nc_set_cost(this: Id, s: Sel, value: Id, key: Id, cost: usize) {
+extern "C-unwind" fn nc_set_cost(this: Id, s: Sel, value: Id, key: Id, cost: usize) {
     nc_remove(this, s, key);
     let (gone, delegate) = with::<Cache, _>(this, |c| {
         c.entries.push((Held::new(key), Held::new(value), cost));
@@ -553,39 +553,39 @@ extern "C" fn nc_set_cost(this: Id, s: Sel, value: Id, key: Id, cost: usize) {
         send(delegate, "cache:willEvictObject:", &[this as usize, v.get() as usize]);
     }
 }
-extern "C" fn nc_set(this: Id, s: Sel, value: Id, key: Id) {
+extern "C-unwind" fn nc_set(this: Id, s: Sel, value: Id, key: Id) {
     nc_set_cost(this, s, value, key, 0);
 }
-extern "C" fn nc_remove(this: Id, _: Sel, key: Id) {
+extern "C-unwind" fn nc_remove(this: Id, _: Sel, key: Id) {
     if let Some(i) = cache_find(this, key) {
         drop(with::<Cache, _>(this, |c| (i < c.entries.len()).then(|| c.entries.remove(i))));
     }
 }
-extern "C" fn nc_clear(this: Id, _: Sel) {
+extern "C-unwind" fn nc_clear(this: Id, _: Sel) {
     drop(with::<Cache, _>(this, |c| std::mem::take(&mut c.entries)));
 }
-extern "C" fn nc_count_limit(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn nc_count_limit(this: Id, _: Sel) -> usize {
     with::<Cache, _>(this, |c| c.count_limit)
 }
-extern "C" fn nc_set_count_limit(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn nc_set_count_limit(this: Id, _: Sel, v: usize) {
     with::<Cache, _>(this, |c| c.count_limit = v);
 }
-extern "C" fn nc_cost_limit(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn nc_cost_limit(this: Id, _: Sel) -> usize {
     with::<Cache, _>(this, |c| c.cost_limit)
 }
-extern "C" fn nc_set_cost_limit(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn nc_set_cost_limit(this: Id, _: Sel, v: usize) {
     with::<Cache, _>(this, |c| c.cost_limit = v);
 }
-extern "C" fn nc_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn nc_name(this: Id, _: Sel) -> Id {
     with::<Cache, _>(this, |c| c.name.clone()).map_or(NIL, |n| text(&n))
 }
-extern "C" fn nc_set_name(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn nc_set_name(this: Id, _: Sel, v: Id) {
     with::<Cache, _>(this, |c| c.name = string(v));
 }
-extern "C" fn nc_delegate(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn nc_delegate(this: Id, _: Sel) -> Id {
     with::<Cache, _>(this, |c| c.delegate as Id)
 }
-extern "C" fn nc_set_delegate(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn nc_set_delegate(this: Id, _: Sel, v: Id) {
     with::<Cache, _>(this, |c| c.delegate = v as usize);
 }
 
@@ -680,79 +680,79 @@ fn range(from: usize, length: usize) -> Indexes {
 fn index(i: Option<usize>) -> usize {
     i.unwrap_or(NOT_FOUND)
 }
-extern "C" fn is_empty_set(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn is_empty_set(class: Id, _: Sel) -> Id {
     make(class, Indexes::default())
 }
-extern "C" fn is_one(class: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn is_one(class: Id, _: Sel, i: usize) -> Id {
     make(class, range(i, 1))
 }
-extern "C" fn is_range(class: Id, _: Sel, r: NSRange) -> Id {
+extern "C-unwind" fn is_range(class: Id, _: Sel, r: NSRange) -> Id {
     make(class, range(r.location, r.length))
 }
-extern "C" fn is_init_one(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn is_init_one(this: Id, _: Sel, i: usize) -> Id {
     with::<Indexes, _>(this, |s| *s = range(i, 1));
     this
 }
-extern "C" fn is_init_range(this: Id, _: Sel, r: NSRange) -> Id {
+extern "C-unwind" fn is_init_range(this: Id, _: Sel, r: NSRange) -> Id {
     with::<Indexes, _>(this, |s| *s = range(r.location, r.length));
     this
 }
-extern "C" fn is_init_set(this: Id, _: Sel, other: Id) -> Id {
+extern "C-unwind" fn is_init_set(this: Id, _: Sel, other: Id) -> Id {
     let i = index_set(other);
     with::<Indexes, _>(this, |s| *s = i);
     this
 }
-extern "C" fn is_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn is_count(this: Id, _: Sel) -> usize {
     index_set(this).count()
 }
-extern "C" fn is_first(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn is_first(this: Id, _: Sel) -> usize {
     index(index_set(this).at_or_after(0))
 }
-extern "C" fn is_last(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn is_last(this: Id, _: Sel) -> usize {
     index(index_set(this).at_or_before(usize::MAX - 1))
 }
-extern "C" fn is_greater(this: Id, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn is_greater(this: Id, _: Sel, i: usize) -> usize {
     index(index_set(this).at_or_after(i.saturating_add(1)))
 }
-extern "C" fn is_greater_or(this: Id, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn is_greater_or(this: Id, _: Sel, i: usize) -> usize {
     index(index_set(this).at_or_after(i))
 }
-extern "C" fn is_less(this: Id, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn is_less(this: Id, _: Sel, i: usize) -> usize {
     index(i.checked_sub(1).and_then(|i| index_set(this).at_or_before(i)))
 }
-extern "C" fn is_less_or(this: Id, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn is_less_or(this: Id, _: Sel, i: usize) -> usize {
     index(index_set(this).at_or_before(i))
 }
-extern "C" fn is_contains(this: Id, _: Sel, i: usize) -> bool {
+extern "C-unwind" fn is_contains(this: Id, _: Sel, i: usize) -> bool {
     index_set(this).contains(i, i.saturating_add(1))
 }
-extern "C" fn is_contains_range(this: Id, _: Sel, r: NSRange) -> bool {
+extern "C-unwind" fn is_contains_range(this: Id, _: Sel, r: NSRange) -> bool {
     r.length > 0 && index_set(this).contains(r.location, r.location + r.length)
 }
-extern "C" fn is_contains_set(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn is_contains_set(this: Id, _: Sel, other: Id) -> bool {
     let own = index_set(this);
     index_set(other).ranges().all(|(s, e)| own.contains(s, e))
 }
-extern "C" fn is_intersects(this: Id, _: Sel, r: NSRange) -> bool {
+extern "C-unwind" fn is_intersects(this: Id, _: Sel, r: NSRange) -> bool {
     index_set(this).at_or_after(r.location).is_some_and(|i| i < r.location + r.length)
 }
-extern "C" fn is_count_in(this: Id, _: Sel, r: NSRange) -> usize {
+extern "C-unwind" fn is_count_in(this: Id, _: Sel, r: NSRange) -> usize {
     let (a, b) = (r.location, r.location + r.length);
     index_set(this).ranges().map(|(s, e)| e.min(b).saturating_sub(s.max(a))).sum()
 }
-extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSIndexSet") && index_set(this) == index_set(other)
 }
-extern "C" fn is_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn is_hash(this: Id, _: Sel) -> usize {
     index_set(this).ranges().fold(7, |h, (s, e)| h.wrapping_mul(31).wrapping_add(s ^ e << 16))
 }
-extern "C" fn is_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn is_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(new_index_set(index_set(this)))
 }
-extern "C" fn is_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn is_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(make(class("NSMutableIndexSet"), index_set(this)))
 }
-extern "C" fn is_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn is_description(this: Id, _: Sel) -> Id {
     let i = index_set(this);
     let ranges: Vec<String> = i.ranges().map(|(s, e)| if e == s + 1 { s.to_string() } else { format!("{s}-{}", e - 1) }).collect();
     text(&format!("<NSIndexSet: {this:p}>[number of indexes: {} (in {} ranges), indexes: ({})]", i.count(), ranges.len(), ranges.join(" ")))
@@ -819,7 +819,7 @@ extern "C-unwind" fn is_first_passing(this: Id, _: Sel, block: Id) -> usize {
     index(found)
 }
 /// Copies indexes to a buffer, moving the range on past them.
-extern "C" fn is_get(this: Id, _: Sel, buffer: *mut usize, most: usize, within: *mut NSRange) -> usize {
+extern "C-unwind" fn is_get(this: Id, _: Sel, buffer: *mut usize, most: usize, within: *mut NSRange) -> usize {
     let r = if within.is_null() { EVERYTHING } else { unsafe { NSRange { location: (*within).location, length: (*within).length } } };
     let end = r.location.saturating_add(r.length);
     let own = index_set(this);
@@ -836,36 +836,36 @@ extern "C" fn is_get(this: Id, _: Sel, buffer: *mut usize, most: usize, within: 
 fn edit(this: Id, f: impl FnOnce(&mut Indexes)) {
     with::<Indexes, _>(this, f);
 }
-extern "C" fn mi_add(this: Id, _: Sel, i: usize) {
+extern "C-unwind" fn mi_add(this: Id, _: Sel, i: usize) {
     edit(this, |s| s.insert(i, i + 1));
 }
-extern "C" fn mi_add_range(this: Id, _: Sel, r: NSRange) {
+extern "C-unwind" fn mi_add_range(this: Id, _: Sel, r: NSRange) {
     edit(this, |s| s.insert(r.location, r.location + r.length));
 }
-extern "C" fn mi_add_set(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn mi_add_set(this: Id, _: Sel, other: Id) {
     let o = index_set(other);
     edit(this, |s| o.ranges().for_each(|(a, b)| s.insert(a, b)));
 }
-extern "C" fn mi_remove(this: Id, _: Sel, i: usize) {
+extern "C-unwind" fn mi_remove(this: Id, _: Sel, i: usize) {
     edit(this, |s| s.remove(i, i + 1));
 }
-extern "C" fn mi_remove_range(this: Id, _: Sel, r: NSRange) {
+extern "C-unwind" fn mi_remove_range(this: Id, _: Sel, r: NSRange) {
     edit(this, |s| s.remove(r.location, r.location + r.length));
 }
-extern "C" fn mi_remove_set(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn mi_remove_set(this: Id, _: Sel, other: Id) {
     let o = index_set(other);
     edit(this, |s| o.ranges().for_each(|(a, b)| s.remove(a, b)));
 }
-extern "C" fn mi_clear(this: Id, _: Sel) {
+extern "C-unwind" fn mi_clear(this: Id, _: Sel) {
     edit(this, |s| *s = Indexes::default());
 }
-extern "C" fn mi_shift(this: Id, _: Sel, at: usize, by: isize) {
+extern "C-unwind" fn mi_shift(this: Id, _: Sel, at: usize, by: isize) {
     edit(this, |s| s.shift(at, by));
 }
 
 // --- Arrays by index sets
 
-extern "C" fn array_at(this: Id, _: Sel, indexes: Id) -> Id {
+extern "C-unwind" fn array_at(this: Id, _: Sel, indexes: Id) -> Id {
     os_objects_at(this, std::ptr::null(), indexes)
 }
 extern "C-unwind" fn array_passing(this: Id, _: Sel, block: Id) -> Id {
@@ -879,17 +879,17 @@ extern "C-unwind" fn array_passing(this: Id, _: Sel, block: Id) -> Id {
     });
     new_index_set(out)
 }
-extern "C" fn array_remove_at(this: Id, _: Sel, indexes: Id) {
+extern "C-unwind" fn array_remove_at(this: Id, _: Sel, indexes: Id) {
     for i in indexes_of(indexes).into_iter().rev() {
         send(this, "removeObjectAtIndex:", &[i]);
     }
 }
-extern "C" fn array_insert_at(this: Id, _: Sel, objects: Id, indexes: Id) {
+extern "C-unwind" fn array_insert_at(this: Id, _: Sel, objects: Id, indexes: Id) {
     for (o, i) in members(objects).unwrap_or_default().into_iter().zip(indexes_of(indexes)) {
         send(this, "insertObject:atIndex:", &[o as usize, i]);
     }
 }
-extern "C" fn array_replace_at(this: Id, _: Sel, indexes: Id, objects: Id) {
+extern "C-unwind" fn array_replace_at(this: Id, _: Sel, indexes: Id, objects: Id) {
     for (o, i) in members(objects).unwrap_or_default().into_iter().zip(indexes_of(indexes)) {
         send(this, "replaceObjectAtIndex:withObject:", &[i, o as usize]);
     }
@@ -908,62 +908,62 @@ fn new_path(p: Vec<usize>) -> Id {
 fn slice(indexes: *const usize, count: usize) -> Vec<usize> {
     if count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(indexes, count) }.to_vec() }
 }
-extern "C" fn ip_one(_: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn ip_one(_: Id, _: Sel, i: usize) -> Id {
     new_path(vec![i])
 }
-extern "C" fn ip_many(_: Id, _: Sel, indexes: *const usize, count: usize) -> Id {
+extern "C-unwind" fn ip_many(_: Id, _: Sel, indexes: *const usize, count: usize) -> Id {
     new_path(slice(indexes, count))
 }
 /// `indexPathForItem:inSection:` (and row).
-extern "C" fn ip_item(_: Id, _: Sel, item: usize, section: usize) -> Id {
+extern "C-unwind" fn ip_item(_: Id, _: Sel, item: usize, section: usize) -> Id {
     new_path(vec![section, item])
 }
-extern "C" fn ip_init(this: Id, _: Sel, indexes: *const usize, count: usize) -> Id {
+extern "C-unwind" fn ip_init(this: Id, _: Sel, indexes: *const usize, count: usize) -> Id {
     with::<Path, _>(this, |p| p.0 = slice(indexes, count));
     this
 }
-extern "C" fn ip_init_one(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn ip_init_one(this: Id, _: Sel, i: usize) -> Id {
     with::<Path, _>(this, |p| p.0 = vec![i]);
     this
 }
-extern "C" fn ip_length(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn ip_length(this: Id, _: Sel) -> usize {
     path(this).len()
 }
-extern "C" fn ip_at(this: Id, _: Sel, at: usize) -> usize {
+extern "C-unwind" fn ip_at(this: Id, _: Sel, at: usize) -> usize {
     path(this).get(at).copied().unwrap_or(NOT_FOUND)
 }
-extern "C" fn ip_part<const I: usize>(this: Id, s: Sel) -> usize {
+extern "C-unwind" fn ip_part<const I: usize>(this: Id, s: Sel) -> usize {
     ip_at(this, s, I)
 }
-extern "C" fn ip_adding(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn ip_adding(this: Id, _: Sel, i: usize) -> Id {
     let mut p = path(this);
     p.push(i);
     new_path(p)
 }
-extern "C" fn ip_parent(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ip_parent(this: Id, _: Sel) -> Id {
     let mut p = path(this);
     p.pop();
     new_path(p)
 }
-extern "C" fn ip_get(this: Id, _: Sel, out: *mut usize) {
+extern "C-unwind" fn ip_get(this: Id, _: Sel, out: *mut usize) {
     let p = path(this);
     unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out, p.len()) };
 }
-extern "C" fn ip_get_range(this: Id, _: Sel, out: *mut usize, r: NSRange) {
+extern "C-unwind" fn ip_get_range(this: Id, _: Sel, out: *mut usize, r: NSRange) {
     let p = path(this);
     let part = p.get(r.location..r.location + r.length).unwrap_or_default();
     unsafe { std::ptr::copy_nonoverlapping(part.as_ptr(), out, part.len()) };
 }
-extern "C" fn ip_compare(this: Id, _: Sel, other: Id) -> isize {
+extern "C-unwind" fn ip_compare(this: Id, _: Sel, other: Id) -> isize {
     path(this).cmp(&path(other)) as isize
 }
-extern "C" fn ip_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn ip_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSIndexPath") && path(this) == path(other)
 }
-extern "C" fn ip_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn ip_hash(this: Id, _: Sel) -> usize {
     path(this).iter().fold(11, |h, i| h.wrapping_mul(31).wrapping_add(*i))
 }
-extern "C" fn ip_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ip_description(this: Id, _: Sel) -> Id {
     let p = path(this);
     let all: Vec<String> = p.iter().map(usize::to_string).collect();
     text(&format!("<NSIndexPath: {this:p}> {{length = {}, path = {}}}", p.len(), all.join(" - ")))
@@ -1096,7 +1096,7 @@ pub fn register() {
         ("compare:", ip_compare as P), ("isEqual:", ip_equal as P), ("hash", ip_hash as P), ("description", ip_description as P), ("copyWithZone:", same as P),
     ]);
 }
-extern "C" fn t_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn t_hash(this: Id, _: Sel) -> usize {
     members(this).map_or(0, |m| m.len())
 }
 

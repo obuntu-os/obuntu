@@ -485,7 +485,7 @@ extern "C" fn hc_size_that_fits(f: &mut SwiftFrame) {
 
 // --- Drawing and events ---
 
-extern "C" fn host_is_flipped(_v: *mut c_void, _s: *const c_char) -> usize {
+extern "C-unwind" fn host_is_flipped(_v: *mut c_void, _s: *const c_char) -> usize {
     1
 }
 
@@ -493,7 +493,7 @@ fn view_size(view: usize) -> (f64, f64) {
     store().lock().ok().and_then(|s| s.views.get(&view).map(|v| (v.frame.size.width, v.frame.size.height))).unwrap_or((0.0, 0.0))
 }
 
-extern "C" fn host_layout(view: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn host_layout(view: *mut c_void, _sel: *const c_char) {
     update_inner(view as usize, true);
 }
 
@@ -767,7 +767,7 @@ fn current_cg_context() -> *mut CGContext {
     objc_msgSend(gc, intern_sel("CGContext"), 0, 0, 0, 0) as *mut CGContext
 }
 
-extern "C" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y: f64, _w: f64, _h: f64) {
+extern "C-unwind" fn host_draw_rect(view: *mut c_void, _sel: *const c_char, _x: f64, _y: f64, _w: f64, _h: f64) {
     let view = view as usize;
     update(view);
     let ctx = current_cg_context();
@@ -824,7 +824,7 @@ fn trace_items(items: &[Item], depth: usize) {
 
 /// The event's location in `view`'s coordinates (top-left origin).
 fn local_point(view: usize, ev: *mut c_void) -> (f64, f64) {
-    let f: extern "C" fn(*mut c_void, *const c_char) -> obuntu_bridge_cg::CGPoint = unsafe {
+    let f: extern "C-unwind" fn(*mut c_void, *const c_char) -> obuntu_bridge_cg::CGPoint = unsafe {
         std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(
             obuntu_abi_objc::runtime::object_getClass(ev as *const c_void),
             intern_sel("locationInWindow"),
@@ -867,7 +867,7 @@ fn hit_at(view: usize, x: f64, y: f64) -> Option<(usize, HitTarget)> {
     .flatten()
 }
 
-extern "C" fn host_mouse_down(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
+extern "C-unwind" fn host_mouse_down(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
     let (x, y) = local_point(view as usize, ev);
     let hit = hit_at(view as usize, x, y);
     with_host(view as usize, |h| h.pressed = hit.as_ref().map(|h| h.0));
@@ -911,12 +911,12 @@ fn update_hover(view: usize, point: Option<(f64, f64)>) {
     schedule_update(view as u64);
 }
 
-extern "C" fn host_mouse_moved(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
+extern "C-unwind" fn host_mouse_moved(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
     let p = local_point(view as usize, ev);
     update_hover(view as usize, Some(p));
 }
 
-extern "C" fn host_mouse_exited(view: *mut c_void, _sel: *const c_char, _ev: *mut c_void) {
+extern "C-unwind" fn host_mouse_exited(view: *mut c_void, _sel: *const c_char, _ev: *mut c_void) {
     update_hover(view as usize, None);
 }
 
@@ -931,7 +931,7 @@ pub fn is_pressed(host: u64, id: &[u32]) -> bool {
 }
 
 /// `performKeyEquivalent:`: runs the action of a `.keyboardShortcut` matching the event.
-extern "C" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) -> bool {
+extern "C-unwind" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) -> bool {
     let view = view as usize;
     let chars = objc_msgSend(ev, intern_sel("charactersIgnoringModifiers"), 0, 0, 0, 0);
     let key = obuntu_abi_foundation::strings::nsstring_to_string(chars).unwrap_or_default().to_lowercase();
@@ -965,7 +965,7 @@ fn run_target(target: HitTarget) {
     }
 }
 
-extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
+extern "C-unwind" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_void) {
     let view = view as usize;
     let (x, y) = local_point(view, ev);
     let pressed = with_host(view, |h| h.pressed.take()).flatten();
@@ -987,13 +987,13 @@ extern "C" fn host_mouse_up(view: *mut c_void, _sel: *const c_char, ev: *mut c_v
     schedule_update(view as u64);
 }
 
-extern "C" fn host_size(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
+extern "C-unwind" fn host_size(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
     let (w, h) = fitting_size(view as usize).unwrap_or((-1.0, -1.0));
     obuntu_bridge_cg::CGSize { width: w.ceil(), height: h.ceil() }
 }
 
 /// The least and the most room the content can use, for what lays the view out beside others.
-extern "C" fn host_bounds(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGRect {
+extern "C-unwind" fn host_bounds(view: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGRect {
     const ENDLESS: f64 = 1e6;
     let Some((ptr, meta)) = host_root_ptr(view as usize) else { return obuntu_bridge_cg::CGRect::new(0.0, 0.0, f64::INFINITY, f64::INFINITY) };
     let node = below(Evaluator::new(view as u64).eval(ptr, meta), safe_top(view as usize));

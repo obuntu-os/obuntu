@@ -207,7 +207,7 @@ fn rights(at: usize, length: usize) -> Rights {
 
 /// `-newBufferWithBytesNoCopy:length:options:deallocator:`. As on a Mac the memory must start on a
 /// page; nil when it does not or cannot be used, and then it stays the caller's to free.
-pub extern "C" fn new_buffer_no_copy(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _options: usize, deallocator: usize) -> *mut c_void {
+pub extern "C-unwind" fn new_buffer_no_copy(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _options: usize, deallocator: usize) -> *mut c_void {
     let (bytes, deallocator) = (bytes as *mut c_void, deallocator as *mut c_void);
     if bytes.is_null() || length == 0 || !(bytes as usize).is_multiple_of(PAGE) {
         return std::ptr::null_mut();

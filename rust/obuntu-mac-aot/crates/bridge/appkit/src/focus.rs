@@ -126,7 +126,7 @@ mod tests {
         let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         crate::init_appkit_classes();
         static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        extern "C" fn note(_: Id, _: Sel, n: Id) {
+        extern "C-unwind" fn note(_: Id, _: Sel, n: Id) {
             SAID.lock().unwrap().push(string(send(n, "name", &[])).unwrap_or_default());
         }
         let watcher = obuntu_abi_foundation::payload::subclass("FocusTestWatcher", "NSObject");

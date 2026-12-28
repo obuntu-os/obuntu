@@ -347,12 +347,12 @@ fn with_components(obj: *mut c_void, f: impl FnOnce(&mut UrlComponents)) {
     set_payload(obj, c);
 }
 
-extern "C" fn uc_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     set_payload(obj, UrlComponents::default());
     obj
 }
 
-extern "C" fn uc_init_string(obj: *mut c_void, _: *const c_char, s: *const c_void) -> *mut c_void {
+extern "C-unwind" fn uc_init_string(obj: *mut c_void, _: *const c_char, s: *const c_void) -> *mut c_void {
     match ns_opt(s).and_then(|s| UrlComponents::parse(&s, false)) {
         Some(c) => {
             set_payload(obj, c);
@@ -362,7 +362,7 @@ extern "C" fn uc_init_string(obj: *mut c_void, _: *const c_char, s: *const c_voi
     }
 }
 
-extern "C" fn uc_cls_with_string(cls: *const ObjcClass, _: *const c_char, s: *const c_void) -> *mut c_void {
+extern "C-unwind" fn uc_cls_with_string(cls: *const ObjcClass, _: *const c_char, s: *const c_void) -> *mut c_void {
     ns_opt(s)
         .and_then(|s| UrlComponents::parse(&s, false))
         .map(|c| {
@@ -380,7 +380,7 @@ fn url_string_of(url: *mut c_void) -> Option<String> {
     nsstring_to_string(objc_msgSend(url, intern_sel("absoluteString"), 0, 0, 0, 0))
 }
 
-extern "C" fn uc_init_url(obj: *mut c_void, _: *const c_char, url: *mut c_void, _resolve: bool) -> *mut c_void {
+extern "C-unwind" fn uc_init_url(obj: *mut c_void, _: *const c_char, url: *mut c_void, _resolve: bool) -> *mut c_void {
     match url_string_of(url).and_then(|s| UrlComponents::parse(&s, false)) {
         Some(c) => {
             set_payload(obj, c);
@@ -390,32 +390,32 @@ extern "C" fn uc_init_url(obj: *mut c_void, _: *const c_char, url: *mut c_void, 
     }
 }
 
-extern "C" fn uc_cls_with_url(cls: *const ObjcClass, _: *const c_char, url: *mut c_void, r: bool) -> *mut c_void {
+extern "C-unwind" fn uc_cls_with_url(cls: *const ObjcClass, _: *const c_char, url: *mut c_void, r: bool) -> *mut c_void {
     let obj = class_createInstance(cls, 0);
     uc_init_url(obj, std::ptr::null(), url, r)
 }
 
-extern "C" fn uc_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     nsurlcomponents_get(obj).and_then(|c| c.string()).map(|s| nsurl_from_string(&s)).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn uc_string(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_string(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     opt_ns(nsurlcomponents_get(obj).and_then(|c| c.string()))
 }
 
 macro_rules! uc_text_accessors {
     ($get:ident, $set:ident, $get_enc:ident, $set_enc:ident, $field:ident, $allowed:expr) => {
-        extern "C" fn $get(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn $get(obj: *mut c_void, _: *const c_char) -> *mut c_void {
             opt_ns(nsurlcomponents_get(obj).and_then(|c| decoded(&c.$field)))
         }
-        extern "C" fn $set(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+        extern "C-unwind" fn $set(obj: *mut c_void, _: *const c_char, v: *const c_void) {
             let v = ns_opt(v);
             with_components(obj, |c| c.$field = encoded(v.as_deref(), $allowed));
         }
-        extern "C" fn $get_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn $get_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
             opt_ns(nsurlcomponents_get(obj).and_then(|c| c.$field))
         }
-        extern "C" fn $set_enc(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+        extern "C-unwind" fn $set_enc(obj: *mut c_void, _: *const c_char, v: *const c_void) {
             let v = ns_opt(v);
             with_components(obj, |c| c.$field = v);
         }
@@ -428,39 +428,39 @@ uc_text_accessors!(uc_host, uc_set_host, uc_host_enc, uc_set_host_enc, host, All
 uc_text_accessors!(uc_query, uc_set_query, uc_query_enc, uc_set_query_enc, query, Allowed::Query);
 uc_text_accessors!(uc_fragment, uc_set_fragment, uc_fragment_enc, uc_set_fragment_enc, fragment, Allowed::Fragment);
 
-extern "C" fn uc_scheme(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_scheme(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     opt_ns(nsurlcomponents_get(obj).and_then(|c| c.scheme))
 }
 
-extern "C" fn uc_set_scheme(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+extern "C-unwind" fn uc_set_scheme(obj: *mut c_void, _: *const c_char, v: *const c_void) {
     let v = ns_opt(v);
     with_components(obj, |c| c.scheme = v);
 }
 
-extern "C" fn uc_path(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_path(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let c = nsurlcomponents_get(obj).unwrap_or_default();
     nsstring_from_str(&percent_decode(&c.path).unwrap_or(c.path))
 }
 
-extern "C" fn uc_set_path(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+extern "C-unwind" fn uc_set_path(obj: *mut c_void, _: *const c_char, v: *const c_void) {
     let v = ns_opt(v).unwrap_or_default();
     with_components(obj, |c| c.path = percent_encode(&v, Allowed::Path));
 }
 
-extern "C" fn uc_path_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_path_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     nsstring_from_str(&nsurlcomponents_get(obj).unwrap_or_default().path)
 }
 
-extern "C" fn uc_set_path_enc(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+extern "C-unwind" fn uc_set_path_enc(obj: *mut c_void, _: *const c_char, v: *const c_void) {
     let v = ns_opt(v).unwrap_or_default();
     with_components(obj, |c| c.path = v);
 }
 
-extern "C" fn uc_port(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_port(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     nsurlcomponents_get(obj).and_then(|c| c.port).map(nsnumber_int).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn uc_set_port(obj: *mut c_void, _: *const c_char, v: *const c_void) {
+extern "C-unwind" fn uc_set_port(obj: *mut c_void, _: *const c_char, v: *const c_void) {
     let port = if v.is_null() {
         None
     } else {
@@ -488,44 +488,44 @@ fn ns_to_query_items(arr: *const c_void) -> Option<Vec<QueryItem>> {
     Some(nsarray_to_vec(arr).unwrap_or_default().into_iter().filter_map(|o| nsurlqueryitem_get(o)).collect())
 }
 
-extern "C" fn uc_query_items(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_query_items(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     query_items_to_ns(nsurlcomponents_get(obj).and_then(|c| c.query_items(true)))
 }
 
-extern "C" fn uc_set_query_items(obj: *mut c_void, _: *const c_char, arr: *const c_void) {
+extern "C-unwind" fn uc_set_query_items(obj: *mut c_void, _: *const c_char, arr: *const c_void) {
     let items = ns_to_query_items(arr);
     with_components(obj, |c| c.set_query_items(items.as_deref(), true));
 }
 
-extern "C" fn uc_query_items_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_query_items_enc(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     query_items_to_ns(nsurlcomponents_get(obj).and_then(|c| c.query_items(false)))
 }
 
-extern "C" fn uc_set_query_items_enc(obj: *mut c_void, _: *const c_char, arr: *const c_void) {
+extern "C-unwind" fn uc_set_query_items_enc(obj: *mut c_void, _: *const c_char, arr: *const c_void) {
     let items = ns_to_query_items(arr);
     with_components(obj, |c| c.set_query_items(items.as_deref(), false));
 }
 
-extern "C" fn uc_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uc_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     nsurlcomponents_new(nsurlcomponents_get(obj).unwrap_or_default())
 }
 
-extern "C" fn qi_cls_with(cls: *const ObjcClass, _: *const c_char, name: *const c_void, value: *const c_void) -> *mut c_void {
+extern "C-unwind" fn qi_cls_with(cls: *const ObjcClass, _: *const c_char, name: *const c_void, value: *const c_void) -> *mut c_void {
     let obj = class_createInstance(cls, 0);
     set_payload(obj, QueryItem { name: ns_opt(name).unwrap_or_default(), value: ns_opt(value) });
     obj
 }
 
-extern "C" fn qi_init_with(obj: *mut c_void, _: *const c_char, name: *const c_void, value: *const c_void) -> *mut c_void {
+extern "C-unwind" fn qi_init_with(obj: *mut c_void, _: *const c_char, name: *const c_void, value: *const c_void) -> *mut c_void {
     set_payload(obj, QueryItem { name: ns_opt(name).unwrap_or_default(), value: ns_opt(value) });
     obj
 }
 
-extern "C" fn qi_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn qi_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     nsstring_from_str(&nsurlqueryitem_get(obj).unwrap_or_default().name)
 }
 
-extern "C" fn qi_value(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn qi_value(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     opt_ns(nsurlqueryitem_get(obj).and_then(|q| q.value))
 }
 

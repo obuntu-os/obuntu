@@ -342,22 +342,22 @@ extern "C-unwind" fn with_root_old(_: Id, _: Sel, root: Id) -> Id {
 extern "C-unwind" fn root_to_file(_: Id, _: Sel, root: Id, path: Id) -> bool {
     asks(archived(root, false), "writeToFile:atomically:", &[path as usize, 1])
 }
-extern "C" fn w_format(a: Id, _: Sel) -> usize {
+extern "C-unwind" fn w_format(a: Id, _: Sel) -> usize {
     w(a, |w| w.format)
 }
-extern "C" fn w_set_format(a: Id, _: Sel, f: usize) {
+extern "C-unwind" fn w_set_format(a: Id, _: Sel, f: usize) {
     w(a, |w| w.format = f);
 }
-extern "C" fn w_secure(a: Id, _: Sel) -> bool {
+extern "C-unwind" fn w_secure(a: Id, _: Sel) -> bool {
     w(a, |w| w.secure)
 }
-extern "C" fn w_set_secure(a: Id, _: Sel, v: bool) {
+extern "C-unwind" fn w_set_secure(a: Id, _: Sel, v: bool) {
     w(a, |w| w.secure = v);
 }
-extern "C" fn w_delegate(a: Id, _: Sel) -> Id {
+extern "C-unwind" fn w_delegate(a: Id, _: Sel) -> Id {
     w(a, |w| w.delegate) as Id
 }
-extern "C" fn w_set_delegate(a: Id, _: Sel, d: Id) {
+extern "C-unwind" fn w_set_delegate(a: Id, _: Sel, d: Id) {
     w(a, |w| w.delegate = d as usize);
 }
 extern "C-unwind" fn w_set_name(a: Id, _: Sel, name: Id, c: Id) {
@@ -774,25 +774,25 @@ extern "C-unwind" fn d_top_object_of(u: Id, s: Sel, c: Id, key: Id, error: *mut 
     }
     o
 }
-extern "C" fn r_error(u: Id, _: Sel) -> Id {
+extern "C-unwind" fn r_error(u: Id, _: Sel) -> Id {
     r(u, |r| r.error.get())
 }
-extern "C" fn r_secure(u: Id, _: Sel) -> bool {
+extern "C-unwind" fn r_secure(u: Id, _: Sel) -> bool {
     r(u, |r| r.secure)
 }
-extern "C" fn r_set_secure(u: Id, _: Sel, v: bool) {
+extern "C-unwind" fn r_set_secure(u: Id, _: Sel, v: bool) {
     r(u, |r| r.secure = v);
 }
-extern "C" fn r_policy(u: Id, _: Sel) -> isize {
+extern "C-unwind" fn r_policy(u: Id, _: Sel) -> isize {
     r(u, |r| r.tells) as isize
 }
-extern "C" fn r_set_policy(u: Id, _: Sel, v: isize) {
+extern "C-unwind" fn r_set_policy(u: Id, _: Sel, v: isize) {
     r(u, |r| r.tells = v != 0);
 }
-extern "C" fn r_delegate(u: Id, _: Sel) -> Id {
+extern "C-unwind" fn r_delegate(u: Id, _: Sel) -> Id {
     r(u, |r| r.delegate) as Id
 }
-extern "C" fn r_set_delegate(u: Id, _: Sel, d: Id) {
+extern "C-unwind" fn r_set_delegate(u: Id, _: Sel, d: Id) {
     r(u, |r| r.delegate = d as usize);
 }
 extern "C-unwind" fn r_set_class(u: Id, _: Sel, c: Id, name: Id) {
@@ -818,26 +818,26 @@ extern "C-unwind" fn set_shared_class(_: Id, _: Sel, c: Id, name: Id) {
 
 // ---------------------------------------------------------------- Any coder, any object
 
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
-extern "C" fn itself(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn itself(o: Id, _: Sel) -> Id {
     o
 }
-extern "C" fn itself_for(o: Id, _: Sel, _coder: Id) -> Id {
+extern "C-unwind" fn itself_for(o: Id, _: Sel, _coder: Id) -> Id {
     o
 }
 extern "C-unwind" fn own_class(o: Id, _: Sel) -> Id {
     send(o, "classForCoder", &[])
 }
-extern "C" fn system(_: Id, _: Sel) -> u32 {
+extern "C-unwind" fn system(_: Id, _: Sel) -> u32 {
     // What macOS 10.x and later say; formats have not changed since.
     2000
 }
-extern "C" fn version_of(_: Id, _: Sel, _name: Id) -> isize {
+extern "C-unwind" fn version_of(_: Id, _: Sel, _name: Id) -> isize {
     0
 }
 /// Methods a coder of an app's own has to have: this is what happens to one without.

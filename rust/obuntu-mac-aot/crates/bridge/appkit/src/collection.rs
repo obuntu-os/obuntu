@@ -400,10 +400,10 @@ fn register_maker(v: Id, kind: Option<String>, name: Id, maker: Id) {
     let key = (kind, string(name).unwrap_or_default());
     views(v, |c| if maker.is_null() { drop(c.makers.remove(&key)) } else { drop(c.makers.insert(key, Held::new(maker))) });
 }
-extern "C" fn cv_register(v: Id, _: Sel, maker: Id, name: Id) {
+extern "C-unwind" fn cv_register(v: Id, _: Sel, maker: Id, name: Id) {
     register_maker(v, None, name, maker);
 }
-extern "C" fn cv_register_extra(v: Id, _: Sel, maker: Id, kind: Id, name: Id) {
+extern "C-unwind" fn cv_register_extra(v: Id, _: Sel, maker: Id, kind: Id, name: Id) {
     register_maker(v, string(kind), name, maker);
 }
 extern "C-unwind" fn cv_new_item(v: Id, _: Sel, o: Id) -> Id {
@@ -830,14 +830,14 @@ fn choose(v: Id, mut new: BTreeSet<Path>, by_user: bool) {
         }
     }
 }
-extern "C" fn cv_chosen(v: Id, _: Sel) -> Id {
+extern "C-unwind" fn cv_chosen(v: Id, _: Sel) -> Id {
     path_set(views(v, |c| c.chosen.clone()))
 }
 extern "C-unwind" fn cv_set_chosen(v: Id, _: Sel, p: Id) {
     ensure(v);
     choose(v, paths(p).into_iter().collect(), false);
 }
-extern "C" fn cv_chosen_indexes(v: Id, _: Sel) -> Id {
+extern "C-unwind" fn cv_chosen_indexes(v: Id, _: Sel) -> Id {
     let s = send(class("NSMutableIndexSet"), "indexSet", &[]);
     for (_, i) in views(v, |c| c.chosen.clone()).into_iter().filter(|p| p.0 == 0) {
         send(s, "addIndex:", &[i]);
@@ -962,10 +962,10 @@ fn take_along(v: Id, event: Id) {
         crate::dragging::begin_written(v, &all, event, v);
     }
 }
-extern "C" fn cv_drag_mask(v: Id, _: Sel, _session: Id, inside: usize) -> usize {
+extern "C-unwind" fn cv_drag_mask(v: Id, _: Sel, _session: Id, inside: usize) -> usize {
     if inside != 0 { props::load_or(v, "dragMaskInside", crate::dragging::EVERY as u64) as usize } else { props::load(v, "dragMaskOutside") as usize }
 }
-extern "C" fn cv_set_drag_mask(v: Id, _: Sel, mask: usize, inside: bool) {
+extern "C-unwind" fn cv_set_drag_mask(v: Id, _: Sel, mask: usize, inside: bool) {
     props::store(v, if inside { "dragMaskInside" } else { "dragMaskOutside" }, Kind::Int, mask as u64);
 }
 fn tell_drag(v: Id, m: &str, session: Id, p: CGPoint, last: u64) {
@@ -1076,7 +1076,7 @@ extern "C-unwind" fn cv_up(v: Id, _: Sel, event: Id) {
         choose(v, BTreeSet::from([p]), true);
     }
 }
-extern "C" fn band_draw(b: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn band_draw(b: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let r = view_bounds_rect(b as usize);
     let accent = colour(send(class("NSColor"), "controlAccentColor", &[]));
@@ -1140,13 +1140,13 @@ extern "C-unwind" fn cv_go<const X: isize, const Y: isize, const MORE: bool>(v: 
 extern "C-unwind" fn cv_key(v: Id, _: Sel, event: Id) {
     send(v, "interpretKeyEvents:", &[array(vec![event]) as usize]);
 }
-extern "C" fn answers_yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn answers_yes(_: Id, _: Sel) -> bool {
     true
 }
-extern "C" fn cv_accepts(v: Id, _: Sel) -> bool {
+extern "C-unwind" fn cv_accepts(v: Id, _: Sel) -> bool {
     yes(v, "isSelectable")
 }
-extern "C" fn cv_is_first(v: Id, _: Sel) -> bool {
+extern "C-unwind" fn cv_is_first(v: Id, _: Sel) -> bool {
     let w = send(v, "window", &[]);
     !w.is_null() && send(w, "firstResponder", &[]) == v
 }
@@ -1191,7 +1191,7 @@ extern "C-unwind" fn cv_fold(v: Id, _: Sel, sender: Id) {
 
 // ---------------------------------------------------------------- Looks
 
-extern "C" fn cv_draw(v: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn cv_draw(v: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let colors = list(send(v, "backgroundColors", &[]));
     let b = view_bounds_rect(v as usize);
@@ -1227,7 +1227,7 @@ extern "C-unwind" fn cv_set_background(v: Id, _: Sel, w: Id) {
         needs_layout(v);
     }
 }
-extern "C" fn cv_pair<const MOST: bool>(v: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn cv_pair<const MOST: bool>(v: Id, _: Sel) -> CGSize {
     with::<Pair, _>(props::companion::<Pair>(v, if MOST { "maxItemSize" } else { "minItemSize" }), |p| p.0)
 }
 extern "C-unwind" fn cv_set_pair<const MOST: bool>(v: Id, _: Sel, s: CGSize) {
@@ -1248,8 +1248,8 @@ extern "C-unwind" fn it_preferred(i: Id, _: Sel, a: Id) -> Id {
     layout::set_frame_of(a, CGRect::new(own.origin.x, own.origin.y, or(f.width, own.size.width), or(f.height, own.size.height)));
     a
 }
-extern "C" fn it_nothing(_: Id, _: Sel) {}
-extern "C" fn it_apply(_: Id, _: Sel, _: Id) {}
+extern "C-unwind" fn it_nothing(_: Id, _: Sel) {}
+extern "C-unwind" fn it_apply(_: Id, _: Sel, _: Id) {}
 extern "C-unwind" fn it_copy(i: Id, _: Sel, _: usize) -> Id {
     let c = obuntu_abi_objc::runtime::object_getClass(i) as Id;
     send(send(c, "alloc", &[]), "initWithNibName:bundle:", &[number(i, "nibName"), number(i, "nibBundle")])
@@ -1394,10 +1394,10 @@ pub(crate) fn register() {
     let b = subclass("_ObuntuBandView", "NSView");
     replace(b, &[("drawRect:", band_draw as P)]);
 }
-extern "C" fn get_source(v: Id, _: Sel) -> Id {
+extern "C-unwind" fn get_source(v: Id, _: Sel) -> Id {
     source(v)
 }
-extern "C" fn get_delegate(v: Id, _: Sel) -> Id {
+extern "C-unwind" fn get_delegate(v: Id, _: Sel) -> Id {
     delegate(v)
 }
 
@@ -1412,10 +1412,10 @@ mod tests {
     /// They share what they show, so they go one after another.
     static ONE: Mutex<()> = Mutex::new(());
 
-    extern "C" fn how_many(_: Id, _: Sel, _: Id) -> usize {
+    extern "C-unwind" fn how_many(_: Id, _: Sel, _: Id) -> usize {
         MODEL.lock().unwrap().len()
     }
-    extern "C" fn how_many_in(_: Id, _: Sel, _: Id, s: usize) -> usize {
+    extern "C-unwind" fn how_many_in(_: Id, _: Sel, _: Id, s: usize) -> usize {
         MODEL.lock().unwrap()[s]
     }
     extern "C-unwind" fn the_item(_: Id, _: Sel, v: Id, p: Id) -> Id {

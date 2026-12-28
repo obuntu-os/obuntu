@@ -32,7 +32,7 @@ fn for_window(win: Id, field: Id) -> Id {
     }
     send(win, "fieldEditor:forObject:", &[1, field as usize])
 }
-extern "C" fn w_editor(this: Id, _: Sel, make: bool, _: Id) -> Id {
+extern "C-unwind" fn w_editor(this: Id, _: Sel, make: bool, _: Id) -> Id {
     let there = props::load(this, "fieldEditor") as Id;
     if !there.is_null() || !make {
         return there;
@@ -220,10 +220,10 @@ extern "C-unwind" fn tf_command(this: Id, _: Sel, e: Id, command: Sel) -> bool {
 extern "C-unwind" fn tf_focus(this: Id, _: Sel) -> bool {
     begin(this)
 }
-extern "C" fn tf_focusable(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn tf_focusable(this: Id, _: Sel) -> bool {
     (yes(this, "isEditable") || yes(this, "isSelectable")) && !yes(this, "refusesFirstResponder") && view(this).is_some_and(|v| v.enabled)
 }
-extern "C" fn tf_editor(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tf_editor(this: Id, _: Sel) -> Id {
     of(this)
 }
 extern "C-unwind" fn tf_select(this: Id, _: Sel, _: Id) {
@@ -242,7 +242,7 @@ extern "C-unwind" fn tf_abort(this: Id, _: Sel) -> bool {
     }
     editing
 }
-extern "C" fn tf_take(this: Id, _: Sel) {
+extern "C-unwind" fn tf_take(this: Id, _: Sel) {
     if !of(this).is_null() {
         take(this);
     }

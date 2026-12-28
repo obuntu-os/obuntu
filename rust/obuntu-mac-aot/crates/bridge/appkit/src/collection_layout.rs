@@ -68,14 +68,14 @@ fn quad(o: Id, key: &'static str) -> [f64; 4] {
 fn set_quad(o: Id, key: &'static str, v: [f64; 4]) {
     with::<Quad, _>(props::companion::<Quad>(o, key), |q| q.0 = v);
 }
-extern "C" fn get_quad<const K: usize>(o: Id, _: Sel) -> Quad {
+extern "C-unwind" fn get_quad<const K: usize>(o: Id, _: Sel) -> Quad {
     Quad(quad(o, key(K)))
 }
 extern "C-unwind" fn put_quad<const K: usize>(o: Id, _: Sel, v: Quad) {
     set_quad(o, key(K), v.0);
     changed(o);
 }
-extern "C" fn get_size<const K: usize>(o: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn get_size<const K: usize>(o: Id, _: Sel) -> CGSize {
     size(o, key(K))
 }
 extern "C-unwind" fn put_size<const K: usize>(o: Id, _: Sel, v: CGSize) {
@@ -143,63 +143,63 @@ fn new_attributes(of: Id, category: usize, kind: Id, path: Id) -> Id {
     attributes(a, |s| (s.category, s.kind, s.path) = (category, Held::new(kind), Held::new(path)));
     a
 }
-extern "C" fn at_item(c: Id, _: Sel, path: Id) -> Id {
+extern "C-unwind" fn at_item(c: Id, _: Sel, path: Id) -> Id {
     new_attributes(c, ITEM, NIL, path)
 }
-extern "C" fn at_extra(c: Id, _: Sel, kind: Id, path: Id) -> Id {
+extern "C-unwind" fn at_extra(c: Id, _: Sel, kind: Id, path: Id) -> Id {
     new_attributes(c, SUPPLEMENTARY, kind, path)
 }
-extern "C" fn at_decoration(c: Id, _: Sel, kind: Id, path: Id) -> Id {
+extern "C-unwind" fn at_decoration(c: Id, _: Sel, kind: Id, path: Id) -> Id {
     new_attributes(c, DECORATION, kind, path)
 }
-extern "C" fn at_gap(c: Id, _: Sel, path: Id) -> Id {
+extern "C-unwind" fn at_gap(c: Id, _: Sel, path: Id) -> Id {
     const GAP: usize = 3;
     new_attributes(c, GAP, NIL, path)
 }
-extern "C" fn at_frame(o: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn at_frame(o: Id, _: Sel) -> CGRect {
     attributes(o, |a| a.frame)
 }
-extern "C" fn at_set_frame(o: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn at_set_frame(o: Id, _: Sel, r: CGRect) {
     attributes(o, |a| a.frame = r);
 }
-extern "C" fn at_size(o: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn at_size(o: Id, _: Sel) -> CGSize {
     attributes(o, |a| a.frame.size)
 }
 /// The size changes about the middle.
-extern "C" fn at_set_size(o: Id, _: Sel, s: CGSize) {
+extern "C-unwind" fn at_set_size(o: Id, _: Sel, s: CGSize) {
     attributes(o, |a| {
         let f = a.frame;
         a.frame = CGRect::new(f.origin.x + (f.size.width - s.width) * 0.5, f.origin.y + (f.size.height - s.height) * 0.5, s.width, s.height);
     });
 }
-extern "C" fn at_alpha(o: Id, _: Sel) -> f64 {
+extern "C-unwind" fn at_alpha(o: Id, _: Sel) -> f64 {
     attributes(o, |a| a.alpha.unwrap_or(1.0))
 }
-extern "C" fn at_set_alpha(o: Id, _: Sel, v: f64) {
+extern "C-unwind" fn at_set_alpha(o: Id, _: Sel, v: f64) {
     attributes(o, |a| a.alpha = Some(v));
 }
-extern "C" fn at_z(o: Id, _: Sel) -> isize {
+extern "C-unwind" fn at_z(o: Id, _: Sel) -> isize {
     attributes(o, |a| a.z)
 }
-extern "C" fn at_set_z(o: Id, _: Sel, z: isize) {
+extern "C-unwind" fn at_set_z(o: Id, _: Sel, z: isize) {
     attributes(o, |a| a.z = z);
 }
-extern "C" fn at_hidden(o: Id, _: Sel) -> bool {
+extern "C-unwind" fn at_hidden(o: Id, _: Sel) -> bool {
     attributes(o, |a| a.hidden)
 }
-extern "C" fn at_set_hidden(o: Id, _: Sel, on: bool) {
+extern "C-unwind" fn at_set_hidden(o: Id, _: Sel, on: bool) {
     attributes(o, |a| a.hidden = on);
 }
-extern "C" fn at_path(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn at_path(o: Id, _: Sel) -> Id {
     attributes(o, |a| a.path.get())
 }
-extern "C" fn at_set_path(o: Id, _: Sel, p: Id) {
+extern "C-unwind" fn at_set_path(o: Id, _: Sel, p: Id) {
     attributes(o, |a| a.path = Held::new(p));
 }
-extern "C" fn at_kind(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn at_kind(o: Id, _: Sel) -> Id {
     attributes(o, |a| a.kind.get())
 }
-extern "C" fn at_category(o: Id, _: Sel) -> usize {
+extern "C-unwind" fn at_category(o: Id, _: Sel) -> usize {
     attributes(o, |a| a.category)
 }
 extern "C-unwind" fn at_copy(o: Id, _: Sel, _: usize) -> Id {
@@ -362,7 +362,7 @@ fn room(l: Id) -> CGSize {
 fn counts(l: Id) -> Vec<usize> {
     crate::collection::counts(collection(l))
 }
-extern "C" fn la_nothing(_: Id, _: Sel) {}
+extern "C-unwind" fn la_nothing(_: Id, _: Sel) {}
 extern "C-unwind" fn la_invalidate(l: Id, _: Sel) {
     let c = objc_autorelease(send(send(send(object_getClass(l) as Id, "invalidationContextClass", &[]), "alloc", &[]), "init", &[]));
     send(l, "invalidateLayoutWithContext:", &[c as usize]);
@@ -371,7 +371,7 @@ extern "C-unwind" fn la_invalidate_with(l: Id, _: Sel, _: Id) {
     plan(l, |p| p.valid = false);
     crate::collection::needs_layout(collection(l));
 }
-extern "C" fn la_content(l: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn la_content(l: Id, _: Sel) -> CGSize {
     plan(l, |p| p.size)
 }
 extern "C-unwind" fn la_in(l: Id, _: Sel, r: CGRect) -> Id {
@@ -428,23 +428,23 @@ extern "C-unwind" fn la_drop(l: Id, s: Sel, at: CGPoint) -> Id {
     let path = next.map(|a| a.path).or_else(|| counts(l).iter().enumerate().rev().find(|(_, &n)| n > 0).map(|(s, &n)| (s, n))).unwrap_or((0, 0));
     la_gap(l, s, path_object(path))
 }
-extern "C" fn la_should(l: Id, _: Sel, r: CGRect) -> bool {
+extern "C-unwind" fn la_should(l: Id, _: Sel, r: CGRect) -> bool {
     let then = plan(l, |p| p.room);
     if horizontal(l) { (then.height - r.size.height).abs() > 0.5 } else { (then.width - r.size.width).abs() > 0.5 }
 }
 extern "C-unwind" fn la_context(l: Id, _: Sel, _: CGRect) -> Id {
     objc_autorelease(send(send(send(object_getClass(l) as Id, "invalidationContextClass", &[]), "alloc", &[]), "init", &[]))
 }
-extern "C" fn la_no(_: Id, _: Sel, _: Id, _: Id) -> bool {
+extern "C-unwind" fn la_no(_: Id, _: Sel, _: Id, _: Id) -> bool {
     false
 }
 extern "C-unwind" fn la_preferred_context(l: Id, s: Sel, _: Id, _: Id) -> Id {
     la_context(l, s, CGRect::default())
 }
-extern "C" fn la_offset(_: Id, _: Sel, at: CGPoint) -> CGPoint {
+extern "C-unwind" fn la_offset(_: Id, _: Sel, at: CGPoint) -> CGPoint {
     at
 }
-extern "C" fn la_offset_fast(_: Id, _: Sel, at: CGPoint, _: CGPoint) -> CGPoint {
+extern "C-unwind" fn la_offset_fast(_: Id, _: Sel, at: CGPoint, _: CGPoint) -> CGPoint {
     at
 }
 /// What comes and goes does so where it is.
@@ -462,16 +462,16 @@ extern "C-unwind" fn la_come_extra(l: Id, _: Sel, kind: Id, path: Id) -> Id {
     }
     a
 }
-extern "C" fn la_attributes_class(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn la_attributes_class(_: Id, _: Sel) -> Id {
     class("NSCollectionViewLayoutAttributes")
 }
-extern "C" fn la_context_class(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn la_context_class(_: Id, _: Sel) -> Id {
     class("NSCollectionViewLayoutInvalidationContext")
 }
-extern "C" fn fl_context_class(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn fl_context_class(_: Id, _: Sel) -> Id {
     class("NSCollectionViewFlowLayoutInvalidationContext")
 }
-extern "C" fn la_register(l: Id, s: Sel, c: Id, kind: Id) {
+extern "C-unwind" fn la_register(l: Id, s: Sel, c: Id, kind: Id) {
     let maker = props::load(l, "decorations") as Id;
     let maker = if maker.is_null() {
         let d = send(class("NSMutableDictionary"), "dictionary", &[]);
@@ -637,7 +637,7 @@ fn keep_lane(l: Id, s: usize, mut lane: Lane) {
         p.lanes.insert(s, lane);
     });
 }
-extern "C" fn fl_folded(l: Id, _: Sel, s: usize) -> bool {
+extern "C-unwind" fn fl_folded(l: Id, _: Sel, s: usize) -> bool {
     let f = props::load(l, "folded") as Id;
     !f.is_null() && asks(f, "containsIndex:", &[s])
 }
@@ -710,13 +710,13 @@ enum Unit {
     Points = 3,
     Guess = 4,
 }
-extern "C" fn di_new<const U: usize>(_: Id, _: Sel, v: f64) -> Id {
+extern "C-unwind" fn di_new<const U: usize>(_: Id, _: Sel, v: f64) -> Id {
     let d = new("NSCollectionLayoutDimension");
     props::store(d, "unit", Kind::Int, U as u64);
     props::store(d, "dimension", Kind::Real, v.to_bits());
     d
 }
-extern "C" fn di_is<const U: usize>(d: Id, _: Sel) -> bool {
+extern "C-unwind" fn di_is<const U: usize>(d: Id, _: Sel) -> bool {
     props::load(d, "unit") == U as u64
 }
 fn length(d: Id, room: CGSize) -> (f64, bool) {
@@ -920,7 +920,7 @@ fn environment(s: CGSize, insets: [f64; 4]) -> Id {
     props::store(e, "container", Kind::Strong, c as u64);
     e
 }
-extern "C" fn en_effective(c: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn en_effective(c: Id, _: Sel) -> CGSize {
     let (s, [t, l, b, r]) = (size(c, "itemSize"), quad(c, "contentInsets"));
     CGSize { width: s.width - l - r, height: s.height - t - b }
 }
@@ -1101,19 +1101,19 @@ extern "C-unwind" fn co_set_config(l: Id, _: Sel, c: Id) {
 
 // What a compositional layout is told.
 
-extern "C" fn sz_new(_: Id, _: Sel, w: Id, h: Id) -> Id {
+extern "C-unwind" fn sz_new(_: Id, _: Sel, w: Id, h: Id) -> Id {
     let s = new("NSCollectionLayoutSize");
     props::store(s, "widthDimension", Kind::Strong, w as u64);
     props::store(s, "heightDimension", Kind::Strong, h as u64);
     s
 }
-extern "C" fn sp_new<const F: u64>(_: Id, _: Sel, v: f64) -> Id {
+extern "C-unwind" fn sp_new<const F: u64>(_: Id, _: Sel, v: f64) -> Id {
     let s = new("NSCollectionLayoutSpacing");
     props::store(s, "spacing", Kind::Real, v.to_bits());
     props::store(s, "flexible", Kind::Int, F);
     s
 }
-extern "C" fn es_new(_: Id, _: Sel, leading: Id, top: Id, trailing: Id, bottom: Id) -> Id {
+extern "C-unwind" fn es_new(_: Id, _: Sel, leading: Id, top: Id, trailing: Id, bottom: Id) -> Id {
     let s = new("NSCollectionLayoutEdgeSpacing");
     for (k, v) in [("leading", leading), ("top", top), ("trailing", trailing), ("bottom", bottom)] {
         props::store(s, k, Kind::Strong, v as u64);
@@ -1125,10 +1125,10 @@ fn with_size(name: &str, s: Id) -> Id {
     props::store(i, "layoutSize", Kind::Strong, s as u64);
     i
 }
-extern "C" fn it_new(_: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn it_new(_: Id, _: Sel, s: Id) -> Id {
     with_size("NSCollectionLayoutItem", s)
 }
-extern "C" fn it_with(_: Id, _: Sel, s: Id, extras: Id) -> Id {
+extern "C-unwind" fn it_with(_: Id, _: Sel, s: Id, extras: Id) -> Id {
     let i = with_size("NSCollectionLayoutItem", s);
     props::store(i, "supplementaryItems", Kind::Copy, extras as u64);
     i
@@ -1140,28 +1140,28 @@ fn new_group(s: Id, subitems: Id, count: usize, along_x: bool) -> Id {
     props::store(g, "alongX", Kind::Int, along_x as u64);
     g
 }
-extern "C" fn gp_count<const X: bool>(_: Id, _: Sel, s: Id, i: Id, n: usize) -> Id {
+extern "C-unwind" fn gp_count<const X: bool>(_: Id, _: Sel, s: Id, i: Id, n: usize) -> Id {
     new_group(s, array(vec![i]), n, X)
 }
-extern "C" fn gp_items<const X: bool>(_: Id, _: Sel, s: Id, i: Id) -> Id {
+extern "C-unwind" fn gp_items<const X: bool>(_: Id, _: Sel, s: Id, i: Id) -> Id {
     new_group(s, i, 0, X)
 }
-extern "C" fn gp_custom(_: Id, _: Sel, s: Id, provider: Id) -> Id {
+extern "C-unwind" fn gp_custom(_: Id, _: Sel, s: Id, provider: Id) -> Id {
     let g = new_group(s, array(Vec::new()), 0, true);
     props::store(g, "itemProvider", Kind::Strong, keep_block(provider).get() as u64);
     g
 }
-extern "C" fn cu_new(_: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn cu_new(_: Id, _: Sel, r: CGRect) -> Id {
     let c = new("NSCollectionLayoutGroupCustomItem");
     set_quad(c, "contentInsets", [r.origin.x, r.origin.y, r.size.width, r.size.height]);
     c
 }
-extern "C" fn cu_new_z(c: Id, s: Sel, r: CGRect, z: usize) -> Id {
+extern "C-unwind" fn cu_new_z(c: Id, s: Sel, r: CGRect, z: usize) -> Id {
     let c = cu_new(c, s, r);
     props::store(c, "zIndex", Kind::Int, z as u64);
     c
 }
-extern "C" fn se_new(_: Id, _: Sel, g: Id) -> Id {
+extern "C-unwind" fn se_new(_: Id, _: Sel, g: Id) -> Id {
     let s = new("NSCollectionLayoutSection");
     props::store(s, "group", Kind::Strong, g as u64);
     s
@@ -1172,41 +1172,41 @@ fn new_extra(name: &str, s: Id, kind: Id) -> Id {
     props::store(i, "zIndex", Kind::Int, 1);
     i
 }
-extern "C" fn su_new(c: Id, s: Sel, size: Id, kind: Id, on: Id) -> Id {
+extern "C-unwind" fn su_new(c: Id, s: Sel, size: Id, kind: Id, on: Id) -> Id {
     su_new_by(c, s, size, kind, on, NIL)
 }
-extern "C" fn su_new_by(_: Id, _: Sel, size: Id, kind: Id, on: Id, by: Id) -> Id {
+extern "C-unwind" fn su_new_by(_: Id, _: Sel, size: Id, kind: Id, on: Id, by: Id) -> Id {
     let i = new_extra("NSCollectionLayoutSupplementaryItem", size, kind);
     props::store(i, "containerAnchor", Kind::Strong, on as u64);
     props::store(i, "itemAnchor", Kind::Strong, by as u64);
     i
 }
-extern "C" fn bo_new(c: Id, s: Sel, size: Id, kind: Id, alignment: usize) -> Id {
+extern "C-unwind" fn bo_new(c: Id, s: Sel, size: Id, kind: Id, alignment: usize) -> Id {
     bo_new_at(c, s, size, kind, alignment, CGPoint { x: 0.0, y: 0.0 })
 }
-extern "C" fn bo_new_at(_: Id, _: Sel, size: Id, kind: Id, alignment: usize, at: CGPoint) -> Id {
+extern "C-unwind" fn bo_new_at(_: Id, _: Sel, size: Id, kind: Id, alignment: usize, at: CGPoint) -> Id {
     let i = new_extra("NSCollectionLayoutBoundarySupplementaryItem", size, kind);
     props::store(i, "alignment", Kind::Int, alignment as u64);
     set_quad(i, "offset", [at.x, at.y, 0.0, 0.0]);
     i
 }
-extern "C" fn de_new(_: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn de_new(_: Id, _: Sel, kind: Id) -> Id {
     let i = new("NSCollectionLayoutDecorationItem");
     props::store(i, "elementKind", Kind::Copy, kind as u64);
     i
 }
-extern "C" fn an_new(_: Id, _: Sel, edges: usize) -> Id {
+extern "C-unwind" fn an_new(_: Id, _: Sel, edges: usize) -> Id {
     let a = new("NSCollectionLayoutAnchor");
     props::store(a, "edges", Kind::Int, edges as u64);
     a
 }
-extern "C" fn an_at<const PARTS: u64>(c: Id, s: Sel, edges: usize, at: CGPoint) -> Id {
+extern "C-unwind" fn an_at<const PARTS: u64>(c: Id, s: Sel, edges: usize, at: CGPoint) -> Id {
     let a = an_new(c, s, edges);
     set_quad(a, "offset", [at.x, at.y, 0.0, 0.0]);
     props::store(a, "parts", Kind::Int, PARTS);
     a
 }
-extern "C" fn an_parts<const PARTS: u64>(a: Id, _: Sel) -> bool {
+extern "C-unwind" fn an_parts<const PARTS: u64>(a: Id, _: Sel) -> bool {
     props::load(a, "parts") == PARTS
 }
 

@@ -48,7 +48,7 @@ fn copied_content(o: Id, name: &str) -> Id {
     store(c, "relevanceScore", Kind::Real, load(o, "relevanceScore"));
     c
 }
-extern "C" fn content_init(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn content_init(o: Id, _: Sel) -> Id {
     // What is not said is empty, not nil.
     TEXTS.iter().for_each(|k| copy(o, k, text("")));
     copy(o, "userInfo", send(class("NSDictionary"), "dictionary", &[]));
@@ -56,23 +56,23 @@ extern "C" fn content_init(o: Id, _: Sel) -> Id {
     number(o, "interruptionLevel", 1);
     o
 }
-extern "C" fn content_copy(o: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn content_copy(o: Id, _: Sel, _: usize) -> Id {
     copied_content(o, "UNNotificationContent")
 }
-extern "C" fn content_mutable(o: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn content_mutable(o: Id, _: Sel, _: usize) -> Id {
     copied_content(o, "UNMutableNotificationContent")
 }
 
-extern "C" fn sound_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn sound_named(_: Id, _: Sel, name: Id) -> Id {
     let s = new("UNNotificationSound");
     copy(s, "name", name);
     s
 }
-extern "C" fn sound_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn sound_default(_: Id, _: Sel) -> Id {
     new("UNNotificationSound")
 }
 
-extern "C" fn request_new(_: Id, _: Sel, id: Id, content: Id, trigger: Id) -> Id {
+extern "C-unwind" fn request_new(_: Id, _: Sel, id: Id, content: Id, trigger: Id) -> Id {
     let r = new("UNNotificationRequest");
     copy(r, "identifier", id);
     copy(r, "content", content);
@@ -80,7 +80,7 @@ extern "C" fn request_new(_: Id, _: Sel, id: Id, content: Id, trigger: Id) -> Id
     r
 }
 
-extern "C" fn attachment_new(_: Id, _: Sel, id: Id, url: Id, _: Id, error: *mut Id) -> Id {
+extern "C-unwind" fn attachment_new(_: Id, _: Sel, id: Id, url: Id, _: Id, error: *mut Id) -> Id {
     let path = string(send(url, "path", &[])).unwrap_or_default();
     if !std::path::Path::new(&path).is_file() {
         if !error.is_null() {
@@ -100,13 +100,13 @@ extern "C" fn attachment_new(_: Id, _: Sel, id: Id, url: Id, _: Id, error: *mut 
 
 // --- When ---
 
-extern "C" fn after_time(_: Id, _: Sel, seconds: f64, repeats: bool) -> Id {
+extern "C-unwind" fn after_time(_: Id, _: Sel, seconds: f64, repeats: bool) -> Id {
     let t = new("UNTimeIntervalNotificationTrigger");
     store(t, "timeInterval", Kind::Real, seconds.to_bits());
     number(t, "repeats", repeats as u64);
     t
 }
-extern "C" fn at_date(_: Id, _: Sel, parts: Id, repeats: bool) -> Id {
+extern "C-unwind" fn at_date(_: Id, _: Sel, parts: Id, repeats: bool) -> Id {
     let t = new("UNCalendarNotificationTrigger");
     copy(t, "dateComponents", parts);
     number(t, "repeats", repeats as u64);
@@ -133,10 +133,10 @@ fn next_date(trigger: Id) -> Id {
     const NEXT_TIME: usize = 1024;
     send(calendar, "nextDateAfterDate:matchingComponents:options:", &[objc_autorelease(nsdate_from_unix_secs(now())) as usize, parts as usize, NEXT_TIME])
 }
-extern "C" fn time_next(t: Id, _: Sel) -> Id {
+extern "C-unwind" fn time_next(t: Id, _: Sel) -> Id {
     objc_autorelease(nsdate_from_unix_secs(now() + f64::from_bits(load(t, "timeInterval"))))
 }
-extern "C" fn date_next(t: Id, _: Sel) -> Id {
+extern "C-unwind" fn date_next(t: Id, _: Sel) -> Id {
     next_date(t)
 }
 
@@ -150,10 +150,10 @@ fn action(name: &str, id: Id, title: Id, options: usize, icon: Id) -> Id {
     store(a, "icon", Kind::Strong, icon as u64);
     a
 }
-extern "C" fn action_new(_: Id, _: Sel, id: Id, title: Id, options: usize) -> Id {
+extern "C-unwind" fn action_new(_: Id, _: Sel, id: Id, title: Id, options: usize) -> Id {
     action("UNNotificationAction", id, title, options, NIL)
 }
-extern "C" fn action_icon(_: Id, _: Sel, id: Id, title: Id, options: usize, icon: Id) -> Id {
+extern "C-unwind" fn action_icon(_: Id, _: Sel, id: Id, title: Id, options: usize, icon: Id) -> Id {
     action("UNNotificationAction", id, title, options, icon)
 }
 fn text_action(id: Id, title: Id, options: usize, icon: Id, button: Id, hint: Id) -> Id {
@@ -162,13 +162,13 @@ fn text_action(id: Id, title: Id, options: usize, icon: Id, button: Id, hint: Id
     copy(a, "textInputPlaceholder", hint);
     a
 }
-extern "C" fn input_new(_: Id, _: Sel, id: Id, title: Id, options: usize, button: Id, hint: Id) -> Id {
+extern "C-unwind" fn input_new(_: Id, _: Sel, id: Id, title: Id, options: usize, button: Id, hint: Id) -> Id {
     text_action(id, title, options, NIL, button, hint)
 }
-extern "C" fn input_icon(_: Id, _: Sel, id: Id, title: Id, options: usize, icon: Id, button: Id, hint: Id) -> Id {
+extern "C-unwind" fn input_icon(_: Id, _: Sel, id: Id, title: Id, options: usize, icon: Id, button: Id, hint: Id) -> Id {
     text_action(id, title, options, icon, button, hint)
 }
-extern "C" fn icon_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn icon_named(_: Id, _: Sel, name: Id) -> Id {
     let i = new("UNNotificationActionIcon");
     copy(i, "name", name);
     i
@@ -184,13 +184,13 @@ fn category(id: Id, actions: Id, intents: Id, hidden: Id, summary: Id, options: 
     number(c, "options", options as u64);
     c
 }
-extern "C" fn category_new(_: Id, _: Sel, id: Id, actions: Id, intents: Id, options: usize) -> Id {
+extern "C-unwind" fn category_new(_: Id, _: Sel, id: Id, actions: Id, intents: Id, options: usize) -> Id {
     category(id, actions, intents, NIL, NIL, options)
 }
-extern "C" fn category_hidden(_: Id, _: Sel, id: Id, actions: Id, intents: Id, hidden: Id, options: usize) -> Id {
+extern "C-unwind" fn category_hidden(_: Id, _: Sel, id: Id, actions: Id, intents: Id, hidden: Id, options: usize) -> Id {
     category(id, actions, intents, hidden, NIL, options)
 }
-extern "C" fn category_summary(_: Id, _: Sel, id: Id, actions: Id, intents: Id, hidden: Id, summary: Id, options: usize) -> Id {
+extern "C-unwind" fn category_summary(_: Id, _: Sel, id: Id, actions: Id, intents: Id, hidden: Id, summary: Id, options: usize) -> Id {
     category(id, actions, intents, hidden, summary, options)
 }
 
@@ -232,22 +232,22 @@ fn tell(block: Id, args: impl Fn() -> Vec<u64> + Send + 'static) {
     });
 }
 
-extern "C" fn c_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_current(_: Id, _: Sel) -> Id {
     the_center()
 }
-extern "C" fn c_delegate(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_delegate(_: Id, _: Sel) -> Id {
     center().delegate.get()
 }
-extern "C" fn c_set_delegate(_: Id, _: Sel, d: Id) {
+extern "C-unwind" fn c_set_delegate(_: Id, _: Sel, d: Id) {
     let new = Weak::new(d);
     let old = std::mem::replace(&mut center().delegate, new);
     drop(old);
 }
-extern "C" fn c_no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn c_no(_: Id, _: Sel) -> bool {
     // The desktop's service shows no views of an app's.
     false
 }
-extern "C" fn c_authorize(_: Id, _: Sel, _: usize, done: Id) {
+extern "C-unwind" fn c_authorize(_: Id, _: Sel, _: usize, done: Id) {
     let block = keep_block(done);
     if block.get().is_null() {
         return;
@@ -259,7 +259,7 @@ extern "C" fn c_authorize(_: Id, _: Sel, _: usize, done: Id) {
         call(block.get(), &[there as u64, error as u64]);
     });
 }
-extern "C" fn c_settings(_: Id, _: Sel, done: Id) {
+extern "C-unwind" fn c_settings(_: Id, _: Sel, done: Id) {
     tell(done, || {
         let s = new("UNNotificationSettings");
         const DENIED: u64 = 1;
@@ -276,12 +276,12 @@ extern "C" fn c_settings(_: Id, _: Sel, done: Id) {
         vec![s as u64]
     });
 }
-extern "C" fn c_set_categories(_: Id, _: Sel, all: Id) {
+extern "C-unwind" fn c_set_categories(_: Id, _: Sel, all: Id) {
     let new = Held::new(objc_autorelease(send(all, "copy", &[])));
     let old = std::mem::replace(&mut center().categories, new);
     drop(old);
 }
-extern "C" fn c_categories(_: Id, _: Sel, done: Id) {
+extern "C-unwind" fn c_categories(_: Id, _: Sel, done: Id) {
     tell(done, || {
         let all = center().categories.clone();
         vec![if all.get().is_null() { send(class("NSSet"), "set", &[]) } else { all.get() } as u64]
@@ -296,7 +296,7 @@ fn category_of(content: Id) -> Id {
     list(send(all.get(), "allObjects", &[])).into_iter().find(|&c| text_of(c, "identifier") == wanted).unwrap_or(NIL)
 }
 
-extern "C" fn c_add(_: Id, _: Sel, request: Id, done: Id) {
+extern "C-unwind" fn c_add(_: Id, _: Sel, request: Id, done: Id) {
     let content = get(request, "content");
     if request.is_null() || content.is_null() {
         return;
@@ -448,21 +448,21 @@ fn answered(note: Held, e: Event) {
 fn names(all: Id) -> Vec<String> {
     list(all).into_iter().filter_map(string).collect()
 }
-extern "C" fn c_pending(_: Id, _: Sel, done: Id) {
+extern "C-unwind" fn c_pending(_: Id, _: Sel, done: Id) {
     tell(done, || {
         let all: Vec<Held> = center().waiting.iter().map(|w| w.1.clone()).collect();
         vec![array(all.iter().map(Held::get).collect()) as u64]
     });
 }
-extern "C" fn c_forget_pending(_: Id, _: Sel, all: Id) {
+extern "C-unwind" fn c_forget_pending(_: Id, _: Sel, all: Id) {
     let all = names(all);
     center().waiting.retain(|w| !all.contains(&id_of(w.1.get())));
 }
-extern "C" fn c_forget_all_pending(_: Id, _: Sel) {
+extern "C-unwind" fn c_forget_all_pending(_: Id, _: Sel) {
     let all = std::mem::take(&mut center().waiting);
     drop(all);
 }
-extern "C" fn c_delivered(_: Id, _: Sel, done: Id) {
+extern "C-unwind" fn c_delivered(_: Id, _: Sel, done: Id) {
     tell(done, || {
         let all: Vec<Held> = center().said.iter().map(|s| s.1.clone()).collect();
         vec![array(all.iter().map(Held::get).collect()) as u64]
@@ -482,11 +482,11 @@ fn take_back(which: impl Fn(&str) -> bool + Send + 'static) {
         gone.into_iter().filter(|&n| n != 0).for_each(posts::close);
     });
 }
-extern "C" fn c_take_back(_: Id, _: Sel, all: Id) {
+extern "C-unwind" fn c_take_back(_: Id, _: Sel, all: Id) {
     let all = names(all);
     take_back(move |n| all.iter().any(|a| a == n));
 }
-extern "C" fn c_take_all_back(_: Id, _: Sel) {
+extern "C-unwind" fn c_take_all_back(_: Id, _: Sel) {
     take_back(|_| true);
 }
 fn set_badge(n: isize) {
@@ -495,7 +495,7 @@ fn set_badge(n: isize) {
         send(send(crate::application(), "dockTile", &[]), "setBadgeLabel:", &[label as usize]);
     });
 }
-extern "C" fn c_badge(_: Id, _: Sel, n: isize, done: Id) {
+extern "C-unwind" fn c_badge(_: Id, _: Sel, n: isize, done: Id) {
     set_badge(n);
     tell(done, || vec![0]);
 }
@@ -610,6 +610,6 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
     crate::constants(syms, &[("_UNNotificationDefaultActionIdentifier", DEFAULT), ("_UNNotificationDismissActionIdentifier", DISMISS), ("_UNErrorDomain", "UNErrorDomain"), ("_UNNotificationAttachmentOptionsTypeHintKey", "UNNotificationAttachmentOptionsTypeHintKey"), ("_UNNotificationAttachmentOptionsThumbnailHiddenKey", "UNNotificationAttachmentOptionsThumbnailHiddenKey")]);
 }
 /// What cannot change is its own copy.
-extern "C" fn kept(o: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn kept(o: Id, _: Sel, _: usize) -> Id {
     objc_retain(o)
 }

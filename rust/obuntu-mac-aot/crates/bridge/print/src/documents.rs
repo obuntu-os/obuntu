@@ -95,7 +95,7 @@ extern "C" fn yes(o: Id) -> bool {
 extern "C" fn no(_: Id) -> bool {
     false
 }
-extern "C" fn d_unlock(o: Id, _password: *const c_char) -> bool {
+extern "C-unwind" fn d_unlock(o: Id, _password: *const c_char) -> bool {
     yes(o)
 }
 extern "C" fn d_version(o: Id, major: *mut i32, minor: *mut i32) {
@@ -246,20 +246,20 @@ fn kit_document(this: Id, bytes: Vec<u8>) -> Id {
     release(d);
     this
 }
-extern "C" fn k_init_data(this: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn k_init_data(this: Id, _: Sel, d: Id) -> Id {
     kit_document(this, bytes_of(d))
 }
-extern "C" fn k_init_url(this: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn k_init_url(this: Id, _: Sel, u: Id) -> Id {
     obuntu_abi_foundation::props::store(this, "documentURL", obuntu_abi_foundation::props::Kind::Copy, u as u64);
     path_of(u).and_then(|p| std::fs::read(p).ok()).map_or(NIL, |b| kit_document(this, b))
 }
 fn kit(this: Id) -> Id {
     obuntu_abi_foundation::props::load(this, "documentRef") as Id
 }
-extern "C" fn k_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn k_count(this: Id, _: Sel) -> usize {
     d_count(kit(this))
 }
-extern "C" fn k_page(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn k_page(this: Id, _: Sel, i: usize) -> Id {
     let page = d_page(kit(this), i.saturating_add(1));
     if page.is_null() {
         return NIL;
@@ -275,52 +275,52 @@ extern "C" fn k_page(this: Id, _: Sel, i: usize) -> Id {
     obuntu_abi_foundation::props::store(page, "kitPage", obuntu_abi_foundation::props::Kind::Strong, p as u64);
     p
 }
-extern "C" fn k_index(this: Id, _: Sel, page: Id) -> usize {
+extern "C-unwind" fn k_index(this: Id, _: Sel, page: Id) -> usize {
     let p = kit_page(page);
     if p.is_null() || p_document(p) != kit(this) { NOT_FOUND } else { p_number(p) - 1 }
 }
-extern "C" fn k_text(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_text(this: Id, _: Sel) -> Id {
     let t: Vec<String> = pdf_of(kit(this)).map(|p| (0..p.pages.len()).map(|i| p.text(i)).collect()).unwrap_or_default();
     text(&t.join("\n"))
 }
-extern "C" fn k_data(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_data(this: Id, _: Sel) -> Id {
     pdf_of(kit(this)).map_or(NIL, |p| data(&p.bytes))
 }
-extern "C" fn k_write(this: Id, _: Sel, url: Id) -> bool {
+extern "C-unwind" fn k_write(this: Id, _: Sel, url: Id) -> bool {
     matches!((pdf_of(kit(this)), path_of(url)), (Some(p), Some(to)) if std::fs::write(&to, &p.bytes).is_ok())
 }
-extern "C" fn k_write_path(this: Id, _: Sel, path: Id) -> bool {
+extern "C-unwind" fn k_write_path(this: Id, _: Sel, path: Id) -> bool {
     matches!((pdf_of(kit(this)), string(path)), (Some(p), Some(to)) if std::fs::write(&to, &p.bytes).is_ok())
 }
-extern "C" fn k_about(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_about(this: Id, _: Sel) -> Id {
     let all = send(class("NSMutableDictionary"), "dictionary", &[]);
     if let Some(t) = pdf_of(kit(this)).map(|p| p.title()).filter(|t| !t.is_empty()) {
         send(all, "setObject:forKey:", &[text(&t) as usize, text("Title") as usize]);
     }
     all
 }
-extern "C" fn k_locked(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn k_locked(_: Id, _: Sel) -> bool {
     false
 }
 fn kit_page(p: Id) -> Id {
     if p.is_null() { NIL } else { obuntu_abi_foundation::props::load(p, "pageRef") as Id }
 }
-extern "C" fn k_box(this: Id, _: Sel, which: isize) -> CGRect {
+extern "C-unwind" fn k_box(this: Id, _: Sel, which: isize) -> CGRect {
     p_box(kit_page(this), which as i32)
 }
-extern "C" fn k_draw(this: Id, _: Sel, _which: isize, context: *mut c_void) {
+extern "C-unwind" fn k_draw(this: Id, _: Sel, _which: isize, context: *mut c_void) {
     draw(context, kit_page(this));
 }
-extern "C" fn k_label(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_label(this: Id, _: Sel) -> Id {
     text(&p_number(kit_page(this)).to_string())
 }
-extern "C" fn k_page_text(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_page_text(this: Id, _: Sel) -> Id {
     page_of(kit_page(this)).map_or(NIL, |(p, i)| text(&p.text(i)))
 }
-extern "C" fn k_letters(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn k_letters(this: Id, _: Sel) -> usize {
     page_of(kit_page(this)).map_or(0, |(p, i)| p.text(i).encode_utf16().count())
 }
-extern "C" fn k_page_data(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn k_page_data(this: Id, _: Sel) -> Id {
     let Some((pdf, i)) = page_of(kit_page(this)) else { return NIL };
     let d = send(class("NSMutableData"), "data", &[]);
     let to = Consumer::Data(Held::new(d));

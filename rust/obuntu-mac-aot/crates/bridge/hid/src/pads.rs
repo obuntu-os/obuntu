@@ -232,13 +232,13 @@ fn value_of(s: &State, button: Option<usize>, stick: usize, way: usize) -> f32 {
     }
 }
 const PRESSED: f32 = 0.0;
-extern "C" fn p_value(o: Id, _: Sel) -> f32 {
+extern "C-unwind" fn p_value(o: Id, _: Sel) -> f32 {
     read_part(o)
 }
-extern "C" fn p_pressed(o: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_pressed(o: Id, _: Sel) -> bool {
     read_part(o) > PRESSED
 }
-extern "C" fn p_analog(o: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_analog(o: Id, _: Sel) -> bool {
     part(o, |p| p.button.is_none_or(|b| b == LEFT_TRIGGER || b == RIGHT_TRIGGER))
 }
 
@@ -429,17 +429,17 @@ fn start() {
     });
 }
 
-extern "C" fn c_all(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_all(_: Id, _: Sel) -> Id {
     start();
     let all = pads().clone();
     array(all.iter().map(Held::get).collect())
 }
-extern "C" fn c_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_current(_: Id, _: Sel) -> Id {
     start();
     let first = pads().first().cloned();
     first.map_or(NIL, |c| objc_autorelease(objc_retain(c.get())))
 }
-extern "C" fn c_discover(_: Id, _: Sel, block: Id) {
+extern "C-unwind" fn c_discover(_: Id, _: Sel, block: Id) {
     start();
     // The desktop pairs them; those that are there are found already.
     let block = keep_block(block);
@@ -447,14 +447,14 @@ extern "C" fn c_discover(_: Id, _: Sel, block: Id) {
         call(block.get(), &[]);
     });
 }
-extern "C" fn c_stop(_: Id, _: Sel) {}
-extern "C" fn c_background(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn c_stop(_: Id, _: Sel) {}
+extern "C-unwind" fn c_background(_: Id, _: Sel) -> bool {
     IN_BACKGROUND.load(Ordering::Acquire)
 }
-extern "C" fn c_set_background(_: Id, _: Sel, on: bool) {
+extern "C-unwind" fn c_set_background(_: Id, _: Sel, on: bool) {
     IN_BACKGROUND.store(on, Ordering::Release);
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 

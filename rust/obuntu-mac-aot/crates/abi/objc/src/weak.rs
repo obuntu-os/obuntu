@@ -201,11 +201,11 @@ mod teardown_tests {
     static WEAK_AT_DEALLOC: AtomicUsize = AtomicUsize::new(1);
     static CLEANED: AtomicUsize = AtomicUsize::new(0);
     static SLOT: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn dealloc(_: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn dealloc(_: *mut c_void, _: *const c_char) {
         WEAK_AT_DEALLOC.store(super::objc_loadWeakRetained(SLOT.load(Ordering::Acquire) as *mut *mut c_void) as usize, Ordering::Release);
     }
     /// What the compiler writes for a class with a weak variable.
-    extern "C" fn cxx_destruct(o: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn cxx_destruct(o: *mut c_void, _: *const c_char) {
         super::objc_destroyWeak(unsafe { (o as *mut *mut c_void).add(1) });
         CLEANED.fetch_add(1, Ordering::AcqRel);
     }

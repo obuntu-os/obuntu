@@ -243,7 +243,7 @@ extern "C" fn t_create(r: *mut *mut Said, _room: u16, _buffer: *mut c_void) {
         unsafe { *r = Box::into_raw(Box::new(Said { pairs: Vec::new(), bytes: Vec::new() })) };
     }
 }
-extern "C" fn t_set(r: *mut *mut Said, key: *const c_char, n: u8, v: *const u8) -> i32 {
+extern "C-unwind" fn t_set(r: *mut *mut Said, key: *const c_char, n: u8, v: *const u8) -> i32 {
     let (Some(s), k) = (said(r), text(key)) else { return BAD_PARAMETER };
     if k.is_empty() || k.contains('=') {
         return BAD_PARAMETER;
@@ -254,7 +254,7 @@ extern "C" fn t_set(r: *mut *mut Said, key: *const c_char, n: u8, v: *const u8) 
     s.bytes = text_record(&s.pairs);
     DONE
 }
-extern "C" fn t_remove(r: *mut *mut Said, key: *const c_char) -> i32 {
+extern "C-unwind" fn t_remove(r: *mut *mut Said, key: *const c_char) -> i32 {
     let (Some(s), k) = (said(r), text(key)) else { return BAD_PARAMETER };
     let n = s.pairs.len();
     s.pairs.retain(|p| !p.0.eq_ignore_ascii_case(&k));

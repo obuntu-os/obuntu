@@ -74,19 +74,19 @@ fn get_bool(obj: *mut c_void, f: impl Fn(&OpState) -> bool) -> bool {
     data(obj).is_some_and(|d| f(&d.state.lock().unwrap()))
 }
 
-extern "C" fn op_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn op_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = data(obj);
     obj
 }
 
-extern "C" fn op_main(_obj: *mut c_void, _sel: *const c_char) {}
+extern "C-unwind" fn op_main(_obj: *mut c_void, _sel: *const c_char) {}
 
 extern "C" fn completion_trampoline(ctx: *mut c_void) {
     call_block(ctx as usize, &[]);
     block_release(ctx);
 }
 
-extern "C" fn op_start(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn op_start(obj: *mut c_void, _sel: *const c_char) {
     let Some(d) = data(obj) else { return };
     let cancelled = {
         let st = d.state.lock().unwrap();
@@ -130,7 +130,7 @@ pub(crate) fn ended(op: *mut c_void) {
     }
 }
 
-extern "C" fn op_cancel(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn op_cancel(obj: *mut c_void, _sel: *const c_char) {
     let Some(d) = data(obj) else { return };
     if d.state.lock().unwrap().cancelled {
         return;
@@ -140,24 +140,24 @@ extern "C" fn op_cancel(obj: *mut c_void, _sel: *const c_char) {
     key_change(obj, "isCancelled", false);
 }
 
-extern "C" fn op_is_cancelled(obj: *mut c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn op_is_cancelled(obj: *mut c_void, _sel: *const c_char) -> bool {
     get_bool(obj, |s| s.cancelled)
 }
-extern "C" fn op_is_executing(obj: *mut c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn op_is_executing(obj: *mut c_void, _sel: *const c_char) -> bool {
     get_bool(obj, |s| s.executing)
 }
-extern "C" fn op_is_finished(obj: *mut c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn op_is_finished(obj: *mut c_void, _sel: *const c_char) -> bool {
     get_bool(obj, |s| s.finished)
 }
-extern "C" fn op_is_ready(obj: *mut c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn op_is_ready(obj: *mut c_void, _sel: *const c_char) -> bool {
     let deps = data(obj).map(|d| d.state.lock().unwrap().dependencies.clone()).unwrap_or_default();
     deps.into_iter().all(|dep| objc_msgSend(dep as *mut c_void, intern_sel("isFinished"), 0, 0, 0, 0) as usize & 0xff != 0)
 }
-extern "C" fn op_no(_obj: *mut c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn op_no(_obj: *mut c_void, _sel: *const c_char) -> bool {
     false
 }
 
-extern "C" fn op_wait(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn op_wait(obj: *mut c_void, _sel: *const c_char) {
     let Some(d) = data(obj) else { return };
     // One with states of its own does not say here when it ends, and is asked now and then.
     let over = || objc_msgSend(obj, intern_sel("isFinished"), 0, 0, 0, 0) as usize & 0xff != 0;
@@ -169,10 +169,10 @@ extern "C" fn op_wait(obj: *mut c_void, _sel: *const c_char) {
     }
 }
 
-extern "C" fn op_completion(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn op_completion(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     data(obj).map_or(std::ptr::null_mut(), |d| d.state.lock().unwrap().completion as *mut c_void)
 }
-extern "C" fn op_set_completion(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn op_set_completion(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
     let Some(d) = data(obj) else { return };
     let new = if block.is_null() { 0 } else { block_copy(block) as usize };
     let old = std::mem::replace(&mut d.state.lock().unwrap().completion, new);
@@ -181,34 +181,34 @@ extern "C" fn op_set_completion(obj: *mut c_void, _sel: *const c_char, block: *m
     }
 }
 
-extern "C" fn op_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn op_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     match data(obj).and_then(|d| d.state.lock().unwrap().name.clone()) {
         Some(n) => objc_autorelease(nsstring_from_str(&n)),
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn op_set_name(obj: *mut c_void, _sel: *const c_char, name: *const c_void) {
+extern "C-unwind" fn op_set_name(obj: *mut c_void, _sel: *const c_char, name: *const c_void) {
     if let Some(d) = data(obj) {
         d.state.lock().unwrap().name = nsstring_to_string(name);
     }
 }
-extern "C" fn op_qos(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn op_qos(obj: *mut c_void, _sel: *const c_char) -> isize {
     data(obj).map_or(-1, |d| d.state.lock().unwrap().qos)
 }
-extern "C" fn op_set_qos(obj: *mut c_void, _sel: *const c_char, v: isize) {
+extern "C-unwind" fn op_set_qos(obj: *mut c_void, _sel: *const c_char, v: isize) {
     if let Some(d) = data(obj) {
         d.state.lock().unwrap().qos = v;
     }
 }
-extern "C" fn op_priority(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn op_priority(obj: *mut c_void, _sel: *const c_char) -> isize {
     data(obj).map_or(0, |d| d.state.lock().unwrap().priority)
 }
-extern "C" fn op_set_priority(obj: *mut c_void, _sel: *const c_char, v: isize) {
+extern "C-unwind" fn op_set_priority(obj: *mut c_void, _sel: *const c_char, v: isize) {
     if let Some(d) = data(obj) {
         d.state.lock().unwrap().priority = v;
     }
 }
-extern "C" fn op_add_dependency(obj: *mut c_void, _sel: *const c_char, dep: *mut c_void) {
+extern "C-unwind" fn op_add_dependency(obj: *mut c_void, _sel: *const c_char, dep: *mut c_void) {
     if let (Some(d), false) = (data(obj), dep.is_null()) {
         let mut st = d.state.lock().unwrap();
         if !st.dependencies.contains(&(dep as usize)) {
@@ -216,7 +216,7 @@ extern "C" fn op_add_dependency(obj: *mut c_void, _sel: *const c_char, dep: *mut
         }
     }
 }
-extern "C" fn op_remove_dependency(obj: *mut c_void, _sel: *const c_char, dep: *mut c_void) {
+extern "C-unwind" fn op_remove_dependency(obj: *mut c_void, _sel: *const c_char, dep: *mut c_void) {
     if let Some(d) = data(obj) {
         let mut st = d.state.lock().unwrap();
         if let Some(i) = st.dependencies.iter().position(|&x| x == dep as usize) {
@@ -226,31 +226,31 @@ extern "C" fn op_remove_dependency(obj: *mut c_void, _sel: *const c_char, dep: *
         }
     }
 }
-extern "C" fn op_dependencies(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn op_dependencies(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let deps = data(obj).map(|d| d.state.lock().unwrap().dependencies.clone()).unwrap_or_default();
     objc_autorelease(nsarray_from_vec(deps.into_iter().map(|p| p as *mut c_void).collect()))
 }
 
 // --- NSBlockOperation ---
 
-extern "C" fn blockop_with_block(cls: *const ObjcClass, _sel: *const c_char, block: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn blockop_with_block(cls: *const ObjcClass, _sel: *const c_char, block: *mut c_void) -> *mut c_void {
     let op = objc_msgSend(cls as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
     let op = objc_msgSend(op, intern_sel("init"), 0, 0, 0, 0);
     blockop_add(op, std::ptr::null(), block);
     objc_autorelease(op)
 }
-extern "C" fn blockop_add(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn blockop_add(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
     if let (Some(d), false) = (data(obj), block.is_null()) {
         d.state.lock().unwrap().blocks.push(block_copy(block) as usize);
     }
 }
-extern "C" fn blockop_main(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn blockop_main(obj: *mut c_void, _sel: *const c_char) {
     let blocks = data(obj).map(|d| d.state.lock().unwrap().blocks.clone()).unwrap_or_default();
     for b in blocks {
         call_block(b, &[]);
     }
 }
-extern "C" fn blockop_blocks(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn blockop_blocks(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let blocks = data(obj).map(|d| d.state.lock().unwrap().blocks.clone()).unwrap_or_default();
     objc_autorelease(nsarray_from_vec(blocks.into_iter().map(|p| p as *mut c_void).collect()))
 }

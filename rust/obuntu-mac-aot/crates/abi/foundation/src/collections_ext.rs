@@ -73,7 +73,7 @@ fn autoreleased(obj: *mut c_void) -> *mut c_void {
 
 // --- NSArray ---
 
-extern "C" fn arr_joined(obj: *const c_void, _sel: *const c_char, sep: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_joined(obj: *const c_void, _sel: *const c_char, sep: *const c_void) -> *mut c_void {
     let sep = nsstring_to_string(sep).unwrap_or_default();
     let parts: Vec<String> = items(obj)
         .into_iter()
@@ -87,7 +87,7 @@ extern "C" fn arr_joined(obj: *const c_void, _sel: *const c_char, sep: *const c_
     autoreleased(nsstring_from_str(&parts.join(&sep)))
 }
 
-extern "C" fn arr_subarray(obj: *const c_void, _sel: *const c_char, location: usize, length: usize) -> *mut c_void {
+extern "C-unwind" fn arr_subarray(obj: *const c_void, _sel: *const c_char, location: usize, length: usize) -> *mut c_void {
     let v = items(obj);
     let start = location.min(v.len());
     let end = location.saturating_add(length).min(v.len());
@@ -127,30 +127,30 @@ fn compare_by_descriptor(a: *mut c_void, b: *mut c_void, desc: *mut c_void) -> O
     if asc { ord } else { ord.reverse() }
 }
 
-extern "C" fn arr_sorted_comparator(obj: *const c_void, _sel: *const c_char, block: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn arr_sorted_comparator(obj: *const c_void, _sel: *const c_char, block: *mut c_void) -> *mut c_void {
     let mut v = items(obj);
     sorted_by_block(&mut v, block);
     autoreleased(nsarray_from_vec(v))
 }
 
-extern "C" fn arr_sorted_options_comparator(obj: *const c_void, _sel: *const c_char, _opts: usize, block: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn arr_sorted_options_comparator(obj: *const c_void, _sel: *const c_char, _opts: usize, block: *mut c_void) -> *mut c_void {
     arr_sorted_comparator(obj, std::ptr::null(), block)
 }
 
-extern "C" fn arr_sorted_selector(obj: *const c_void, _sel: *const c_char, cmp: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_sorted_selector(obj: *const c_void, _sel: *const c_char, cmp: *const c_char) -> *mut c_void {
     let mut v = items(obj);
     sorted_by_selector(&mut v, cmp);
     autoreleased(nsarray_from_vec(v))
 }
 
-extern "C" fn arr_sorted_descriptors(obj: *const c_void, _sel: *const c_char, descs: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_sorted_descriptors(obj: *const c_void, _sel: *const c_char, descs: *const c_void) -> *mut c_void {
     let mut v = items(obj);
     let descs = items(descs);
     v.sort_by(|&a, &b| descs.iter().map(|&d| compare_by_descriptor(a, b, d)).find(|o| *o != Ordering::Equal).unwrap_or(Ordering::Equal));
     autoreleased(nsarray_from_vec(v))
 }
 
-extern "C" fn arr_index_passing(obj: *const c_void, _sel: *const c_char, block: *mut c_void) -> usize {
+extern "C-unwind" fn arr_index_passing(obj: *const c_void, _sel: *const c_char, block: *mut c_void) -> usize {
     let mut stop = 0u8;
     for (i, o) in items(obj).into_iter().enumerate() {
         if call_block(block, &[o as u64, i as u64, &mut stop as *mut u8 as u64]) & 0xff != 0 {
@@ -163,13 +163,13 @@ extern "C" fn arr_index_passing(obj: *const c_void, _sel: *const c_char, block: 
     NS_NOT_FOUND
 }
 
-extern "C" fn arr_index_identical(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> usize {
+extern "C-unwind" fn arr_index_identical(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> usize {
     items(obj).into_iter().position(|o| o == target).unwrap_or(NS_NOT_FOUND)
 }
 
 /// `indexOfObject:inSortedRange:options:usingComparator:` (binary search; options:
 /// `NSBinarySearchingFirstEqual` 1<<8, `LastEqual` 1<<9, `InsertionIndex` 1<<10).
-extern "C" fn arr_index_sorted(
+extern "C-unwind" fn arr_index_sorted(
     obj: *const c_void,
     _sel: *const c_char,
     target: *mut c_void,
@@ -195,16 +195,16 @@ extern "C" fn arr_index_sorted(
     start + if last && !first { upper - 1 } else { lower }
 }
 
-extern "C" fn arr_is_equal_array(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn arr_is_equal_array(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     let (a, b) = (items(obj), items(other));
     a.len() == b.len() && a.iter().zip(&b).all(|(&x, &y)| objc_objects_equal(x, y))
 }
 
-extern "C" fn arr_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsarray_from_vec(items(obj))
 }
 
-extern "C" fn arr_enumerate_options(obj: *const c_void, _sel: *const c_char, opts: usize, block: *mut c_void) {
+extern "C-unwind" fn arr_enumerate_options(obj: *const c_void, _sel: *const c_char, opts: usize, block: *mut c_void) {
     let mut v: Vec<(usize, *mut c_void)> = items(obj).into_iter().enumerate().collect();
     if opts & 2 != 0 {
         v.reverse(); // NSEnumerationReverse
@@ -220,11 +220,11 @@ extern "C" fn arr_enumerate_options(obj: *const c_void, _sel: *const c_char, opt
 
 // --- NSMutableArray ---
 
-extern "C" fn marr_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: usize) -> *mut c_void {
+extern "C-unwind" fn marr_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: usize) -> *mut c_void {
     objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0)
 }
 
-extern "C" fn marr_remove_object(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
+extern "C-unwind" fn marr_remove_object(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
     mutate(obj, |g| {
         let (gone, keep): (Vec<usize>, Vec<usize>) = g.drain(..).partition(|&p| objc_objects_equal(p as *mut c_void, target));
         *g = keep;
@@ -232,7 +232,7 @@ extern "C" fn marr_remove_object(obj: *mut c_void, _sel: *const c_char, target: 
     });
 }
 
-extern "C" fn marr_remove_identical(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
+extern "C-unwind" fn marr_remove_identical(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
     mutate(obj, |g| {
         let (gone, keep): (Vec<usize>, Vec<usize>) = g.drain(..).partition(|&p| p == target as usize);
         *g = keep;
@@ -240,7 +240,7 @@ extern "C" fn marr_remove_identical(obj: *mut c_void, _sel: *const c_char, targe
     });
 }
 
-extern "C" fn marr_remove_in_array(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
+extern "C-unwind" fn marr_remove_in_array(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
     let others = items(other);
     mutate(obj, |g| {
         let (gone, keep): (Vec<usize>, Vec<usize>) =
@@ -250,7 +250,7 @@ extern "C" fn marr_remove_in_array(obj: *mut c_void, _sel: *const c_char, other:
     });
 }
 
-extern "C" fn marr_remove_in_range(obj: *mut c_void, _sel: *const c_char, location: usize, length: usize) {
+extern "C-unwind" fn marr_remove_in_range(obj: *mut c_void, _sel: *const c_char, location: usize, length: usize) {
     mutate(obj, |g| {
         let start = location.min(g.len());
         let end = location.saturating_add(length).min(g.len());
@@ -258,7 +258,7 @@ extern "C" fn marr_remove_in_range(obj: *mut c_void, _sel: *const c_char, locati
     });
 }
 
-extern "C" fn marr_add_from_array(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
+extern "C-unwind" fn marr_add_from_array(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
     let more: Vec<usize> = items(other).into_iter().map(|o| objc_retain(o) as usize).collect();
     mutate(obj, |g| {
         g.extend(more);
@@ -266,7 +266,7 @@ extern "C" fn marr_add_from_array(obj: *mut c_void, _sel: *const c_char, other: 
     });
 }
 
-extern "C" fn marr_replace_at(obj: *mut c_void, _sel: *const c_char, idx: usize, item: *mut c_void) {
+extern "C-unwind" fn marr_replace_at(obj: *mut c_void, _sel: *const c_char, idx: usize, item: *mut c_void) {
     if item.is_null() {
         return;
     }
@@ -283,11 +283,11 @@ extern "C" fn marr_replace_at(obj: *mut c_void, _sel: *const c_char, idx: usize,
     });
 }
 
-extern "C" fn marr_set_at_subscript(obj: *mut c_void, _sel: *const c_char, item: *mut c_void, idx: usize) {
+extern "C-unwind" fn marr_set_at_subscript(obj: *mut c_void, _sel: *const c_char, item: *mut c_void, idx: usize) {
     marr_replace_at(obj, std::ptr::null(), idx, item);
 }
 
-extern "C" fn marr_exchange(obj: *mut c_void, _sel: *const c_char, a: usize, b: usize) {
+extern "C-unwind" fn marr_exchange(obj: *mut c_void, _sel: *const c_char, a: usize, b: usize) {
     mutate(obj, |g| {
         if a < g.len() && b < g.len() {
             g.swap(a, b);
@@ -305,20 +305,20 @@ fn sort_in_place(obj: *mut c_void, sort: impl FnOnce(&mut Vec<*mut c_void>)) {
     });
 }
 
-extern "C" fn marr_sort_comparator(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn marr_sort_comparator(obj: *mut c_void, _sel: *const c_char, block: *mut c_void) {
     // The comparator may call back into the array: sort a copy, then store it.
     let mut v = items(obj);
     sorted_by_block(&mut v, block);
     sort_in_place(obj, |g| *g = v);
 }
 
-extern "C" fn marr_sort_selector(obj: *mut c_void, _sel: *const c_char, cmp: *const c_char) {
+extern "C-unwind" fn marr_sort_selector(obj: *mut c_void, _sel: *const c_char, cmp: *const c_char) {
     let mut v = items(obj);
     sorted_by_selector(&mut v, cmp);
     sort_in_place(obj, |g| *g = v);
 }
 
-extern "C" fn marr_sort_descriptors(obj: *mut c_void, _sel: *const c_char, descs: *const c_void) {
+extern "C-unwind" fn marr_sort_descriptors(obj: *mut c_void, _sel: *const c_char, descs: *const c_void) {
     let sorted = arr_sorted_descriptors(obj, std::ptr::null(), descs);
     let v = items(sorted);
     sort_in_place(obj, |g| *g = v);
@@ -330,13 +330,13 @@ fn pairs(obj: *const c_void) -> Vec<(*mut c_void, *mut c_void)> {
     nsdict_to_pairs(obj).unwrap_or_default()
 }
 
-extern "C" fn dict_cls_with_dict(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_cls_with_dict(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let entries: Vec<(usize, usize)> =
         pairs(other).into_iter().map(|(k, v)| (objc_retain(k) as usize, objc_retain(v) as usize)).collect();
     autoreleased(alloc_with_payload(cls, DictPayload(Mutex::new(entries.into()))))
 }
 
-extern "C" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let obj = objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0);
     if let Some(d) = unsafe { crate::payload::payload_ref::<DictPayload>(obj) } {
         let entries: Vec<(usize, usize)> =
@@ -346,11 +346,11 @@ extern "C" fn dict_init_with_dict(obj: *mut c_void, _sel: *const c_char, other: 
     obj
 }
 
-extern "C" fn dict_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: usize) -> *mut c_void {
+extern "C-unwind" fn dict_init_capacity(obj: *mut c_void, _sel: *const c_char, _cap: usize) -> *mut c_void {
     objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0)
 }
 
-extern "C" fn dict_is_equal_dict(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn dict_is_equal_dict(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     if obj == other {
         return true;
     }
@@ -365,13 +365,13 @@ extern "C" fn dict_is_equal_dict(obj: *const c_void, _sel: *const c_char, other:
     })
 }
 
-extern "C" fn dict_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsdict_from_pairs(pairs(obj))
 }
 
 // --- NSSet ---
 
-extern "C" fn set_any_object(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn set_any_object(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let all = objc_msgSend(obj as *mut c_void, intern_sel("allObjects"), 0, 0, 0, 0);
     items(all).into_iter().next().unwrap_or(std::ptr::null_mut())
 }

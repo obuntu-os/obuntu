@@ -48,23 +48,23 @@ fn use_colour(c: &mut CGContext, this: Id) {
         }
     }
 }
-extern "C" fn color_set(this: Id, _: Sel) {
+extern "C-unwind" fn color_set(this: Id, _: Sel) {
     if let Some(c) = context() {
         use_colour(c, this);
         c.gstate.stroke_color = colour(this);
     }
 }
-extern "C" fn color_set_fill(this: Id, _: Sel) {
+extern "C-unwind" fn color_set_fill(this: Id, _: Sel) {
     if let Some(c) = context() {
         use_colour(c, this);
     }
 }
-extern "C" fn color_set_stroke(this: Id, _: Sel) {
+extern "C-unwind" fn color_set_stroke(this: Id, _: Sel) {
     if let Some(c) = context() {
         c.gstate.stroke_color = colour(this);
     }
 }
-extern "C" fn color_swatch(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn color_swatch(this: Id, _: Sel, r: CGRect) {
     if let Some(c) = context() {
         c.save_gstate();
         use_colour(c, this);
@@ -82,71 +82,71 @@ fn matrix(o: Id) -> CGAffineTransform {
 fn turn(this: Id, by: CGAffineTransform) {
     with::<CGAffineTransform, _>(this, |m| *m = by.concat(*m));
 }
-extern "C" fn at_make(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn at_make(class: Id, _: Sel) -> Id {
     make(class, CGAffineTransform::IDENTITY)
 }
-extern "C" fn at_init_with(this: Id, _: Sel, other: Id) -> Id {
+extern "C-unwind" fn at_init_with(this: Id, _: Sel, other: Id) -> Id {
     let m = matrix(other);
     with::<CGAffineTransform, _>(this, |t| *t = m);
     this
 }
-extern "C" fn at_move(this: Id, _: Sel, x: f64, y: f64) {
+extern "C-unwind" fn at_move(this: Id, _: Sel, x: f64, y: f64) {
     turn(this, CGAffineTransform::translation(x, y));
 }
-extern "C" fn at_scale(this: Id, _: Sel, s: f64) {
+extern "C-unwind" fn at_scale(this: Id, _: Sel, s: f64) {
     turn(this, CGAffineTransform::scale(s, s));
 }
-extern "C" fn at_scale_xy(this: Id, _: Sel, x: f64, y: f64) {
+extern "C-unwind" fn at_scale_xy(this: Id, _: Sel, x: f64, y: f64) {
     turn(this, CGAffineTransform::scale(x, y));
 }
-extern "C" fn at_radians(this: Id, _: Sel, a: f64) {
+extern "C-unwind" fn at_radians(this: Id, _: Sel, a: f64) {
     turn(this, CGAffineTransform::rotation(a));
 }
-extern "C" fn at_degrees(this: Id, _: Sel, a: f64) {
+extern "C-unwind" fn at_degrees(this: Id, _: Sel, a: f64) {
     turn(this, CGAffineTransform::rotation(a.to_radians()));
 }
 extern "C-unwind" fn at_invert(this: Id, _: Sel) {
     with::<CGAffineTransform, _>(this, |m| *m = m.invert());
 }
-extern "C" fn at_append(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn at_append(this: Id, _: Sel, other: Id) {
     let o = matrix(other);
     with::<CGAffineTransform, _>(this, |m| *m = m.concat(o));
 }
-extern "C" fn at_prepend(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn at_prepend(this: Id, _: Sel, other: Id) {
     turn(this, matrix(other));
 }
-extern "C" fn at_point(this: Id, _: Sel, p: CGPoint) -> CGPoint {
+extern "C-unwind" fn at_point(this: Id, _: Sel, p: CGPoint) -> CGPoint {
     matrix(this).apply_point(p)
 }
-extern "C" fn at_size(this: Id, _: Sel, s: CGSize) -> CGSize {
+extern "C-unwind" fn at_size(this: Id, _: Sel, s: CGSize) -> CGSize {
     let m = matrix(this);
     CGSize { width: s.width * m.a + s.height * m.c, height: s.width * m.b + s.height * m.d }
 }
-extern "C" fn at_path(this: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn at_path(this: Id, _: Sel, p: Id) -> Id {
     let (new, m) = (copy_of(p), matrix(this));
     path(new, |p| p.path = p.path.transformed(&m));
     new
 }
-extern "C" fn at_struct(this: Id, _: Sel) -> CGAffineTransform {
+extern "C-unwind" fn at_struct(this: Id, _: Sel) -> CGAffineTransform {
     matrix(this)
 }
-extern "C" fn at_set_struct(this: Id, _: Sel, m: CGAffineTransform) {
+extern "C-unwind" fn at_set_struct(this: Id, _: Sel, m: CGAffineTransform) {
     with::<CGAffineTransform, _>(this, |t| *t = m);
 }
-extern "C" fn at_concat(this: Id, _: Sel) {
+extern "C-unwind" fn at_concat(this: Id, _: Sel) {
     if let Some(c) = context() {
         c.concat_ctm(matrix(this));
     }
 }
-extern "C" fn at_set(this: Id, _: Sel) {
+extern "C-unwind" fn at_set(this: Id, _: Sel) {
     if let Some(c) = context() {
         c.gstate.ctm = matrix(this);
     }
 }
-extern "C" fn at_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn at_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSAffineTransform") && matrix(this) == matrix(other)
 }
-extern "C" fn at_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn at_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(make(class("NSAffineTransform"), matrix(this)))
 }
 
@@ -227,67 +227,67 @@ fn rounded(p: &mut CGPath, r: CGRect, rx: f64, ry: f64) {
     p.close_subpath();
 }
 
-extern "C" fn bp_new(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn bp_new(class: Id, _: Sel) -> Id {
     make(class, Path::default())
 }
-extern "C" fn bp_rect(class: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn bp_rect(class: Id, _: Sel, r: CGRect) -> Id {
     new_path(class, |p| p.add_rect(None, r))
 }
-extern "C" fn bp_oval(class: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn bp_oval(class: Id, _: Sel, r: CGRect) -> Id {
     new_path(class, |p| p.add_ellipse_in_rect(None, r))
 }
-extern "C" fn bp_rounded(class: Id, _: Sel, r: CGRect, rx: f64, ry: f64) -> Id {
+extern "C-unwind" fn bp_rounded(class: Id, _: Sel, r: CGRect, rx: f64, ry: f64) -> Id {
     new_path(class, |p| rounded(p, r, rx, ry))
 }
-extern "C" fn bp_from_cg(class: Id, _: Sel, from: *const CGPath) -> Id {
+extern "C-unwind" fn bp_from_cg(class: Id, _: Sel, from: *const CGPath) -> Id {
     new_path(class, |p| p.elements = unsafe { from.as_ref() }.map(|f| f.elements.clone()).unwrap_or_default())
 }
-extern "C" fn bp_move(this: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn bp_move(this: Id, _: Sel, p: CGPoint) {
     path(this, |b| b.path.move_to(None, p.x, p.y));
 }
-extern "C" fn bp_line(this: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn bp_line(this: Id, _: Sel, p: CGPoint) {
     path(this, |b| b.path.add_line_to(None, p.x, p.y));
 }
-extern "C" fn bp_curve(this: Id, _: Sel, end: CGPoint, c1: CGPoint, c2: CGPoint) {
+extern "C-unwind" fn bp_curve(this: Id, _: Sel, end: CGPoint, c1: CGPoint, c2: CGPoint) {
     path(this, |b| b.path.add_curve_to(None, c1.x, c1.y, c2.x, c2.y, end.x, end.y));
 }
-extern "C" fn bp_quad(this: Id, _: Sel, end: CGPoint, c: CGPoint) {
+extern "C-unwind" fn bp_quad(this: Id, _: Sel, end: CGPoint, c: CGPoint) {
     path(this, |b| b.path.add_quad_curve_to(None, c.x, c.y, end.x, end.y));
 }
-extern "C" fn bp_relative_move(this: Id, _: Sel, d: CGPoint) {
+extern "C-unwind" fn bp_relative_move(this: Id, _: Sel, d: CGPoint) {
     path(this, |b| {
         let p = b.path.current_point();
         b.path.move_to(None, p.x + d.x, p.y + d.y);
     });
 }
-extern "C" fn bp_relative_line(this: Id, _: Sel, d: CGPoint) {
+extern "C-unwind" fn bp_relative_line(this: Id, _: Sel, d: CGPoint) {
     path(this, |b| {
         let p = b.path.current_point();
         b.path.add_line_to(None, p.x + d.x, p.y + d.y);
     });
 }
-extern "C" fn bp_relative_curve(this: Id, _: Sel, end: CGPoint, c1: CGPoint, c2: CGPoint) {
+extern "C-unwind" fn bp_relative_curve(this: Id, _: Sel, end: CGPoint, c1: CGPoint, c2: CGPoint) {
     path(this, |b| {
         let p = b.path.current_point();
         b.path.add_curve_to(None, p.x + c1.x, p.y + c1.y, p.x + c2.x, p.y + c2.y, p.x + end.x, p.y + end.y);
     });
 }
-extern "C" fn bp_close(this: Id, _: Sel) {
+extern "C-unwind" fn bp_close(this: Id, _: Sel) {
     path(this, |b| b.path.close_subpath());
 }
-extern "C" fn bp_clear(this: Id, _: Sel) {
+extern "C-unwind" fn bp_clear(this: Id, _: Sel) {
     path(this, |b| b.path = CGPath::new());
 }
-extern "C" fn bp_add_rect(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn bp_add_rect(this: Id, _: Sel, r: CGRect) {
     path(this, |b| b.path.add_rect(None, r));
 }
-extern "C" fn bp_add_oval(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn bp_add_oval(this: Id, _: Sel, r: CGRect) {
     path(this, |b| b.path.add_ellipse_in_rect(None, r));
 }
-extern "C" fn bp_add_rounded(this: Id, _: Sel, r: CGRect, rx: f64, ry: f64) {
+extern "C-unwind" fn bp_add_rounded(this: Id, _: Sel, r: CGRect, rx: f64, ry: f64) {
     path(this, |b| rounded(&mut b.path, r, rx, ry));
 }
-extern "C" fn bp_add_points(this: Id, _: Sel, points: *const CGPoint, n: isize) {
+extern "C-unwind" fn bp_add_points(this: Id, _: Sel, points: *const CGPoint, n: isize) {
     let points = if points.is_null() || n <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(points, n as usize) } };
     path(this, |b| {
         for p in points {
@@ -296,17 +296,17 @@ extern "C" fn bp_add_points(this: Id, _: Sel, points: *const CGPoint, n: isize) 
     });
 }
 /// Degrees, going up from `from` to `to`, or down when clockwise.
-extern "C" fn bp_arc_way(this: Id, _: Sel, c: CGPoint, r: f64, from: f64, to: f64, clockwise: bool) {
+extern "C-unwind" fn bp_arc_way(this: Id, _: Sel, c: CGPoint, r: f64, from: f64, to: f64, clockwise: bool) {
     let whole = |a: f64| if a.abs() >= 360.0 { a } else { a.rem_euclid(360.0) };
     let sweep = if from == to { 0.0 } else if clockwise { -whole(from - to).abs() } else { whole(to - from).abs() };
     let sweep = if sweep == 0.0 && from != to { 360.0 } else { sweep.clamp(-360.0, 360.0) };
     path(this, |b| arc(&mut b.path, c, r, from.to_radians(), (from + sweep).to_radians()));
 }
-extern "C" fn bp_arc(this: Id, s: Sel, c: CGPoint, r: f64, from: f64, to: f64) {
+extern "C-unwind" fn bp_arc(this: Id, s: Sel, c: CGPoint, r: f64, from: f64, to: f64) {
     bp_arc_way(this, s, c, r, from, to, false);
 }
 /// Rounds the corner at `p1` on the way to `p2`.
-extern "C" fn bp_arc_to(this: Id, _: Sel, p1: CGPoint, p2: CGPoint, r: f64) {
+extern "C-unwind" fn bp_arc_to(this: Id, _: Sel, p1: CGPoint, p2: CGPoint, r: f64) {
     path(this, |b| {
         let p0 = b.path.current_point();
         let unit = |a: CGPoint, b: CGPoint| {
@@ -330,27 +330,27 @@ extern "C" fn bp_arc_to(this: Id, _: Sel, p1: CGPoint, p2: CGPoint, r: f64) {
         arc(&mut b.path, c, r, from, from + sweep);
     });
 }
-extern "C" fn bp_append(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn bp_append(this: Id, _: Sel, other: Id) {
     let more = path(other, |p| p.path.elements.clone());
     path(this, |b| b.path.elements.extend(more));
 }
-extern "C" fn bp_transform(this: Id, _: Sel, t: Id) {
+extern "C-unwind" fn bp_transform(this: Id, _: Sel, t: Id) {
     let m = matrix(t);
     path(this, |b| b.path = b.path.transformed(&m));
 }
-extern "C" fn bp_is_empty(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn bp_is_empty(this: Id, _: Sel) -> bool {
     path(this, |b| b.path.is_empty())
 }
-extern "C" fn bp_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn bp_count(this: Id, _: Sel) -> usize {
     path(this, |b| b.path.elements.len())
 }
-extern "C" fn bp_current(this: Id, _: Sel) -> CGPoint {
+extern "C-unwind" fn bp_current(this: Id, _: Sel) -> CGPoint {
     path(this, |b| b.path.current_point())
 }
-extern "C" fn bp_control_bounds(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn bp_control_bounds(this: Id, _: Sel) -> CGRect {
     path(this, |b| b.path.bounding_box())
 }
-extern "C" fn bp_bounds(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn bp_bounds(this: Id, _: Sel) -> CGRect {
     let all: Vec<_> = path(this, |b| b.polygons()).into_iter().flat_map(|s| s.points).collect();
     if all.is_empty() {
         return CGRect::default();
@@ -359,7 +359,7 @@ extern "C" fn bp_bounds(this: Id, _: Sel) -> CGRect {
     let high = all.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
     CGRect::new(low.0, low.1, high.0 - low.0, high.1 - low.1)
 }
-extern "C" fn bp_contains(this: Id, _: Sel, p: CGPoint) -> bool {
+extern "C-unwind" fn bp_contains(this: Id, _: Sel, p: CGPoint) -> bool {
     let (polygons, even_odd) = path(this, |b| (b.polygons(), b.even_odd));
     let mut winding = 0;
     for s in &polygons {
@@ -384,17 +384,17 @@ fn element(e: &CGPathElement) -> (usize, Vec<CGPoint>) {
         CGPathElement::CloseSubpath => (CLOSE, vec![]),
     }
 }
-extern "C" fn bp_element_points(this: Id, _: Sel, i: isize, points: *mut CGPoint) -> usize {
+extern "C-unwind" fn bp_element_points(this: Id, _: Sel, i: isize, points: *mut CGPoint) -> usize {
     let (kind, own) = path(this, |b| b.path.elements.get(i as usize).map(element)).unwrap_or((CLOSE, vec![]));
     if !points.is_null() {
         unsafe { std::ptr::copy_nonoverlapping(own.as_ptr(), points, own.len()) };
     }
     kind
 }
-extern "C" fn bp_element(this: Id, s: Sel, i: isize) -> usize {
+extern "C-unwind" fn bp_element(this: Id, s: Sel, i: isize) -> usize {
     bp_element_points(this, s, i, std::ptr::null_mut())
 }
-extern "C" fn bp_set_points(this: Id, _: Sel, new: *const CGPoint, i: isize) {
+extern "C-unwind" fn bp_set_points(this: Id, _: Sel, new: *const CGPoint, i: isize) {
     let at = |k: usize| unsafe { *new.add(k) };
     path(this, |b| match b.path.elements.get_mut(i as usize) {
         Some(CGPathElement::MoveTo(p) | CGPathElement::LineTo(p)) => *p = at(0),
@@ -421,13 +421,13 @@ fn from_polygons(this: Id, polygons: Vec<Subpath>, reversed: bool) -> Id {
     });
     new
 }
-extern "C" fn bp_flat(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn bp_flat(this: Id, _: Sel) -> Id {
     from_polygons(this, path(this, |b| b.polygons()), false)
 }
-extern "C" fn bp_reversed(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn bp_reversed(this: Id, _: Sel) -> Id {
     from_polygons(this, path(this, |b| b.polygons()), true)
 }
-extern "C" fn bp_to_cg(this: Id, _: Sel) -> *mut CGPath {
+extern "C-unwind" fn bp_to_cg(this: Id, _: Sel) -> *mut CGPath {
     /// Lets a path go with the object that keeps it.
     #[derive(Default)]
     struct Kept(usize);
@@ -440,7 +440,7 @@ extern "C" fn bp_to_cg(this: Id, _: Sel) -> *mut CGPath {
     make(define::<Kept>("_ObuntuKeptPath", "NSObject"), Kept(p as usize));
     p
 }
-extern "C" fn bp_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn bp_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(copy_of(this))
 }
 
@@ -456,14 +456,14 @@ fn drawing(p: &Path, f: impl FnOnce(&mut CGContext)) {
     f(c);
     c.restore_gstate();
 }
-extern "C" fn bp_fill(this: Id, _: Sel) {
+extern "C-unwind" fn bp_fill(this: Id, _: Sel) {
     let p = path(this, |p| p.clone());
     drawing(&p, |c| c.fill_path_with_rule(p.rule()));
 }
-extern "C" fn bp_stroke(this: Id, _: Sel) {
+extern "C-unwind" fn bp_stroke(this: Id, _: Sel) {
     drawing(&path(this, |p| p.clone()), CGContext::stroke_path);
 }
-extern "C" fn bp_add_clip(this: Id, _: Sel) {
+extern "C-unwind" fn bp_add_clip(this: Id, _: Sel) {
     let p = path(this, |p| p.clone());
     if let Some(c) = context() {
         c.begin_path();
@@ -471,26 +471,26 @@ extern "C" fn bp_add_clip(this: Id, _: Sel) {
         c.clip_current_path(p.rule());
     }
 }
-extern "C" fn bp_set_clip(this: Id, s: Sel) {
+extern "C-unwind" fn bp_set_clip(this: Id, s: Sel) {
     if let Some(c) = context() {
         c.reset_clip();
     }
     bp_add_clip(this, s);
 }
-extern "C" fn bp_fill_rect(_: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn bp_fill_rect(_: Id, _: Sel, r: CGRect) {
     if let Some(c) = context() {
         c.fill_rect(r);
     }
 }
-extern "C" fn bp_stroke_rect(class: Id, s: Sel, r: CGRect) {
+extern "C-unwind" fn bp_stroke_rect(class: Id, s: Sel, r: CGRect) {
     bp_stroke(bp_rect(class, s, r), s);
 }
-extern "C" fn bp_clip_rect(_: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn bp_clip_rect(_: Id, _: Sel, r: CGRect) {
     if let Some(c) = context() {
         c.clip_to_rect(r);
     }
 }
-extern "C" fn bp_stroke_line(class: Id, s: Sel, a: CGPoint, b: CGPoint) {
+extern "C-unwind" fn bp_stroke_line(class: Id, s: Sel, a: CGPoint, b: CGPoint) {
     let p = new_path(class, |p| {
         p.move_to(None, a.x, a.y);
         p.add_line_to(None, b.x, b.y);
@@ -513,16 +513,16 @@ pub(crate) fn stroke(p: Id, width: f64) {
 
 macro_rules! line_style {
     ($($get:ident $set:ident $class_get:ident $class_set:ident $field:ident $at:tt $ty:ty;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> $ty {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> $ty {
             path(this, |p| p.$field as $ty)
         }
-        extern "C" fn $set(this: Id, _: Sel, v: $ty) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, v: $ty) {
             path(this, |p| p.$field = v as _);
         }
-        extern "C" fn $class_get(_: Id, _: Sel) -> $ty {
+        extern "C-unwind" fn $class_get(_: Id, _: Sel) -> $ty {
             DEFAULTS.lock().unwrap().$at as $ty
         }
-        extern "C" fn $class_set(_: Id, _: Sel, v: $ty) {
+        extern "C-unwind" fn $class_set(_: Id, _: Sel, v: $ty) {
             DEFAULTS.lock().unwrap().$at = v as _;
         }
     )* };
@@ -534,23 +534,23 @@ line_style! {
     bp_miter bp_set_miter bp_default_miter bp_set_default_miter miter 3 f64;
     bp_flatness bp_set_flatness bp_default_flatness bp_set_default_flatness flatness 4 f64;
 }
-extern "C" fn bp_winding(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn bp_winding(this: Id, _: Sel) -> usize {
     path(this, |p| p.even_odd as usize)
 }
-extern "C" fn bp_set_winding(this: Id, _: Sel, rule: usize) {
+extern "C-unwind" fn bp_set_winding(this: Id, _: Sel, rule: usize) {
     path(this, |p| p.even_odd = rule == 1);
 }
-extern "C" fn bp_default_winding(_: Id, _: Sel) -> usize {
+extern "C-unwind" fn bp_default_winding(_: Id, _: Sel) -> usize {
     DEFAULTS.lock().unwrap().5 as usize
 }
-extern "C" fn bp_set_default_winding(_: Id, _: Sel, rule: usize) {
+extern "C-unwind" fn bp_set_default_winding(_: Id, _: Sel, rule: usize) {
     DEFAULTS.lock().unwrap().5 = rule == 1;
 }
-extern "C" fn bp_set_dash(this: Id, _: Sel, lengths: *const f64, n: isize, phase: f64) {
+extern "C-unwind" fn bp_set_dash(this: Id, _: Sel, lengths: *const f64, n: isize, phase: f64) {
     let l = if lengths.is_null() || n <= 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(lengths, n as usize) }.to_vec() };
     path(this, |p| p.dash = (l.iter().sum::<f64>() > 0.0).then_some((l, phase)));
 }
-extern "C" fn bp_get_dash(this: Id, _: Sel, lengths: *mut f64, n: *mut isize, phase: *mut f64) {
+extern "C-unwind" fn bp_get_dash(this: Id, _: Sel, lengths: *mut f64, n: *mut isize, phase: *mut f64) {
     let (l, at) = path(this, |p| p.dash.clone()).unwrap_or_default();
     unsafe {
         if !lengths.is_null() {
@@ -583,23 +583,23 @@ fn set_stops(this: Id, colors: &[Id], at: Option<&[f64]>) -> Id {
     with::<Gradient, _>(this, |g| g.0 = all);
     this
 }
-extern "C" fn gr_init_two(this: Id, _: Sel, a: Id, b: Id) -> Id {
+extern "C-unwind" fn gr_init_two(this: Id, _: Sel, a: Id, b: Id) -> Id {
     set_stops(this, &[a, b], None)
 }
-extern "C" fn gr_init_all(this: Id, _: Sel, colors: Id) -> Id {
+extern "C-unwind" fn gr_init_all(this: Id, _: Sel, colors: Id) -> Id {
     set_stops(this, &obuntu_abi_foundation::collections::nsarray_to_vec(colors).unwrap_or_default(), None)
 }
-extern "C" fn gr_init_at(this: Id, _: Sel, colors: Id, at: *const f64, _space: Id) -> Id {
+extern "C-unwind" fn gr_init_at(this: Id, _: Sel, colors: Id, at: *const f64, _space: Id) -> Id {
     let colors = obuntu_abi_foundation::collections::nsarray_to_vec(colors).unwrap_or_default();
     let at = (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, colors.len()) });
     set_stops(this, &colors, at)
 }
-extern "C" fn gr_line(this: Id, _: Sel, a: CGPoint, b: CGPoint, options: usize) {
+extern "C-unwind" fn gr_line(this: Id, _: Sel, a: CGPoint, b: CGPoint, options: usize) {
     if let Some(c) = context() {
         c.draw_linear_stops(a, b, &stops(this), options as u32);
     }
 }
-extern "C" fn gr_circles(this: Id, _: Sel, a: CGPoint, ra: f64, b: CGPoint, rb: f64, options: usize) {
+extern "C-unwind" fn gr_circles(this: Id, _: Sel, a: CGPoint, ra: f64, b: CGPoint, rb: f64, options: usize) {
     if let Some(c) = context() {
         c.draw_radial_stops((a, ra), (b, rb), &stops(this), options as u32);
     }
@@ -635,24 +635,24 @@ fn path_clip(p: Id) -> impl FnOnce(&mut CGContext) {
         c.clip_current_path(p.rule());
     }
 }
-extern "C" fn gr_in_rect(this: Id, _: Sel, r: CGRect, angle: f64) {
+extern "C-unwind" fn gr_in_rect(this: Id, _: Sel, r: CGRect, angle: f64) {
     clipped(|c| c.clip_to_rect(r), |c| across(this, c, r, angle));
 }
-extern "C" fn gr_in_path(this: Id, s: Sel, p: Id, angle: f64) {
+extern "C-unwind" fn gr_in_path(this: Id, s: Sel, p: Id, angle: f64) {
     let r = bp_bounds(p, s);
     clipped(path_clip(p), |c| across(this, c, r, angle));
 }
-extern "C" fn gr_out_rect(this: Id, _: Sel, r: CGRect, from: CGPoint) {
+extern "C-unwind" fn gr_out_rect(this: Id, _: Sel, r: CGRect, from: CGPoint) {
     clipped(|c| c.clip_to_rect(r), |c| outwards(this, c, r, from));
 }
-extern "C" fn gr_out_path(this: Id, s: Sel, p: Id, from: CGPoint) {
+extern "C-unwind" fn gr_out_path(this: Id, s: Sel, p: Id, from: CGPoint) {
     let r = bp_bounds(p, s);
     clipped(path_clip(p), |c| outwards(this, c, r, from));
 }
-extern "C" fn gr_count(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn gr_count(this: Id, _: Sel) -> isize {
     stops(this).len() as isize
 }
-extern "C" fn gr_get(this: Id, _: Sel, color: *mut Id, at: *mut f64, i: isize) {
+extern "C-unwind" fn gr_get(this: Id, _: Sel, color: *mut Id, at: *mut f64, i: isize) {
     let Some(&(c, l)) = stops(this).get(i as usize) else { return };
     unsafe {
         if !color.is_null() {
@@ -663,7 +663,7 @@ extern "C" fn gr_get(this: Id, _: Sel, color: *mut Id, at: *mut f64, i: isize) {
         }
     }
 }
-extern "C" fn gr_color_at(this: Id, _: Sel, at: f64) -> Id {
+extern "C-unwind" fn gr_color_at(this: Id, _: Sel, at: f64) -> Id {
     let s = stops(this);
     let c = if s.is_empty() { [0.0; 4] } else { obuntu_bridge_cg::context::gradient_color_at(&s, at) };
     crate::views::make_color(c[0], c[1], c[2], c[3])
@@ -674,36 +674,36 @@ extern "C" fn gr_color_at(this: Id, _: Sel, at: f64) -> Id {
 fn own_context(g: Id) -> Option<&'static mut CGContext> {
     unsafe { (send(g, "CGContext", &[]) as *mut CGContext).as_mut() }
 }
-extern "C" fn gc_save(this: Id, _: Sel) {
+extern "C-unwind" fn gc_save(this: Id, _: Sel) {
     if let Some(c) = own_context(this) {
         c.save_gstate();
     }
 }
-extern "C" fn gc_restore(this: Id, _: Sel) {
+extern "C-unwind" fn gc_restore(this: Id, _: Sel) {
     if let Some(c) = own_context(this) {
         c.restore_gstate();
     }
 }
-extern "C" fn gc_operation(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn gc_operation(this: Id, _: Sel) -> usize {
     own_context(this).map_or(SOURCE_OVER, |c| (0..=28).find(|&o| blend_mode(o) == c.gstate.blend_mode).unwrap_or(SOURCE_OVER))
 }
-extern "C" fn gc_set_operation(this: Id, _: Sel, operation: usize) {
+extern "C-unwind" fn gc_set_operation(this: Id, _: Sel, operation: usize) {
     if let Some(c) = own_context(this) {
         c.gstate.blend_mode = blend_mode(operation);
     }
 }
-extern "C" fn gc_antialias(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn gc_antialias(this: Id, _: Sel) -> bool {
     own_context(this).is_none_or(|c| c.gstate.should_antialias)
 }
-extern "C" fn gc_set_antialias(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn gc_set_antialias(this: Id, _: Sel, on: bool) {
     if let Some(c) = own_context(this) {
         c.gstate.should_antialias = on;
     }
 }
-extern "C" fn gc_interpolation(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn gc_interpolation(this: Id, _: Sel) -> usize {
     own_context(this).map_or(0, |c| c.gstate.interpolation_quality as usize)
 }
-extern "C" fn gc_set_interpolation(this: Id, _: Sel, quality: usize) {
+extern "C-unwind" fn gc_set_interpolation(this: Id, _: Sel, quality: usize) {
     if let Some(c) = own_context(this) {
         c.gstate.interpolation_quality = quality as i32;
     }
@@ -730,34 +730,34 @@ pub(crate) fn shadow_of(o: Id) -> Option<Shadow> {
     };
     Some(Shadow { offset: (s.offset.width, -s.offset.height), blur: s.blur, color })
 }
-extern "C" fn sh_offset(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn sh_offset(this: Id, _: Sel) -> CGSize {
     shadow(this, |s| s.offset)
 }
-extern "C" fn sh_set_offset(this: Id, _: Sel, v: CGSize) {
+extern "C-unwind" fn sh_set_offset(this: Id, _: Sel, v: CGSize) {
     shadow(this, |s| s.offset = v);
 }
-extern "C" fn sh_blur(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn sh_blur(this: Id, _: Sel) -> f64 {
     shadow(this, |s| s.blur)
 }
-extern "C" fn sh_set_blur(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn sh_set_blur(this: Id, _: Sel, v: f64) {
     shadow(this, |s| s.blur = v.max(0.0));
 }
-extern "C" fn sh_color(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sh_color(this: Id, _: Sel) -> Id {
     match shadow(this, |s| s.color.clone()) {
         Some(c) => c.get(),
         None => crate::views::make_color(0.0, 0.0, 0.0, 1.0 / 3.0),
     }
 }
-extern "C" fn sh_set_color(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn sh_set_color(this: Id, _: Sel, c: Id) {
     let c = Held::new(c);
     let _old = shadow(this, |s| s.color.replace(c));
 }
-extern "C" fn sh_set(this: Id, _: Sel) {
+extern "C-unwind" fn sh_set(this: Id, _: Sel) {
     if let Some(c) = context() {
         c.gstate.shadow = shadow_of(this);
     }
 }
-extern "C" fn sh_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn sh_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let s = shadow(this, |s| s.clone());
     objc_retain(make(class("NSShadow"), s))
 }
@@ -844,18 +844,18 @@ fn draw_rep(rep: Id, to: CGRect, from: CGRect, operation: usize, opacity: f64, r
     let whole = CGRect::new(0.0, 0.0, img.width as f64, img.height as f64);
     draw_cg_image(img, whole, to, from, operation, opacity, respect_flipped)
 }
-extern "C" fn rep_draw(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn rep_draw(this: Id, _: Sel) -> bool {
     let (w, h) = crate::image::bitmap_rep_dimensions(this);
     draw_rep(this, CGRect::new(0.0, 0.0, w as f64, h as f64), CGRect::default(), SOURCE_OVER, 1.0, false)
 }
-extern "C" fn rep_draw_at(this: Id, _: Sel, at: CGPoint) -> bool {
+extern "C-unwind" fn rep_draw_at(this: Id, _: Sel, at: CGPoint) -> bool {
     let (w, h) = crate::image::bitmap_rep_dimensions(this);
     draw_rep(this, CGRect::new(at.x, at.y, w as f64, h as f64), CGRect::default(), SOURCE_OVER, 1.0, false)
 }
-extern "C" fn rep_draw_in_rect(this: Id, _: Sel, to: CGRect) -> bool {
+extern "C-unwind" fn rep_draw_in_rect(this: Id, _: Sel, to: CGRect) -> bool {
     draw_rep(this, to, CGRect::default(), SOURCE_OVER, 1.0, false)
 }
-extern "C" fn rep_draw_hinted(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) -> bool {
+extern "C-unwind" fn rep_draw_hinted(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) -> bool {
     draw_rep(this, to, from, operation, opacity, respect)
 }
 /// The image's bitmap; `all` becomes its box.
@@ -865,16 +865,16 @@ fn objc_image(image: Id, all: &mut CGRect) -> Id {
 pub(crate) fn image_size(image: Id) -> CGSize {
     store().lock().unwrap().images.get(&(image as usize)).map_or(CGSize::default(), |&(width, height)| CGSize { width, height })
 }
-extern "C" fn im_draw(this: Id, _: Sel, to: CGRect) {
+extern "C-unwind" fn im_draw(this: Id, _: Sel, to: CGRect) {
     draw_image(this, to, CGRect::default(), SOURCE_OVER, 1.0, true);
 }
-extern "C" fn im_draw_part(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64) {
+extern "C-unwind" fn im_draw_part(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64) {
     draw_image(this, to, from, operation, opacity, false);
 }
-extern "C" fn im_draw_hinted(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) {
+extern "C-unwind" fn im_draw_hinted(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) {
     draw_image(this, to, from, operation, opacity, respect);
 }
-extern "C" fn im_draw_at(this: Id, _: Sel, at: CGPoint, from: CGRect, operation: usize, opacity: f64) {
+extern "C-unwind" fn im_draw_at(this: Id, _: Sel, at: CGPoint, from: CGRect, operation: usize, opacity: f64) {
     let size = if from.size.width > 0.0 { from.size } else { image_size(this) };
     draw_image(this, CGRect { origin: at, size }, from, operation, opacity, false);
 }
@@ -902,13 +902,13 @@ fn focus(image: Id, flipped: bool) {
     }
     FOCUSED.lock().unwrap().push((image as usize, c as usize, before as usize));
 }
-extern "C" fn im_lock(this: Id, _: Sel) {
+extern "C-unwind" fn im_lock(this: Id, _: Sel) {
     focus(this, false);
 }
-extern "C" fn im_lock_flipped(this: Id, _: Sel, flipped: bool) {
+extern "C-unwind" fn im_lock_flipped(this: Id, _: Sel, flipped: bool) {
     focus(this, flipped);
 }
-extern "C" fn im_unlock(_: Id, _: Sel) {
+extern "C-unwind" fn im_unlock(_: Id, _: Sel) {
     let Some((image, c, before)) = FOCUSED.lock().unwrap().pop() else { return };
     obuntu_abi_darwin::counted::leave(c as *mut _);
     let c = unsafe { Box::from_raw(c as *mut CGContext) };
@@ -918,7 +918,7 @@ extern "C" fn im_unlock(_: Id, _: Sel) {
 
 // ---------------------------------------------------------------- NSImageView
 
-extern "C" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
     let image = crate::small_calls::image_shown(this);
     let size = image_size(image);
     if size.width <= 0.0 || size.height <= 0.0 {
@@ -955,7 +955,7 @@ extern "C" fn iv_draw(this: Id, _: Sel, _dirty: CGRect) {
     }
     draw_template(image, to, if tint.is_null() { colour(send(class("NSColor"), "labelColor", &[])) } else { colour(tint) });
 }
-extern "C" fn iv_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn iv_size(this: Id, _: Sel) -> CGSize {
     let s = image_size(crate::small_calls::image_shown(this));
     if s.width > 0.0 { s } else { CGSize { width: -1.0, height: -1.0 } }
 }
@@ -1299,7 +1299,7 @@ mod tests {
             });
             let sel = obuntu_abi_objc::selector::intern_sel("imageWithSize:flipped:drawingHandler:");
             let c = class("NSImage");
-            let make: extern "C" fn(Id, Sel, CGSize, bool, Id) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(c), sel)) };
+            let make: extern "C-unwind" fn(Id, Sel, CGSize, bool, Id) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(c), sel)) };
             let image = make(c, sel, CGSize { width: 20.0, height: 10.0 }, flipped, block);
             let p = unsafe { &*(send(image, "CGImageForProposedRect:context:hints:", &[0, 0, 0]) as *const obuntu_bridge_cg::CGImage) };
             assert_eq!((p.width, p.height), (40, 20), "two pixels for a point");

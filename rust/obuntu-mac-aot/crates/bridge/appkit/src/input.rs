@@ -623,14 +623,14 @@ fn truthy(v: *mut c_void) -> bool {
 }
 
 pub(crate) fn location_in_window(ev: *mut c_void) -> (f64, f64) {
-    let f: extern "C" fn(*mut c_void, *const c_char) -> CGPoint =
+    let f: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGPoint =
         unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(ev as *const c_void), intern_sel("locationInWindow"))) };
     let p = f(ev, intern_sel("locationInWindow"));
     (p.x, p.y)
 }
 
 /// `-[NSView hitTest:]` with a point in the superview's coordinates.
-extern "C" fn view_hit_test(view: *mut c_void, _: *const c_char, pt: CGPoint) -> *mut c_void {
+extern "C-unwind" fn view_hit_test(view: *mut c_void, _: *const c_char, pt: CGPoint) -> *mut c_void {
     let (frame, hidden, subviews) = {
         let st = crate::state::store().lock().unwrap();
         match st.views.get(&(view as usize)) {
@@ -678,7 +678,7 @@ fn first_responder(win: *mut c_void) -> *mut c_void {
 
 /// `-[NSWindow makeFirstResponder:]`: the old responder must agree to resign and the new
 /// one to become first responder; a refusal leaves the window itself first responder.
-extern "C" fn win_make_first_responder(win: *mut c_void, _: *const c_char, resp: *mut c_void) -> usize {
+extern "C-unwind" fn win_make_first_responder(win: *mut c_void, _: *const c_char, resp: *mut c_void) -> usize {
     let old = first_responder(win);
     if old == resp {
         return 1;
@@ -707,7 +707,7 @@ extern "C" fn win_make_first_responder(win: *mut c_void, _: *const c_char, resp:
     (new == resp) as usize
 }
 
-extern "C" fn win_first_responder(win: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn win_first_responder(win: *mut c_void, _: *const c_char) -> *mut c_void {
     crate::window::windows().lock().unwrap().get(&(win as usize)).map(|w| w.first_responder).filter(|&r| r != 0).unwrap_or(win as usize) as *mut c_void
 }
 
@@ -734,7 +734,7 @@ fn mouse_selectors(ty: usize) -> Option<&'static str> {
 }
 
 /// `-[NSWindow sendEvent:]`.
-extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void) {
+extern "C-unwind" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void) {
     let ty = crate::events::event_type(ev);
     let Some(sel) = mouse_selectors(ty) else { return };
     const ESCAPE: usize = 0x35;
@@ -862,7 +862,7 @@ fn collect_tracking(view: usize, out: &mut Vec<(usize, CGRect, usize, usize)>) {
 // NSResponder defaults: pass the event along the responder chain.
 macro_rules! forward {
     ($name:ident, $sel:literal) => {
-        extern "C" fn $name(obj: *mut c_void, _: *const c_char, ev: *mut c_void) {
+        extern "C-unwind" fn $name(obj: *mut c_void, _: *const c_char, ev: *mut c_void) {
             let next = send(obj, "nextResponder", 0);
             if !next.is_null() && next != obj {
                 send(next, $sel, ev as usize);
@@ -892,18 +892,18 @@ forward!(resp_key_down, "keyDown:");
 forward!(resp_key_up, "keyUp:");
 forward!(resp_flags_changed, "flagsChanged:");
 
-extern "C" fn resp_no(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn resp_no(_: *mut c_void, _: *const c_char) -> bool {
     false
 }
-extern "C" fn resp_yes(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn resp_yes(_: *mut c_void, _: *const c_char) -> bool {
     true
 }
-extern "C" fn resp_no_arg(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
+extern "C-unwind" fn resp_no_arg(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
     false
 }
 
 /// `-[NSApplication noResponderFor:]` sounds the alert for an unhandled key press.
-extern "C" fn app_no_responder(_: *mut c_void, _: *const c_char, _sel: *const c_char) {
+extern "C-unwind" fn app_no_responder(_: *mut c_void, _: *const c_char, _sel: *const c_char) {
     crate::extra_classes::beep();
 }
 
@@ -940,14 +940,14 @@ fn main_menu_performs(ev: *mut c_void) -> bool {
 }
 
 /// `-[NSView performKeyEquivalent:]`: offered to every subview until one handles it.
-extern "C" fn view_perform_key_equivalent(view: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
+extern "C-unwind" fn view_perform_key_equivalent(view: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
     let subs = crate::state::store().lock().unwrap().views.get(&(view as usize)).map(|v| v.subviews.clone()).unwrap_or_default();
     subs.into_iter().any(|s| truthy(send(s as *mut c_void, "performKeyEquivalent:", ev as usize)))
 }
 
 /// `-[NSMenu performKeyEquivalent:]`: finds an enabled item (in any submenu) whose key
 /// equivalent and modifiers match the event, and sends its action.
-extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
+extern "C-unwind" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, ev: *mut c_void) -> bool {
     let chars = crate::state::extract_string(send(ev, "charactersIgnoringModifiers", 0)).to_lowercase();
     let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as usize & (FLAG_COMMAND | FLAG_OPTION | FLAG_CONTROL | FLAG_SHIFT);
     if chars.is_empty() {
@@ -997,7 +997,7 @@ extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, e
 
 /// Keyboard handling AppKit gives every responder: key bindings map special keys to
 /// action messages; other keys insert their text.
-extern "C" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, events: *mut c_void) {
+extern "C-unwind" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, events: *mut c_void) {
     for ev in obuntu_abi_foundation::collections::nsarray_to_vec(events).unwrap_or_default() {
         let code = objc_msgSend(ev, intern_sel("keyCode"), 0, 0, 0, 0) as u16;
         let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as usize;
@@ -1058,7 +1058,7 @@ extern "C" fn resp_interpret_key_events(obj: *mut c_void, _: *const c_char, even
 
 /// `-doCommandBySelector:` performs the action if the responder implements it, else passes
 /// it up the responder chain.
-extern "C" fn resp_do_command(obj: *mut c_void, _: *const c_char, sel: *const c_char) {
+extern "C-unwind" fn resp_do_command(obj: *mut c_void, _: *const c_char, sel: *const c_char) {
     let mut r = obj;
     for _ in 0..64 {
         if r.is_null() {
@@ -1076,7 +1076,7 @@ extern "C" fn resp_do_command(obj: *mut c_void, _: *const c_char, sel: *const c_
 // --- Controls ---
 
 /// `-[NSButton mouseDown:]`: highlights while pressed; releasing inside clicks it.
-extern "C" fn button_mouse_down(btn: *mut c_void, _: *const c_char, _ev: *mut c_void) {
+extern "C-unwind" fn button_mouse_down(btn: *mut c_void, _: *const c_char, _ev: *mut c_void) {
     if !truthy(send(btn, "isEnabled", 0)) {
         return;
     }
@@ -1086,7 +1086,7 @@ extern "C" fn button_mouse_down(btn: *mut c_void, _: *const c_char, _ev: *mut c_
     }
 }
 
-extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_void) {
+extern "C-unwind" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_void) {
     send(btn, "highlight:", 0);
     if !truthy(send(btn, "isEnabled", 0)) {
         return;
@@ -1100,23 +1100,23 @@ extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_voi
     }
 }
 
-extern "C" fn button_highlight(btn: *mut c_void, _: *const c_char, on: bool) {
+extern "C-unwind" fn button_highlight(btn: *mut c_void, _: *const c_char, on: bool) {
     obuntu_abi_foundation::props::store(btn, "highlighted", obuntu_abi_foundation::props::Kind::Int, on as u64);
     crate::views::mark_window_of_view_dirty(btn as usize);
 }
 
 // --- NSEvent class state ---
 
-extern "C" fn ev_cls_modifier_flags(_: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn ev_cls_modifier_flags(_: *mut c_void, _: *const c_char) -> usize {
     current_flags()
 }
 
-extern "C" fn ev_cls_pressed_buttons(_: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn ev_cls_pressed_buttons(_: *mut c_void, _: *const c_char) -> usize {
     state().lock().unwrap().buttons
 }
 
 /// `+[NSEvent mouseLocation]` in screen coordinates (the window's origin plus the pointer).
-extern "C" fn ev_cls_mouse_location(_: *mut c_void, _: *const c_char) -> CGPoint {
+extern "C-unwind" fn ev_cls_mouse_location(_: *mut c_void, _: *const c_char) -> CGPoint {
     pointer_position()
 }
 /// Where the pointer is on the screen, as far as this app was told.
@@ -1214,7 +1214,7 @@ mod tests {
     fn clicks_reach_buttons_and_typing_edits_the_focused_field() {
         let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
         static CLICKS: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn on_click(_: *mut c_void, _: *const c_char, _: usize) {
+        extern "C-unwind" fn on_click(_: *mut c_void, _: *const c_char, _: usize) {
             CLICKS.fetch_add(1, Ordering::SeqCst);
         }
         crate::init_appkit_classes();
@@ -1297,7 +1297,7 @@ mod point_tests {
     use crate::state::{store, ViewKind, ViewState};
     use obuntu_abi_objc::runtime::class_createInstance;
 
-    extern "C" fn yes(_: *mut c_void, _: *const c_char) -> usize {
+    extern "C-unwind" fn yes(_: *mut c_void, _: *const c_char) -> usize {
         1
     }
 

@@ -957,10 +957,10 @@ extern "C-unwind" fn with_format_arguments(_: Id, _: Sel, format: Id, args: *con
     let mut args = unsafe { VaArgs::in_message_va_list(args) };
     new(parse(&string(format).unwrap_or_default(), &mut Arguments::Passed(&mut args)))
 }
-extern "C" fn with_value(_: Id, _: Sel, v: bool) -> Id {
+extern "C-unwind" fn with_value(_: Id, _: Sel, v: bool) -> Id {
     new(Pred::Fixed(v))
 }
-extern "C" fn with_block(_: Id, _: Sel, b: Id) -> Id {
+extern "C-unwind" fn with_block(_: Id, _: Sel, b: Id) -> Id {
     new(Pred::Block(Block::new(b)))
 }
 extern "C-unwind" fn evaluate_plain(this: Id, _: Sel, object: Id) -> bool {
@@ -969,19 +969,19 @@ extern "C-unwind" fn evaluate_plain(this: Id, _: Sel, object: Id) -> bool {
 extern "C-unwind" fn evaluate_with(this: Id, _: Sel, object: Id, bindings: Id) -> bool {
     own(this).holds(object, &Scope::of(bindings))
 }
-extern "C" fn format_of(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn format_of(this: Id, _: Sel) -> Id {
     text(&own(this).written(false))
 }
-extern "C" fn substituted(this: Id, _: Sel, bindings: Id) -> Id {
+extern "C-unwind" fn substituted(this: Id, _: Sel, bindings: Id) -> Id {
     new(own(this).bound(&Scope::of(bindings)))
 }
-extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(this)
 }
-extern "C" fn equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSPredicate") && own(this).written(false) == own(other).written(false)
 }
-extern "C" fn hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn hash(this: Id, _: Sel) -> usize {
     send(text(&own(this).written(false)), "hash", &[]) as usize
 }
 
@@ -995,27 +995,27 @@ fn compound(kind: usize, parts: Id) -> Pred {
         _ => Pred::Or(parts),
     }
 }
-extern "C" fn compound_init(this: Id, _: Sel, kind: usize, parts: Id) -> Id {
+extern "C-unwind" fn compound_init(this: Id, _: Sel, kind: usize, parts: Id) -> Id {
     set_payload(this, compound(kind, parts));
     this
 }
-extern "C" fn compound_and(_: Id, _: Sel, parts: Id) -> Id {
+extern "C-unwind" fn compound_and(_: Id, _: Sel, parts: Id) -> Id {
     new(compound(1, parts))
 }
-extern "C" fn compound_or(_: Id, _: Sel, parts: Id) -> Id {
+extern "C-unwind" fn compound_or(_: Id, _: Sel, parts: Id) -> Id {
     new(compound(2, parts))
 }
-extern "C" fn compound_not(_: Id, _: Sel, part: Id) -> Id {
+extern "C-unwind" fn compound_not(_: Id, _: Sel, part: Id) -> Id {
     new(Pred::Not(vec![of(part)]))
 }
-extern "C" fn compound_kind(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn compound_kind(this: Id, _: Sel) -> usize {
     match own(this) {
         Pred::Not(_) => 0,
         Pred::And(_) => 1,
         _ => 2,
     }
 }
-extern "C" fn compound_parts(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn compound_parts(this: Id, _: Sel) -> Id {
     let (Pred::And(v) | Pred::Or(v) | Pred::Not(v)) = own(this) else { return NIL };
     let object = |p: Pred| match p {
         Pred::Object(o) => objc_autorelease(objc_retain(o.get())),
@@ -1037,14 +1037,14 @@ fn operator_from(kind: usize) -> usize {
 fn expression(o: Id) -> Expr {
     unsafe { payload_ref::<Expr>(o) }.cloned().unwrap_or_else(|| Expr::Constant(Held::new(o)))
 }
-extern "C" fn comparison_init(this: Id, _: Sel, left: Id, right: Id, modifier: usize, kind: usize, options: usize) -> Id {
+extern "C-unwind" fn comparison_init(this: Id, _: Sel, left: Id, right: Id, modifier: usize, kind: usize, options: usize) -> Id {
     set_payload(this, Pred::Compare(Comparison { left: expression(left), right: expression(right), operator: operator_from(kind), options, modifier, selector: 0 }));
     this
 }
-extern "C" fn comparison_make(_: Id, _: Sel, left: Id, right: Id, modifier: usize, kind: usize, options: usize) -> Id {
+extern "C-unwind" fn comparison_make(_: Id, _: Sel, left: Id, right: Id, modifier: usize, kind: usize, options: usize) -> Id {
     new(Pred::Compare(Comparison { left: expression(left), right: expression(right), operator: operator_from(kind), options, modifier, selector: 0 }))
 }
-extern "C" fn comparison_make_custom(_: Id, _: Sel, left: Id, right: Id, selector: Sel) -> Id {
+extern "C-unwind" fn comparison_make_custom(_: Id, _: Sel, left: Id, right: Id, selector: Sel) -> Id {
     new(Pred::Compare(Comparison { left: expression(left), right: expression(right), operator: CUSTOM, options: 0, modifier: 0, selector: selector as usize }))
 }
 fn comparison(o: Id) -> Option<Comparison> {
@@ -1053,13 +1053,13 @@ fn comparison(o: Id) -> Option<Comparison> {
         _ => None,
     }
 }
-extern "C" fn comparison_left(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn comparison_left(this: Id, _: Sel) -> Id {
     comparison(this).map_or(NIL, |c| new_expression(c.left))
 }
-extern "C" fn comparison_right(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn comparison_right(this: Id, _: Sel) -> Id {
     comparison(this).map_or(NIL, |c| new_expression(c.right))
 }
-extern "C" fn comparison_kind(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn comparison_kind(this: Id, _: Sel) -> usize {
     comparison(this).map_or(0, |c| match c.operator {
         CONTAINS => 99,
         BETWEEN => 100,
@@ -1067,13 +1067,13 @@ extern "C" fn comparison_kind(this: Id, _: Sel) -> usize {
         o => o,
     })
 }
-extern "C" fn comparison_options(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn comparison_options(this: Id, _: Sel) -> usize {
     comparison(this).map_or(0, |c| c.options)
 }
-extern "C" fn comparison_modifier(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn comparison_modifier(this: Id, _: Sel) -> usize {
     comparison(this).map_or(0, |c| c.modifier)
 }
-extern "C" fn comparison_selector(this: Id, _: Sel) -> Sel {
+extern "C-unwind" fn comparison_selector(this: Id, _: Sel) -> Sel {
     comparison(this).map_or(std::ptr::null(), |c| c.selector as Sel)
 }
 
@@ -1091,33 +1091,33 @@ extern "C-unwind" fn expression_format_list(_: Id, _: Sel, format: Id, args: Id)
     let list = members(args).unwrap_or_default();
     new_expression(parse_expression(&string(format).unwrap_or_default(), &mut Arguments::Listed(list.into_iter())))
 }
-extern "C" fn expression_constant(_: Id, _: Sel, v: Id) -> Id {
+extern "C-unwind" fn expression_constant(_: Id, _: Sel, v: Id) -> Id {
     new_expression(Expr::Constant(Held::new(v)))
 }
-extern "C" fn expression_itself(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_itself(_: Id, _: Sel) -> Id {
     new_expression(Expr::Itself)
 }
-extern "C" fn expression_variable(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn expression_variable(_: Id, _: Sel, name: Id) -> Id {
     new_expression(Expr::Variable(string(name).unwrap_or_default()))
 }
-extern "C" fn expression_path(_: Id, _: Sel, path: Id) -> Id {
+extern "C-unwind" fn expression_path(_: Id, _: Sel, path: Id) -> Id {
     new_expression(Expr::Path(None, string(path).unwrap_or_default()))
 }
-extern "C" fn expression_list(_: Id, _: Sel, items: Id) -> Id {
+extern "C-unwind" fn expression_list(_: Id, _: Sel, items: Id) -> Id {
     new_expression(Expr::List(members(items).unwrap_or_default().into_iter().map(expression).collect()))
 }
-extern "C" fn expression_function(_: Id, _: Sel, name: Id, args: Id) -> Id {
+extern "C-unwind" fn expression_function(_: Id, _: Sel, name: Id, args: Id) -> Id {
     let args = members(args).unwrap_or_default().into_iter().map(expression).collect();
     new_expression(Expr::Function(string(name).unwrap_or_default(), args))
 }
-extern "C" fn expression_block(_: Id, _: Sel, b: Id, args: Id) -> Id {
+extern "C-unwind" fn expression_block(_: Id, _: Sel, b: Id, args: Id) -> Id {
     let args = members(args).unwrap_or_default().into_iter().map(expression).collect();
     new_expression(Expr::Block(Block::new(b), args))
 }
 extern "C-unwind" fn expression_value(this: Id, _: Sel, object: Id, bindings: Id) -> Id {
     expression(this).value(object, &Scope::of(bindings))
 }
-extern "C" fn expression_kind(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn expression_kind(this: Id, _: Sel) -> usize {
     match expression(this) {
         Expr::Constant(_) => 0,
         Expr::Itself => 1,
@@ -1129,38 +1129,38 @@ extern "C" fn expression_kind(this: Id, _: Sel) -> usize {
         Expr::Block(..) => 19,
     }
 }
-extern "C" fn expression_constant_value(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_constant_value(this: Id, _: Sel) -> Id {
     match expression(this) {
         Expr::Constant(c) => c.get(),
         Expr::List(items) => objc_autorelease(nsarray_from_vec(items.into_iter().map(new_expression).collect())),
         _ => NIL,
     }
 }
-extern "C" fn expression_key_path(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_key_path(this: Id, _: Sel) -> Id {
     match expression(this) {
         Expr::Path(_, p) => text(&p),
         _ => NIL,
     }
 }
-extern "C" fn expression_variable_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_variable_name(this: Id, _: Sel) -> Id {
     match expression(this) {
         Expr::Variable(v) | Expr::Subquery(_, v, _) => text(&v),
         _ => NIL,
     }
 }
-extern "C" fn expression_function_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_function_name(this: Id, _: Sel) -> Id {
     match expression(this) {
         Expr::Function(n, _) => text(&n),
         _ => NIL,
     }
 }
-extern "C" fn expression_arguments(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_arguments(this: Id, _: Sel) -> Id {
     match expression(this) {
         Expr::Function(_, a) | Expr::Block(_, a) => objc_autorelease(nsarray_from_vec(a.into_iter().map(new_expression).collect())),
         _ => NIL,
     }
 }
-extern "C" fn expression_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn expression_description(this: Id, _: Sel) -> Id {
     text(&expression(this).written())
 }
 

@@ -52,14 +52,14 @@ fn find_method_owner(cls: *const ObjcClass, sel: *const c_char) -> Option<(*mut 
     None
 }
 
-pub extern "C" fn class_getInstanceMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
+pub extern "C-unwind" fn class_getInstanceMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
     match find_method_owner(cls, sel) {
         Some((owner, matched_sel)) => intern_method(owner, matched_sel),
         None => std::ptr::null_mut(),
     }
 }
 
-pub extern "C" fn class_getClassMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
+pub extern "C-unwind" fn class_getClassMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
     if !is_known_objc_class(cls as usize) || sel.is_null() {
         return std::ptr::null_mut();
     }

@@ -475,7 +475,7 @@ pub(crate) fn init_image_from_rgba(obj: *mut c_void, w: u32, h: u32, rgba: Vec<u
 /// `+imageWithSize:flipped:drawingHandler:`: renders the handler into a bitmap of the
 /// image's size with an `NSGraphicsContext` current, as AppKit does when it first draws
 /// the image.
-extern "C" fn img_with_size_handler(cls: *mut c_void, _sel: *const c_char, w: f64, h: f64, flipped: bool, handler: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn img_with_size_handler(cls: *mut c_void, _sel: *const c_char, w: f64, h: f64, flipped: bool, handler: *mut c_void) -> *mut c_void {
     let (wf, hf) = (if w.is_finite() { w.clamp(0.0, 8192.0) } else { 0.0 }, if h.is_finite() { h.clamp(0.0, 8192.0) } else { 0.0 });
     // Two pixels for each point, for screens that are that fine.
     let fine = if wf.max(hf) <= 4096.0 { 2.0 } else { 1.0 };
@@ -607,7 +607,7 @@ fn named_image_path(name: &str) -> Option<String> {
 /// `+imageNamed:`: the cached image of that name; else the application icon for
 /// `NSApplicationIcon`, the main bundle's asset catalog, or the named file in its
 /// resources; else nil.
-extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
+extern "C-unwind" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
     let name_str = extract_string(name);
     if name_str.is_empty() {
         return std::ptr::null_mut();
@@ -646,7 +646,7 @@ extern "C" fn img_image_named(cls: *mut c_void, _sel: *const c_char, name: *cons
     inst
 }
 
-extern "C" fn img_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn img_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let sz = CGSize { width: 0.0, height: 0.0 };
     img_store().lock().unwrap().images.entry(obj as usize).or_insert_with(|| ImageState {
         size: sz,
@@ -656,7 +656,7 @@ extern "C" fn img_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     obj
 }
 
-extern "C" fn img_init_with_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) -> *mut c_void {
+extern "C-unwind" fn img_init_with_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) -> *mut c_void {
     let wf = if w.is_finite() && w >= 0.0 && w <= 16384.0 { w } else { 16.0 };
     let hf = if h.is_finite() && h >= 0.0 && h <= 16384.0 { h } else { 16.0 };
     let sz = CGSize { width: wf, height: hf };
@@ -671,7 +671,7 @@ extern "C" fn img_init_with_size(obj: *mut c_void, _sel: *const c_char, w: f64, 
     obj
 }
 
-extern "C" fn img_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
+extern "C-unwind" fn img_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
     let Some(bytes) = extract_data_bytes(data) else {
         return std::ptr::null_mut();
     };
@@ -681,7 +681,7 @@ extern "C" fn img_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *c
     init_image_from_bytes(obj, bytes)
 }
 
-extern "C" fn img_init_with_file(obj: *mut c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
+extern "C-unwind" fn img_init_with_file(obj: *mut c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
     let p = extract_string(path);
     if p.is_empty() {
         return std::ptr::null_mut();
@@ -692,7 +692,7 @@ extern "C" fn img_init_with_file(obj: *mut c_void, _sel: *const c_char, path: *c
     }
 }
 
-extern "C" fn img_init_with_url(obj: *mut c_void, _sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn img_init_with_url(obj: *mut c_void, _sel: *const c_char, url: *const c_void) -> *mut c_void {
     let p = path_from_url_or_string(url);
     if p.is_empty() {
         return std::ptr::null_mut();
@@ -703,7 +703,7 @@ extern "C" fn img_init_with_url(obj: *mut c_void, _sel: *const c_char, url: *con
     }
 }
 
-extern "C" fn img_init_with_cgimage_size(
+extern "C-unwind" fn img_init_with_cgimage_size(
     obj: *mut c_void,
     _sel: *const c_char,
     cg_img: *mut c_void,
@@ -741,7 +741,7 @@ extern "C" fn img_init_with_cgimage_size(
     obj
 }
 
-extern "C" fn img_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
+extern "C-unwind" fn img_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
     img_store()
         .lock()
         .unwrap()
@@ -751,7 +751,7 @@ extern "C" fn img_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
         .unwrap_or(CGSize { width: 16.0, height: 16.0 })
 }
 
-extern "C" fn img_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn img_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) {
     if !w.is_finite() || !h.is_finite() {
         return;
     }
@@ -764,11 +764,11 @@ extern "C" fn img_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64
     store().lock().unwrap().images.insert(obj as usize, (wf, hf));
 }
 
-extern "C" fn img_is_valid(_obj: *mut c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn img_is_valid(_obj: *mut c_void, _sel: *const c_char) -> usize {
     1
 }
 
-extern "C" fn img_is_template(obj: *mut c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn img_is_template(obj: *mut c_void, _sel: *const c_char) -> usize {
     usize::from(
         img_store()
             .lock()
@@ -780,7 +780,7 @@ extern "C" fn img_is_template(obj: *mut c_void, _sel: *const c_char) -> usize {
     )
 }
 
-extern "C" fn img_set_template(obj: *mut c_void, _sel: *const c_char, flag: usize) {
+extern "C-unwind" fn img_set_template(obj: *mut c_void, _sel: *const c_char, flag: usize) {
     img_store()
         .lock()
         .unwrap()
@@ -790,7 +790,7 @@ extern "C" fn img_set_template(obj: *mut c_void, _sel: *const c_char, flag: usiz
         .is_template = flag != 0;
 }
 
-extern "C" fn img_representations(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn img_representations(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = ensure_image_rep_and_cg(obj as usize);
     let reps: Vec<*mut c_void> = img_store()
         .lock()
@@ -803,7 +803,7 @@ extern "C" fn img_representations(obj: *mut c_void, _sel: *const c_char) -> *mut
     nsarray_from_vec(reps)
 }
 
-extern "C" fn img_add_representation(obj: *mut c_void, _sel: *const c_char, rep: *mut c_void) {
+extern "C-unwind" fn img_add_representation(obj: *mut c_void, _sel: *const c_char, rep: *mut c_void) {
     if rep.is_null() {
         return;
     }
@@ -824,7 +824,7 @@ extern "C" fn img_add_representation(obj: *mut c_void, _sel: *const c_char, rep:
     }
 }
 
-extern "C" fn img_add_representations(obj: *mut c_void, _sel: *const c_char, arr: *mut c_void) {
+extern "C-unwind" fn img_add_representations(obj: *mut c_void, _sel: *const c_char, arr: *mut c_void) {
     if arr.is_null() {
         return;
     }
@@ -838,13 +838,13 @@ extern "C" fn img_add_representations(obj: *mut c_void, _sel: *const c_char, arr
     }
 }
 
-extern "C" fn img_remove_representation(obj: *mut c_void, _sel: *const c_char, rep: *mut c_void) {
+extern "C-unwind" fn img_remove_representation(obj: *mut c_void, _sel: *const c_char, rep: *mut c_void) {
     if let Some(entry) = img_store().lock().unwrap().images.get_mut(&(obj as usize)) {
         entry.representations.retain(|&r| r != rep as usize);
     }
 }
 
-extern "C" fn img_best_representation(
+extern "C-unwind" fn img_best_representation(
     obj: *mut c_void,
     _sel: *const c_char,
     _ctx: *mut c_void,
@@ -854,7 +854,7 @@ extern "C" fn img_best_representation(
     rep as *mut c_void
 }
 
-extern "C" fn img_cgimage_for_proposed_rect(
+extern "C-unwind" fn img_cgimage_for_proposed_rect(
     obj: *mut c_void,
     _sel: *const c_char,
     proposed_rect: *mut CGRect,
@@ -871,7 +871,7 @@ extern "C" fn img_cgimage_for_proposed_rect(
     cg
 }
 
-extern "C" fn img_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn img_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let (_, cg, sz) = ensure_image_rep_and_cg(obj as usize);
     let (w, h, rgba) = if !cg.is_null() {
         let c = unsafe { &*(cg as *const CGImage) };
@@ -886,7 +886,7 @@ extern "C" fn img_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> 
     nsdata_from_bytes(&tiff)
 }
 
-extern "C" fn img_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn img_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     let cls = objc_getClass(b"NSImage\0".as_ptr() as *const c_char);
     let copy = class_createInstance(cls, 0);
     let cloned = img_store().lock().unwrap().images.get(&(obj as usize)).cloned().unwrap_or_default();
@@ -905,7 +905,7 @@ extern "C" fn img_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *
 
 // --- NSImageRep & NSBitmapImageRep ObjC IMPs ---
 
-extern "C" fn rep_pixels_wide(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn rep_pixels_wide(obj: *mut c_void, _sel: *const c_char) -> isize {
     img_store()
         .lock()
         .unwrap()
@@ -915,7 +915,7 @@ extern "C" fn rep_pixels_wide(obj: *mut c_void, _sel: *const c_char) -> isize {
         .unwrap_or(16)
 }
 
-extern "C" fn rep_pixels_high(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn rep_pixels_high(obj: *mut c_void, _sel: *const c_char) -> isize {
     img_store()
         .lock()
         .unwrap()
@@ -925,7 +925,7 @@ extern "C" fn rep_pixels_high(obj: *mut c_void, _sel: *const c_char) -> isize {
         .unwrap_or(16)
 }
 
-extern "C" fn rep_set_pixels_wide(obj: *mut c_void, _sel: *const c_char, w: isize) {
+extern "C-unwind" fn rep_set_pixels_wide(obj: *mut c_void, _sel: *const c_char, w: isize) {
     let mut st = img_store().lock().unwrap();
     let entry = st
         .reps
@@ -934,7 +934,7 @@ extern "C" fn rep_set_pixels_wide(obj: *mut c_void, _sel: *const c_char, w: isiz
     entry.pixels_wide = (w.max(1) as u32).min(8192);
 }
 
-extern "C" fn rep_set_pixels_high(obj: *mut c_void, _sel: *const c_char, h: isize) {
+extern "C-unwind" fn rep_set_pixels_high(obj: *mut c_void, _sel: *const c_char, h: isize) {
     let mut st = img_store().lock().unwrap();
     let entry = st
         .reps
@@ -943,7 +943,7 @@ extern "C" fn rep_set_pixels_high(obj: *mut c_void, _sel: *const c_char, h: isiz
     entry.pixels_high = (h.max(1) as u32).min(8192);
 }
 
-extern "C" fn rep_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
+extern "C-unwind" fn rep_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
     img_store()
         .lock()
         .unwrap()
@@ -953,7 +953,7 @@ extern "C" fn rep_size(obj: *mut c_void, _sel: *const c_char) -> CGSize {
         .unwrap_or(CGSize { width: 16.0, height: 16.0 })
 }
 
-extern "C" fn rep_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn rep_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64) {
     if !w.is_finite() || !h.is_finite() {
         return;
     }
@@ -965,7 +965,7 @@ extern "C" fn rep_set_size(obj: *mut c_void, _sel: *const c_char, w: f64, h: f64
     entry.size = CGSize { width: w.max(0.0), height: h.max(0.0) };
 }
 
-extern "C" fn rep_has_alpha(obj: *mut c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn rep_has_alpha(obj: *mut c_void, _sel: *const c_char) -> usize {
     usize::from(
         img_store()
             .lock()
@@ -977,7 +977,7 @@ extern "C" fn rep_has_alpha(obj: *mut c_void, _sel: *const c_char) -> usize {
     )
 }
 
-extern "C" fn rep_set_alpha(obj: *mut c_void, _sel: *const c_char, flag: usize) {
+extern "C-unwind" fn rep_set_alpha(obj: *mut c_void, _sel: *const c_char, flag: usize) {
     let mut st = img_store().lock().unwrap();
     let entry = st
         .reps
@@ -986,7 +986,7 @@ extern "C" fn rep_set_alpha(obj: *mut c_void, _sel: *const c_char, flag: usize) 
     entry.has_alpha = flag != 0;
 }
 
-extern "C" fn rep_bits_per_sample(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn rep_bits_per_sample(obj: *mut c_void, _sel: *const c_char) -> isize {
     img_store()
         .lock()
         .unwrap()
@@ -996,12 +996,12 @@ extern "C" fn rep_bits_per_sample(obj: *mut c_void, _sel: *const c_char) -> isiz
         .unwrap_or(8)
 }
 
-extern "C" fn bmp_rep_with_data(cls: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bmp_rep_with_data(cls: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     bmp_init_with_data(inst, std::ptr::null(), data)
 }
 
-extern "C" fn bmp_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bmp_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *const c_void) -> *mut c_void {
     let Some(bytes) = extract_data_bytes(data) else {
         return std::ptr::null_mut();
     };
@@ -1017,7 +1017,7 @@ extern "C" fn bmp_init_with_data(obj: *mut c_void, _sel: *const c_char, data: *c
     obj
 }
 
-extern "C" fn bmp_init_with_cgimage(obj: *mut c_void, _sel: *const c_char, cg_img: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn bmp_init_with_cgimage(obj: *mut c_void, _sel: *const c_char, cg_img: *mut c_void) -> *mut c_void {
     let (w, h, rgba) = if !cg_img.is_null() {
         cg_image_retain(cg_img);
         let c = unsafe { &*(cg_img as *const CGImage) };
@@ -1075,7 +1075,7 @@ fn init_bitmap_from_planes_common(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn bmp_init_with_planes_10(
+extern "C-unwind" fn bmp_init_with_planes_10(
     obj: *mut c_void,
     _sel: *const c_char,
     planes: *mut *mut u8,
@@ -1095,7 +1095,7 @@ extern "C" fn bmp_init_with_planes_10(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn bmp_init_with_planes_11(
+extern "C-unwind" fn bmp_init_with_planes_11(
     obj: *mut c_void,
     _sel: *const c_char,
     planes: *mut *mut u8,
@@ -1115,7 +1115,7 @@ extern "C" fn bmp_init_with_planes_11(
     )
 }
 
-extern "C" fn bmp_cgimage(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bmp_cgimage(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let mut st = img_store().lock().unwrap();
     let entry = st
         .reps
@@ -1124,7 +1124,7 @@ extern "C" fn bmp_cgimage(obj: *mut c_void, _sel: *const c_char) -> *mut c_void 
     entry.ensure_cg_image()
 }
 
-extern "C" fn bmp_bitmap_data(obj: *mut c_void, _sel: *const c_char) -> *mut u8 {
+extern "C-unwind" fn bmp_bitmap_data(obj: *mut c_void, _sel: *const c_char) -> *mut u8 {
     let mut st = img_store().lock().unwrap();
     let entry = st
         .reps
@@ -1133,7 +1133,7 @@ extern "C" fn bmp_bitmap_data(obj: *mut c_void, _sel: *const c_char) -> *mut u8 
     entry.bitmap_rgba.as_mut_ptr()
 }
 
-extern "C" fn bmp_bytes_per_row(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn bmp_bytes_per_row(obj: *mut c_void, _sel: *const c_char) -> isize {
     img_store()
         .lock()
         .unwrap()
@@ -1143,7 +1143,7 @@ extern "C" fn bmp_bytes_per_row(obj: *mut c_void, _sel: *const c_char) -> isize 
         .unwrap_or(64)
 }
 
-extern "C" fn bmp_bits_per_pixel(obj: *mut c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn bmp_bits_per_pixel(obj: *mut c_void, _sel: *const c_char) -> isize {
     img_store()
         .lock()
         .unwrap()
@@ -1153,7 +1153,7 @@ extern "C" fn bmp_bits_per_pixel(obj: *mut c_void, _sel: *const c_char) -> isize
         .unwrap_or(32)
 }
 
-extern "C" fn bmp_color_space(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bmp_color_space(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let cls = objc_getClass(b"NSColorSpace\0".as_ptr() as *const c_char);
     if cls.is_null() {
         return std::ptr::null_mut();
@@ -1197,7 +1197,7 @@ pub(crate) fn bitmap_rep_dimensions(rep: *mut c_void) -> (u32, u32) {
         .unwrap_or((64, 64))
 }
 
-extern "C" fn bmp_get_pixel(
+extern "C-unwind" fn bmp_get_pixel(
     obj: *mut c_void,
     _sel: *const c_char,
     pixel: *mut usize,
@@ -1237,11 +1237,11 @@ extern "C" fn bmp_get_pixel(
     }
 }
 
-extern "C" fn bmp_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bmp_tiff_representation(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     bmp_representation_using_type(obj, std::ptr::null(), 0, std::ptr::null())
 }
 
-extern "C" fn bmp_representation_using_type(
+extern "C-unwind" fn bmp_representation_using_type(
     obj: *mut c_void,
     _sel: *const c_char,
     storage_type: usize,
@@ -1329,11 +1329,11 @@ fn nsstring_array(items: &[&str]) -> *mut c_void {
     nsarray_from_vec(arr)
 }
 
-extern "C" fn img_image_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn img_image_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_array(IMAGE_PASTEBOARD_UTIS)
 }
 
-extern "C" fn img_image_pasteboard_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn img_image_pasteboard_types(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_array(&[
         "public.tiff",
         "public.png",
@@ -1343,7 +1343,7 @@ extern "C" fn img_image_pasteboard_types(_cls: *mut c_void, _sel: *const c_char)
     ])
 }
 
-extern "C" fn img_readable_types_for_pb(
+extern "C-unwind" fn img_readable_types_for_pb(
     _cls: *mut c_void,
     _sel: *const c_char,
     _pb: *mut c_void,
@@ -1351,7 +1351,7 @@ extern "C" fn img_readable_types_for_pb(
     nsstring_array(IMAGE_PASTEBOARD_UTIS)
 }
 
-extern "C" fn img_reading_options_for_type(
+extern "C-unwind" fn img_reading_options_for_type(
     _cls: *mut c_void,
     _sel: *const c_char,
     _ty: *mut c_void,
@@ -1360,7 +1360,7 @@ extern "C" fn img_reading_options_for_type(
     0 // NSPasteboardReadingAsData
 }
 
-extern "C" fn img_writable_types_for_pb(
+extern "C-unwind" fn img_writable_types_for_pb(
     _obj: *mut c_void,
     _sel: *const c_char,
     _pb: *mut c_void,
@@ -1368,7 +1368,7 @@ extern "C" fn img_writable_types_for_pb(
     nsstring_array(&["public.tiff", "public.png"])
 }
 
-extern "C" fn img_pasteboard_plist_for_type(
+extern "C-unwind" fn img_pasteboard_plist_for_type(
     obj: *mut c_void,
     _sel: *const c_char,
     ty: *mut c_void,
@@ -1391,7 +1391,7 @@ extern "C" fn img_pasteboard_plist_for_type(
     img_tiff_representation(obj, std::ptr::null())
 }
 
-extern "C" fn img_can_init_with_pasteboard(
+extern "C-unwind" fn img_can_init_with_pasteboard(
     _cls: *mut c_void,
     _sel: *const c_char,
     pb: *mut c_void,
@@ -1402,7 +1402,7 @@ extern "C" fn img_can_init_with_pasteboard(
     usize::from(crate::pasteboard::pasteboard_has_image(pb))
 }
 
-extern "C" fn img_init_with_pasteboard(
+extern "C-unwind" fn img_init_with_pasteboard(
     obj: *mut c_void,
     _sel: *const c_char,
     pb: *mut c_void,
@@ -1419,7 +1419,7 @@ extern "C" fn img_init_with_pasteboard(
     init_image_from_bytes(obj, bytes)
 }
 
-extern "C" fn img_init_with_pb_plist(
+extern "C-unwind" fn img_init_with_pb_plist(
     obj: *mut c_void,
     _sel: *const c_char,
     plist: *const c_void,
@@ -1428,7 +1428,7 @@ extern "C" fn img_init_with_pb_plist(
     img_init_with_data(obj, std::ptr::null(), plist)
 }
 
-extern "C" fn rep_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn rep_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     let cls = objc_getClass(b"NSBitmapImageRep\0".as_ptr() as *const c_char);
     let copy = class_createInstance(cls, 0);
     let cloned = img_store()

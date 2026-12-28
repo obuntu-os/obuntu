@@ -163,19 +163,19 @@ fn found(s: &Service) -> Option<(Item, bool)> {
 fn service(o: Id) -> Service {
     with::<Service, _>(o, |s| s.clone())
 }
-extern "C" fn main_app(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn main_app(c: Id, _: Sel) -> Id {
     make(c, Service::App)
 }
-extern "C" fn login_item(c: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn login_item(c: Id, _: Sel, id: Id) -> Id {
     make(c, Service::Helper(string(id).unwrap_or_default()))
 }
-extern "C" fn agent_service(c: Id, _: Sel, plist: Id) -> Id {
+extern "C-unwind" fn agent_service(c: Id, _: Sel, plist: Id) -> Id {
     make(c, Service::Agent(string(plist).unwrap_or_default()))
 }
-extern "C" fn daemon_service(c: Id, _: Sel, _plist: Id) -> Id {
+extern "C-unwind" fn daemon_service(c: Id, _: Sel, _plist: Id) -> Id {
     make(c, Service::Daemon)
 }
-extern "C" fn status(o: Id, _: Sel) -> isize {
+extern "C-unwind" fn status(o: Id, _: Sel) -> isize {
     const NOT_REGISTERED: isize = 0;
     const ENABLED: isize = 1;
     const NOT_FOUND: isize = 3;
@@ -201,7 +201,7 @@ fn told(done: bool, s: &Service, error: *mut Id) -> bool {
     }
     done
 }
-extern "C" fn register_service(o: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn register_service(o: Id, _: Sel, error: *mut Id) -> bool {
     let s = service(o);
     let done = found(&s).is_some_and(|(i, start)| {
         let was = i.is_on();
@@ -213,11 +213,11 @@ extern "C" fn register_service(o: Id, _: Sel, error: *mut Id) -> bool {
     });
     told(done, &s, error)
 }
-extern "C" fn unregister(o: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn unregister(o: Id, _: Sel, error: *mut Id) -> bool {
     let s = service(o);
     told(found(&s).is_some_and(|(i, _)| i.remove()), &s, error)
 }
-extern "C" fn unregister_then(o: Id, s: Sel, then: Id) {
+extern "C-unwind" fn unregister_then(o: Id, s: Sel, then: Id) {
     let mut e = NIL;
     unregister(o, s, &mut e);
     call(then, &[e as u64]);

@@ -222,24 +222,24 @@ fn merge_attrs_dict(state: &mut FontDescriptorState, attrs: *mut c_void) {
 
 // --- NSFont class methods (x86_64 SysV ABI: f64 in xmm0/xmm1, returns f64 in xmm0) ---
 
-extern "C" fn font_system_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_system_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
     SYSTEM_FONT_SIZE
 }
 
-extern "C" fn font_small_system_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_small_system_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
     SMALL_SYSTEM_FONT_SIZE
 }
 
-extern "C" fn font_label_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_label_font_size(_cls: *mut c_void, _sel: *const c_char) -> f64 {
     LABEL_FONT_SIZE
 }
 
-extern "C" fn font_system_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_system_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, SYSTEM_FONT_SIZE);
     build_font(".AppleSystemUIFont", ".AppleSystemUIFont", "System Font", sz, 0.0, false, 0)
 }
 
-extern "C" fn font_system_of_size_weight(
+extern "C-unwind" fn font_system_of_size_weight(
     _cls: *mut c_void,
     _sel: *const c_char,
     size: f64,
@@ -251,7 +251,7 @@ extern "C" fn font_system_of_size_weight(
     build_font(".AppleSystemUIFont", name, "System Font", sz, w, false, 0)
 }
 
-extern "C" fn font_bold_system_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_bold_system_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, SYSTEM_FONT_SIZE);
     build_font(
         ".AppleSystemUIFont",
@@ -264,7 +264,7 @@ extern "C" fn font_bold_system_of_size(_cls: *mut c_void, _sel: *const c_char, s
     )
 }
 
-extern "C" fn font_monospaced_system_of_size_weight(
+extern "C-unwind" fn font_monospaced_system_of_size_weight(
     _cls: *mut c_void,
     _sel: *const c_char,
     size: f64,
@@ -283,7 +283,7 @@ extern "C" fn font_monospaced_system_of_size_weight(
     )
 }
 
-extern "C" fn font_monospaced_digit_system_of_size_weight(
+extern "C-unwind" fn font_monospaced_digit_system_of_size_weight(
     _cls: *mut c_void,
     _sel: *const c_char,
     size: f64,
@@ -306,32 +306,32 @@ extern "C" fn font_monospaced_digit_system_of_size_weight(
 pub(crate) fn usual() -> *mut c_void {
     font_user_of_size(std::ptr::null_mut(), std::ptr::null(), 0.0)
 }
-extern "C" fn font_user_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_user_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, 12.0);
     build_font("Helvetica", "Helvetica", "Helvetica", sz, 0.0, false, 0)
 }
 
-extern "C" fn font_user_fixed_pitch_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_user_fixed_pitch_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, 10.0);
     build_font("Menlo", "Menlo-Regular", "Menlo", sz, 0.0, true, NS_FONT_TRAIT_MONOSPACE)
 }
 
-extern "C" fn font_label_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_label_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, LABEL_FONT_SIZE);
     build_font(".AppleSystemUIFont", ".AppleSystemUIFont", "System Font", sz, 0.0, false, 0)
 }
 
-extern "C" fn font_tool_tips_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_tool_tips_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, SMALL_SYSTEM_FONT_SIZE);
     build_font(".AppleSystemUIFont", ".AppleSystemUIFont", "System Font", sz, 0.0, false, 0)
 }
 
-extern "C" fn font_menu_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_menu_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, SYSTEM_FONT_SIZE);
     build_font(".AppleSystemUIFont", ".AppleSystemUIFont", "System Font", sz, 0.0, false, 0)
 }
 
-extern "C" fn font_title_bar_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
+extern "C-unwind" fn font_title_bar_of_size(_cls: *mut c_void, _sel: *const c_char, size: f64) -> *mut c_void {
     let sz = sanitize_size(size, SYSTEM_FONT_SIZE);
     build_font(
         ".AppleSystemUIFont",
@@ -344,7 +344,7 @@ extern "C" fn font_title_bar_of_size(_cls: *mut c_void, _sel: *const c_char, siz
     )
 }
 
-extern "C" fn font_with_name_size(
+extern "C-unwind" fn font_with_name_size(
     _cls: *mut c_void,
     _sel: *const c_char,
     name: *const c_void,
@@ -364,7 +364,7 @@ extern "C" fn font_with_name_size(
     build_font(fam, fam, fam, sz, if bold { 0.4 } else { 0.0 }, fixed, traits)
 }
 
-extern "C" fn font_with_descriptor_size(
+extern "C-unwind" fn font_with_descriptor_size(
     _cls: *mut c_void,
     _sel: *const c_char,
     desc: *const c_void,
@@ -400,7 +400,7 @@ extern "C" fn font_with_descriptor_size(
 
 // --- NSFont instance methods ---
 
-extern "C" fn font_family_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn font_family_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
     let f = font_state_for(obj);
     // One made by its own name has that; its file knows which family it is of.
@@ -416,21 +416,21 @@ extern "C" fn font_family_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_
     nsstring_from_str(&f.family)
 }
 
-extern "C" fn font_font_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn font_font_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
     nsstring_from_str(&font_state_for(obj).font_name)
 }
 
-extern "C" fn font_display_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn font_display_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
     nsstring_from_str(&font_state_for(obj).display_name)
 }
 
-extern "C" fn font_point_size(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_point_size(obj: *mut c_void, _sel: *const c_char) -> f64 {
     font_state_for(obj).size
 }
 
-extern "C" fn font_descriptor(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn font_descriptor(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let fs = font_state_for(obj);
     if fs.descriptor != 0 {
         return fs.descriptor as *mut c_void;
@@ -450,56 +450,56 @@ extern "C" fn font_descriptor(obj: *mut c_void, _sel: *const c_char) -> *mut c_v
     desc
 }
 
-extern "C" fn font_ascender(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_ascender(obj: *mut c_void, _sel: *const c_char) -> f64 {
     font_state_for(obj).size * 0.95
 }
 
-extern "C" fn font_descender(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_descender(obj: *mut c_void, _sel: *const c_char) -> f64 {
     -font_state_for(obj).size * 0.24
 }
 
-extern "C" fn font_cap_height(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_cap_height(obj: *mut c_void, _sel: *const c_char) -> f64 {
     font_state_for(obj).size * 0.72
 }
 
-extern "C" fn font_x_height(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_x_height(obj: *mut c_void, _sel: *const c_char) -> f64 {
     font_state_for(obj).size * 0.53
 }
 
-extern "C" fn font_leading(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_leading(obj: *mut c_void, _sel: *const c_char) -> f64 {
     font_state_for(obj).size * 0.0
 }
 
-extern "C" fn font_italic_angle(_obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_italic_angle(_obj: *mut c_void, _sel: *const c_char) -> f64 {
     0.0
 }
 
-extern "C" fn font_underline_position(_obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_underline_position(_obj: *mut c_void, _sel: *const c_char) -> f64 {
     -1.5
 }
 
-extern "C" fn font_underline_thickness(_obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn font_underline_thickness(_obj: *mut c_void, _sel: *const c_char) -> f64 {
     1.0
 }
 
-extern "C" fn font_maximum_advancement(obj: *mut c_void, _sel: *const c_char) -> CGSize {
+extern "C-unwind" fn font_maximum_advancement(obj: *mut c_void, _sel: *const c_char) -> CGSize {
     CGSize {
         width: font_state_for(obj).size,
         height: 0.0,
     }
 }
 
-extern "C" fn font_is_fixed_pitch(obj: *mut c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn font_is_fixed_pitch(obj: *mut c_void, _sel: *const c_char) -> usize {
     usize::from(font_state_for(obj).fixed_pitch)
 }
 
-extern "C" fn font_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn font_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     objc_retain(obj)
 }
 
 // --- NSFontDescriptor class & instance methods ---
 
-extern "C" fn desc_with_name_size(
+extern "C-unwind" fn desc_with_name_size(
     _cls: *mut c_void,
     _sel: *const c_char,
     name: *const c_void,
@@ -524,7 +524,7 @@ extern "C" fn desc_with_name_size(
     })
 }
 
-extern "C" fn desc_with_attributes(
+extern "C-unwind" fn desc_with_attributes(
     _cls: *mut c_void,
     _sel: *const c_char,
     attrs: *mut c_void,
@@ -534,7 +534,7 @@ extern "C" fn desc_with_attributes(
     make_descriptor(st)
 }
 
-extern "C" fn desc_init_with_attributes(
+extern "C-unwind" fn desc_init_with_attributes(
     obj: *mut c_void,
     _sel: *const c_char,
     attrs: *mut c_void,
@@ -545,7 +545,7 @@ extern "C" fn desc_init_with_attributes(
     obj
 }
 
-extern "C" fn desc_by_adding_attributes(
+extern "C-unwind" fn desc_by_adding_attributes(
     obj: *mut c_void,
     _sel: *const c_char,
     attrs: *mut c_void,
@@ -560,7 +560,7 @@ extern "C" fn desc_by_adding_attributes(
     make_descriptor(st)
 }
 
-extern "C" fn desc_with_symbolic_traits(
+extern "C-unwind" fn desc_with_symbolic_traits(
     obj: *mut c_void,
     _sel: *const c_char,
     traits: u32,
@@ -579,7 +579,7 @@ extern "C" fn desc_with_symbolic_traits(
     make_descriptor(st)
 }
 
-extern "C" fn desc_with_family(
+extern "C-unwind" fn desc_with_family(
     obj: *mut c_void,
     _sel: *const c_char,
     family: *const c_void,
@@ -598,7 +598,7 @@ extern "C" fn desc_with_family(
     make_descriptor(st)
 }
 
-extern "C" fn desc_with_size(
+extern "C-unwind" fn desc_with_size(
     obj: *mut c_void,
     _sel: *const c_char,
     size: f64,
@@ -623,7 +623,7 @@ fn build_traits_dict(st: &FontDescriptorState) -> *mut c_void {
     ])
 }
 
-extern "C" fn desc_object_for_key(
+extern "C-unwind" fn desc_object_for_key(
     obj: *mut c_void,
     _sel: *const c_char,
     key: *const c_void,
@@ -655,7 +655,7 @@ extern "C" fn desc_object_for_key(
     }
 }
 
-extern "C" fn desc_font_attributes(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn desc_font_attributes(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let st = descriptors()
         .lock()
         .unwrap()
@@ -683,7 +683,7 @@ extern "C" fn desc_font_attributes(obj: *mut c_void, _sel: *const c_char) -> *mu
     nsdict_from_pairs(pairs)
 }
 
-extern "C" fn desc_postscript_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn desc_postscript_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let name = descriptors()
         .lock()
         .unwrap()
@@ -694,7 +694,7 @@ extern "C" fn desc_postscript_name(obj: *mut c_void, _sel: *const c_char) -> *mu
     nsstring_from_str(&name)
 }
 
-extern "C" fn desc_point_size(obj: *mut c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn desc_point_size(obj: *mut c_void, _sel: *const c_char) -> f64 {
     descriptors()
         .lock()
         .unwrap()
@@ -703,7 +703,7 @@ extern "C" fn desc_point_size(obj: *mut c_void, _sel: *const c_char) -> f64 {
         .unwrap_or(SYSTEM_FONT_SIZE)
 }
 
-extern "C" fn desc_symbolic_traits(obj: *mut c_void, _sel: *const c_char) -> u32 {
+extern "C-unwind" fn desc_symbolic_traits(obj: *mut c_void, _sel: *const c_char) -> u32 {
     descriptors()
         .lock()
         .unwrap()
@@ -770,7 +770,7 @@ fn font_name_for_traits(family: &str, traits: u32) -> String {
     }
 }
 
-extern "C" fn fm_shared_font_manager(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_shared_font_manager(_cls: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let existing = SHARED_FONT_MANAGER.load(Ordering::Acquire);
     if existing != 0 {
         return existing as *mut c_void;
@@ -783,7 +783,7 @@ extern "C" fn fm_shared_font_manager(_cls: *mut c_void, _sel: *const c_char) -> 
     }
 }
 
-extern "C" fn fm_convert_to_have_trait(
+extern "C-unwind" fn fm_convert_to_have_trait(
     _obj: *mut c_void,
     _sel: *const c_char,
     font_obj: *mut c_void,
@@ -827,7 +827,7 @@ extern "C" fn fm_convert_to_have_trait(
     )
 }
 
-extern "C" fn fm_convert_to_not_have_trait(
+extern "C-unwind" fn fm_convert_to_not_have_trait(
     _obj: *mut c_void,
     _sel: *const c_char,
     font_obj: *mut c_void,
@@ -861,7 +861,7 @@ extern "C" fn fm_convert_to_not_have_trait(
     )
 }
 
-extern "C" fn fm_convert_to_size(
+extern "C-unwind" fn fm_convert_to_size(
     _obj: *mut c_void,
     _sel: *const c_char,
     font_obj: *mut c_void,
@@ -883,7 +883,7 @@ extern "C" fn fm_convert_to_size(
     )
 }
 
-extern "C" fn fm_convert_to_family(
+extern "C-unwind" fn fm_convert_to_family(
     _obj: *mut c_void,
     _sel: *const c_char,
     font_obj: *mut c_void,
@@ -904,7 +904,7 @@ extern "C" fn fm_convert_to_family(
     build_font(&fam, &font_name, &fam, fs.size, fs.weight, fixed_pitch, fs.symbolic_traits)
 }
 
-extern "C" fn fm_convert_to_face(
+extern "C-unwind" fn fm_convert_to_face(
     _obj: *mut c_void,
     _sel: *const c_char,
     font_obj: *mut c_void,
@@ -931,7 +931,7 @@ extern "C" fn fm_convert_to_face(
     build_font(&fs.family, &face, &face, fs.size, weight, fs.fixed_pitch, traits)
 }
 
-extern "C" fn fm_font_with_family_traits_weight_size(
+extern "C-unwind" fn fm_font_with_family_traits_weight_size(
     _obj: *mut c_void,
     _sel: *const c_char,
     family: *const c_void,
@@ -965,14 +965,14 @@ extern "C" fn fm_font_with_family_traits_weight_size(
     )
 }
 
-extern "C" fn fm_traits_of_font(_obj: *mut c_void, _sel: *const c_char, font_obj: *mut c_void) -> usize {
+extern "C-unwind" fn fm_traits_of_font(_obj: *mut c_void, _sel: *const c_char, font_obj: *mut c_void) -> usize {
     if font_obj.is_null() {
         return 0;
     }
     font_state_for(font_obj).symbolic_traits as usize
 }
 
-extern "C" fn fm_weight_of_font(_obj: *mut c_void, _sel: *const c_char, font_obj: *mut c_void) -> isize {
+extern "C-unwind" fn fm_weight_of_font(_obj: *mut c_void, _sel: *const c_char, font_obj: *mut c_void) -> isize {
     if font_obj.is_null() {
         return 5;
     }
@@ -1018,21 +1018,21 @@ pub fn appkit_traits_for(f: &obuntu_bridge_wayland::InstalledFont) -> usize {
     t
 }
 
-extern "C" fn fm_available_font_families(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_available_font_families(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
     let mut fams: Vec<&str> = installed_fonts().iter().map(|f| f.family.as_str()).collect();
     fams.dedup();
     nsarray_from_vec(fams.into_iter().map(nsstring_from_str).collect())
 }
 
-extern "C" fn fm_available_fonts(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_available_fonts(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     init_foundation_classes();
     nsarray_from_vec(installed_fonts().iter().map(|f| nsstring_from_str(&f.postscript_name)).collect())
 }
 
 /// `-availableMembersOfFontFamily:`: `[[postscriptName, style, weight, traits], ...]`, or nil
 /// for an unknown family.
-extern "C" fn fm_available_members(_obj: *mut c_void, _sel: *const c_char, family: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn fm_available_members(_obj: *mut c_void, _sel: *const c_char, family: *mut c_void) -> *mut c_void {
     init_foundation_classes();
     let fam = extract_string(family);
     let members: Vec<*mut c_void> = installed_fonts()

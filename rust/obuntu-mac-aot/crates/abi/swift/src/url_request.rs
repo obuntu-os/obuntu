@@ -86,7 +86,7 @@ fn set_real(object: u64, message: &str, v: f64) {
     let sel = intern_sel(message);
     let class = obuntu_abi_objc::runtime::object_getClass(object as *const c_void);
     let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(class, sel);
-    let imp: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64) = unsafe { std::mem::transmute(imp) };
+    let imp: extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, f64) = unsafe { std::mem::transmute(imp) };
     imp(object as *mut c_void, sel, v);
 }
 fn new_request(url_at: u64) -> u64 {

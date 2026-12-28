@@ -533,7 +533,7 @@ fn offer(n: u32) {
 
 // ---------------------------------------------------------------- What apps call
 
-extern "C" fn new_item(bar: Id, _: Sel, length: f64) -> Id {
+extern "C-unwind" fn new_item(bar: Id, _: Sel, length: f64) -> Id {
     static LAST: AtomicU32 = AtomicU32::new(0);
     let n = LAST.fetch_add(1, Ordering::Relaxed) + 1;
     let item = objc_autorelease(get(class("NSStatusItem"), "new"));
@@ -568,24 +568,24 @@ fn end(item: Id) {
         o.bus.iter().for_each(|b| b.end());
     }
 }
-extern "C" fn remove(_: Id, _: Sel, item: Id) {
+extern "C-unwind" fn remove(_: Id, _: Sel, item: Id) {
     if is_a(item, "NSStatusItem") {
         end(item);
     }
 }
-extern "C" fn gone(this: Id, _: Sel) {
+extern "C-unwind" fn gone(this: Id, _: Sel) {
     end(this);
 }
-extern "C" fn thickness(_: Id, _: Sel) -> f64 {
+extern "C-unwind" fn thickness(_: Id, _: Sel) -> f64 {
     HEIGHT
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 /// Each setter does as it did, and has the bar told.
 macro_rules! tells {
     ($name:ident, $key:literal, $kind:expr) => {
-        extern "C" fn $name(this: Id, _: Sel, v: u64) {
+        extern "C-unwind" fn $name(this: Id, _: Sel, v: u64) {
             store(this, $key, $kind, v);
             changed(this);
         }
@@ -593,36 +593,36 @@ macro_rules! tells {
 }
 tells!(set_menu, "menu", Kind::Strong);
 tells!(set_view, "view", Kind::Strong);
-extern "C" fn set_visible(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn set_visible(this: Id, _: Sel, yes: bool) {
     store(this, "visible", Kind::Int, yes as u64);
     changed(this);
 }
-extern "C" fn is_visible(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_visible(this: Id, _: Sel) -> bool {
     load_or(this, "visible", 1) != 0
 }
-extern "C" fn set_length(this: Id, _: Sel, l: f64) {
+extern "C-unwind" fn set_length(this: Id, _: Sel, l: f64) {
     store(this, "length", Kind::Real, l.to_bits());
     changed(this);
 }
-extern "C" fn length(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn length(this: Id, _: Sel) -> f64 {
     f64::from_bits(load(this, "length"))
 }
-extern "C" fn pop_up(this: Id, _: Sel, menu: Id) {
+extern "C-unwind" fn pop_up(this: Id, _: Sel, menu: Id) {
     // The bar opens the menus of its items, so this one is its own from here on.
     set_menu(this, std::ptr::null(), menu as u64);
 }
-extern "C" fn send_on(this: Id, _: Sel, mask: usize) -> usize {
+extern "C-unwind" fn send_on(this: Id, _: Sel, mask: usize) -> usize {
     store(this, "mask", Kind::Int, mask as u64 & 0xffff_ffff);
     0
 }
 /// The older ways, which are the button's.
 macro_rules! buttons {
     ($($name:ident $get:ident $key:literal $set:literal)*) => {
-        $(extern "C" fn $name(this: Id, _: Sel, v: usize) {
+        $(extern "C-unwind" fn $name(this: Id, _: Sel, v: usize) {
             send(button(this), $set, &[v]);
             changed(this);
         }
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             get(button(this), $key)
         })*
     };
@@ -636,15 +636,15 @@ buttons! {
     set_target target "target" "setTarget:"
     set_action action "action" "setAction:"
 }
-extern "C" fn set_enabled(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn set_enabled(this: Id, _: Sel, yes: bool) {
     send(button(this), "setEnabled:", &[yes as usize]);
     changed(this);
 }
-extern "C" fn is_enabled(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_enabled(this: Id, _: Sel) -> bool {
     self::yes(button(this), "isEnabled")
 }
 /// Does what every button does, and then has the bar told.
-extern "C" fn button_changed(this: Id, sel: Sel, v: u64) {
+extern "C-unwind" fn button_changed(this: Id, sel: Sel, v: u64) {
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(class("NSButton") as _, sel) as usize;
     obuntu_abi_darwin::guest_call::call_c(f, &[this as u64, sel as u64, v]);
     let item = load(this, "statusItem") as Id;
@@ -653,7 +653,7 @@ extern "C" fn button_changed(this: Id, sel: Sel, v: u64) {
     }
 }
 /// The older function that asks which mouse buttons mean something.
-extern "C" fn button_send_on(this: Id, _: Sel, mask: usize) -> isize {
+extern "C-unwind" fn button_send_on(this: Id, _: Sel, mask: usize) -> isize {
     const USUAL: u64 = 1 << 2 | 1 << 1;
     let item = load(this, "statusItem") as Id;
     if item.is_null() {

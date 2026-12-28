@@ -624,7 +624,7 @@ extern "C-unwind" fn me_context(_: Id, _: Sel, menu: Id, event: Id, over: Id) {
 extern "C-unwind" fn me_context_font(this: Id, s: Sel, menu: Id, event: Id, over: Id, _font: Id) {
     me_context(this, s, menu, event, over);
 }
-extern "C" fn me_cancel(_: Id, _: Sel) {
+extern "C-unwind" fn me_cancel(_: Id, _: Sel) {
     CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 extern "C-unwind" fn me_perform(this: Id, _: Sel, i: isize) {
@@ -637,7 +637,7 @@ extern "C-unwind" fn me_perform(this: Id, _: Sel, i: isize) {
         notify("NSMenuDidSendActionNotification", this, NIL);
     }
 }
-extern "C" fn v_menu_for(this: Id, _: Sel, _event: Id) -> Id {
+extern "C-unwind" fn v_menu_for(this: Id, _: Sel, _event: Id) -> Id {
     send(this, "menu", &[])
 }
 /// A click with the right button opens the view's menu, or goes on to what it is in.

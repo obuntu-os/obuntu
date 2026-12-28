@@ -620,7 +620,7 @@ fn start_listening() {
         registry().watched = false;
     }
 }
-extern "C" fn on_match(port: *mut c_void, kind: *const c_char, matching: Id, callback: usize, info: usize, out: *mut u32) -> i32 {
+extern "C-unwind" fn on_match(port: *mut c_void, kind: *const c_char, matching: Id, callback: usize, info: usize, out: *mut u32) -> i32 {
     let (Some(w), k) = (taken(matching), words_at(kind)) else { return BAD_ARGUMENT };
     if port.is_null() || out.is_null() {
         return BAD_ARGUMENT;
@@ -772,7 +772,7 @@ extern "C" fn same(a: u32, b: u32) -> bool {
 fn kinds() -> impl Iterator<Item = &'static [&'static str]> {
     [COMPUTER, POWER, BATTERY, PCI, GPU, USB, USB_PART, NETWORK_CARD, NETWORK, WIRELESS, DISK, SERIAL].into_iter()
 }
-extern "C" fn conforms(o: u32, name: *const c_char) -> i32 {
+extern "C-unwind" fn conforms(o: u32, name: *const c_char) -> i32 {
     let n = words_at(name);
     registry().node(o).is_some_and(|x| x.classes.contains(&n.as_str()) || n == "OSObject") as i32
 }
@@ -816,10 +816,10 @@ fn one_near(entry: u32, plane: *const c_char, out: *mut u32, f: impl FnOnce(&Reg
         None => NO_DEVICE,
     }
 }
-extern "C" fn parent(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
+extern "C-unwind" fn parent(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
     one_near(entry, plane, out, |r, n| r.parent(n))
 }
-extern "C" fn child(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
+extern "C-unwind" fn child(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
     one_near(entry, plane, out, |r, n| r.children(n).into_iter().next())
 }
 fn walk_near(entry: u32, plane: *const c_char, out: *mut u32, f: impl FnOnce(&Registry, &Node) -> Vec<One>) -> i32 {
@@ -833,10 +833,10 @@ fn walk_near(entry: u32, plane: *const c_char, out: *mut u32, f: impl FnOnce(&Re
     unsafe { *out = r.walk(all) };
     DONE
 }
-extern "C" fn parents(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
+extern "C-unwind" fn parents(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
     walk_near(entry, plane, out, |r, n| r.parent(n).into_iter().collect())
 }
-extern "C" fn children(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
+extern "C-unwind" fn children(entry: u32, plane: *const c_char, out: *mut u32) -> i32 {
     walk_near(entry, plane, out, |r, n| r.children(n))
 }
 const DEEP: u32 = 1;
@@ -854,10 +854,10 @@ fn all_near(r: &Registry, n: &Node, how: u32) -> Vec<One> {
     }
     out
 }
-extern "C" fn walk_from(entry: u32, plane: *const c_char, how: u32, out: *mut u32) -> i32 {
+extern "C-unwind" fn walk_from(entry: u32, plane: *const c_char, how: u32, out: *mut u32) -> i32 {
     walk_near(entry, plane, out, |r, n| all_near(r, n, how))
 }
-extern "C" fn walk_all(port: u32, plane: *const c_char, how: u32, out: *mut u32) -> i32 {
+extern "C-unwind" fn walk_all(port: u32, plane: *const c_char, how: u32, out: *mut u32) -> i32 {
     let first = root(port);
     let r = walk_from(first, plane, how, out);
     release(first);
@@ -873,14 +873,14 @@ fn path_of(r: &Registry, n: &Node) -> String {
     all.reverse();
     format!("IOService:/{}", all.join("/"))
 }
-extern "C" fn path(entry: u32, plane: *const c_char, out: *mut c_char) -> i32 {
+extern "C-unwind" fn path(entry: u32, plane: *const c_char, out: *mut c_char) -> i32 {
     const ROOM: usize = 512;
     let mut r = registry();
     let Some(n) = r.node(entry).filter(|_| is_plane(plane)) else { return BAD_ARGUMENT };
     r.devices();
     put(out, ROOM, &path_of(&r, &n))
 }
-extern "C" fn copy_path(entry: u32, plane: *const c_char) -> Id {
+extern "C-unwind" fn copy_path(entry: u32, plane: *const c_char) -> Id {
     let mut r = registry();
     let Some(n) = r.node(entry).filter(|_| is_plane(plane)) else { return NIL };
     r.devices();
@@ -888,7 +888,7 @@ extern "C" fn copy_path(entry: u32, plane: *const c_char) -> Id {
     drop(r);
     kept(|| text(&p))
 }
-extern "C" fn from_path(port: u32, p: *const c_char) -> u32 {
+extern "C-unwind" fn from_path(port: u32, p: *const c_char) -> u32 {
     let p = words_at(p);
     if matches!(p.as_str(), "IOService:/" | "IODeviceTree:/") {
         return root(port);
@@ -909,7 +909,7 @@ extern "C" fn name(entry: u32, out: *mut c_char) -> i32 {
         None => BAD_ARGUMENT,
     }
 }
-extern "C" fn name_in(entry: u32, _plane: *const c_char, out: *mut c_char) -> i32 {
+extern "C-unwind" fn name_in(entry: u32, _plane: *const c_char, out: *mut c_char) -> i32 {
     name(entry, out)
 }
 extern "C" fn id(entry: u32, out: *mut u64) -> i32 {
@@ -921,7 +921,7 @@ extern "C" fn id(entry: u32, out: *mut u64) -> i32 {
         _ => BAD_ARGUMENT,
     }
 }
-extern "C" fn in_plane(entry: u32, plane: *const c_char) -> bool {
+extern "C-unwind" fn in_plane(entry: u32, plane: *const c_char) -> bool {
     registry().node(entry).is_some() && is_plane(plane)
 }
 fn object(p: &Prop) -> Id {
@@ -941,7 +941,7 @@ extern "C" fn property(entry: u32, key: Id, _alloc: Id, _options: u32) -> Id {
     let (Some(n), Some(k)) = (registry().node(entry), string(key)) else { return NIL };
     n.get(&k).map_or(NIL, |p| kept(|| object(p)))
 }
-extern "C" fn search(entry: u32, plane: *const c_char, key: Id, alloc: Id, how: u32) -> Id {
+extern "C-unwind" fn search(entry: u32, plane: *const c_char, key: Id, alloc: Id, how: u32) -> Id {
     let own = property(entry, key, alloc, 0);
     let Some(k) = string(key).filter(|_| own.is_null() && how & (DEEP | UPWARDS) != 0 && is_plane(plane)) else { return own };
     let mut r = registry();
@@ -951,7 +951,7 @@ extern "C" fn search(entry: u32, plane: *const c_char, key: Id, alloc: Id, how: 
     drop(r);
     found.map_or(NIL, |p| kept(|| object(&p)))
 }
-extern "C" fn property_bytes(entry: u32, key: *const c_char, out: *mut u8, size: *mut u32) -> i32 {
+extern "C-unwind" fn property_bytes(entry: u32, key: *const c_char, out: *mut u8, size: *mut u32) -> i32 {
     let Some(p) = registry().node(entry).and_then(|n| n.get(&words_at(key)).cloned()) else { return NO_DEVICE };
     let b = match p {
         Text(t) => [t.as_bytes(), &[0]].concat(),

@@ -73,25 +73,25 @@ fn init_request(obj: *mut c_void, url: *mut c_void, policy: usize, timeout: f64)
     obj
 }
 
-extern "C" fn req_init_url(obj: *mut c_void, _: *const c_char, url: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn req_init_url(obj: *mut c_void, _: *const c_char, url: *mut c_void) -> *mut c_void {
     init_request(obj, url, 0, DEFAULT_TIMEOUT)
 }
 
-extern "C" fn req_init_url_policy(obj: *mut c_void, _: *const c_char, url: *mut c_void, policy: usize, timeout: f64) -> *mut c_void {
+extern "C-unwind" fn req_init_url_policy(obj: *mut c_void, _: *const c_char, url: *mut c_void, policy: usize, timeout: f64) -> *mut c_void {
     init_request(obj, url, policy, timeout)
 }
 
-extern "C" fn req_cls_url(cls: *mut c_void, _: *const c_char, url: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn req_cls_url(cls: *mut c_void, _: *const c_char, url: *mut c_void) -> *mut c_void {
     let o = send(cls, "alloc", 0, 0);
     objc_autorelease(init_request(o, url, 0, DEFAULT_TIMEOUT))
 }
 
-extern "C" fn req_cls_url_policy(cls: *mut c_void, _: *const c_char, url: *mut c_void, policy: usize, timeout: f64) -> *mut c_void {
+extern "C-unwind" fn req_cls_url_policy(cls: *mut c_void, _: *const c_char, url: *mut c_void, policy: usize, timeout: f64) -> *mut c_void {
     let o = send(cls, "alloc", 0, 0);
     objc_autorelease(init_request(o, url, policy, timeout))
 }
 
-extern "C" fn req_method(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn req_method(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let m = load(obj, "HTTPMethod") as *mut c_void;
     if m.is_null() {
         objc_autorelease(nsstring_from_str("GET"))
@@ -100,7 +100,7 @@ extern "C" fn req_method(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     }
 }
 
-extern "C" fn req_value_for_header(obj: *mut c_void, _: *const c_char, field: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn req_value_for_header(obj: *mut c_void, _: *const c_char, field: *mut c_void) -> *mut c_void {
     let name = str_of(field);
     let headers = load(obj, "allHTTPHeaderFields") as *mut c_void;
     for (k, v) in nsdict_to_pairs(headers).unwrap_or_default() {
@@ -130,11 +130,11 @@ fn put_header(obj: *mut c_void, value: *mut c_void, field: *mut c_void, append: 
     set_headers(obj, &pairs);
 }
 
-extern "C" fn req_set_value(obj: *mut c_void, _: *const c_char, value: *mut c_void, field: *mut c_void) {
+extern "C-unwind" fn req_set_value(obj: *mut c_void, _: *const c_char, value: *mut c_void, field: *mut c_void) {
     put_header(obj, value, field, false);
 }
 
-extern "C" fn req_add_value(obj: *mut c_void, _: *const c_char, value: *mut c_void, field: *mut c_void) {
+extern "C-unwind" fn req_add_value(obj: *mut c_void, _: *const c_char, value: *mut c_void, field: *mut c_void) {
     put_header(obj, value, field, true);
 }
 
@@ -168,11 +168,11 @@ fn key_static(k: &str) -> &'static str {
     }
 }
 
-extern "C" fn req_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn req_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     copy_request(obj, "NSURLRequest")
 }
 
-extern "C" fn req_mutable_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn req_mutable_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     copy_request(obj, "NSMutableURLRequest")
 }
 
@@ -352,35 +352,35 @@ fn request_arg(obj: *mut c_void) -> *mut c_void {
     }
 }
 
-extern "C" fn sess_data_task(s: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_data_task(s: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Data, request_arg(req), std::ptr::null_mut(), None)
 }
-extern "C" fn sess_data_task_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, h: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_data_task_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, h: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Data, request_arg(req), h, None)
 }
-extern "C" fn sess_upload_data(s: *mut c_void, _: *const c_char, req: *mut c_void, data: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_upload_data(s: *mut c_void, _: *const c_char, req: *mut c_void, data: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Upload, req, std::ptr::null_mut(), Some(nsdata_to_vec(data).unwrap_or_default()))
 }
-extern "C" fn sess_upload_data_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, data: *mut c_void, h: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_upload_data_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, data: *mut c_void, h: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Upload, req, h, Some(nsdata_to_vec(data).unwrap_or_default()))
 }
 fn file_bytes(url: *mut c_void) -> Vec<u8> {
     crate::url_date::nsurl_to_path(url).and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
 }
-extern "C" fn sess_upload_file(s: *mut c_void, _: *const c_char, req: *mut c_void, file: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_upload_file(s: *mut c_void, _: *const c_char, req: *mut c_void, file: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Upload, req, std::ptr::null_mut(), Some(file_bytes(file)))
 }
-extern "C" fn sess_upload_file_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, file: *mut c_void, h: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_upload_file_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, file: *mut c_void, h: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Upload, req, h, Some(file_bytes(file)))
 }
-extern "C" fn sess_download(s: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_download(s: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Download, request_arg(req), std::ptr::null_mut(), None)
 }
-extern "C" fn sess_download_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, h: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_download_handler(s: *mut c_void, _: *const c_char, req: *mut c_void, h: *mut c_void) -> *mut c_void {
     make_task(s, TaskKind::Download, request_arg(req), h, None)
 }
 
-extern "C" fn task_resume(task: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn task_resume(task: *mut c_void, _: *const c_char) {
     let (session, kind, cancel, body) = {
         let mut t = tasks().lock().unwrap();
         let Some(core) = t.get_mut(&(task as usize)) else { return };
@@ -400,7 +400,7 @@ extern "C" fn task_resume(task: *mut c_void, _: *const c_char) {
         .ok();
 }
 
-extern "C" fn task_cancel(task: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn task_cancel(task: *mut c_void, _: *const c_char) {
     let t = tasks().lock().unwrap();
     if let Some(core) = t.get(&(task as usize)) {
         core.cancel.cancel();
@@ -416,7 +416,7 @@ extern "C" fn task_cancel(task: *mut c_void, _: *const c_char) {
     }
 }
 
-extern "C" fn task_suspend(task: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn task_suspend(task: *mut c_void, _: *const c_char) {
     if load(task, "state") == STATE_RUNNING && tasks().lock().unwrap().get(&(task as usize)).is_some_and(|c| !c.started) {
         store(task, "state", Kind::Int, STATE_SUSPENDED);
     }
@@ -540,7 +540,7 @@ fn show_progress(task: *mut c_void) {
     });
 }
 /// `-progress`: made when it is first asked for; cancelling it cancels the task.
-extern "C" fn task_progress(task: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn task_progress(task: *mut c_void, _: *const c_char) -> *mut c_void {
     use crate::support::{class, send, Weak};
     static MAKING: Mutex<()> = Mutex::new(());
     let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
@@ -645,16 +645,16 @@ fn make_session(cls: *mut c_void, config: *mut c_void, delegate: *mut c_void, qu
     s
 }
 
-extern "C" fn sess_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn sess_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
     static S: OnceLock<usize> = OnceLock::new();
     *S.get_or_init(|| make_session(cls, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as usize) as *mut c_void
 }
 
-extern "C" fn sess_with_config(cls: *mut c_void, _: *const c_char, config: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_with_config(cls: *mut c_void, _: *const c_char, config: *mut c_void) -> *mut c_void {
     objc_autorelease(make_session(cls, config, std::ptr::null_mut(), std::ptr::null_mut()))
 }
 
-extern "C" fn sess_with_config_delegate(cls: *mut c_void, _: *const c_char, config: *mut c_void, delegate: *mut c_void, queue: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn sess_with_config_delegate(cls: *mut c_void, _: *const c_char, config: *mut c_void, delegate: *mut c_void, queue: *mut c_void) -> *mut c_void {
     objc_autorelease(make_session(cls, config, delegate, queue))
 }
 
@@ -697,10 +697,10 @@ fn invalidate(session: *mut c_void, cancel: bool) {
     std::thread::spawn(notify);
 }
 
-extern "C" fn sess_invalidate_cancel(s: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn sess_invalidate_cancel(s: *mut c_void, _: *const c_char) {
     invalidate(s, true);
 }
-extern "C" fn sess_finish_invalidate(s: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn sess_finish_invalidate(s: *mut c_void, _: *const c_char) {
     invalidate(s, false);
 }
 
@@ -715,7 +715,7 @@ fn tasks_array(session: *mut c_void, kind: Option<TaskKind>) -> *mut c_void {
     crate::collections::nsarray_from_vec(list)
 }
 
-extern "C" fn sess_get_all_tasks(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
+extern "C-unwind" fn sess_get_all_tasks(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
     let arr = tasks_array(s, None);
     let h = block_copy(handler) as usize;
     let q = load(s, "delegateQueue") as *mut c_void;
@@ -728,7 +728,7 @@ extern "C" fn sess_get_all_tasks(s: *mut c_void, _: *const c_char, handler: *mut
     });
 }
 
-extern "C" fn sess_get_tasks(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
+extern "C-unwind" fn sess_get_tasks(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
     let (d, u, l) = (tasks_array(s, Some(TaskKind::Data)), tasks_array(s, Some(TaskKind::Upload)), tasks_array(s, Some(TaskKind::Download)));
     let h = block_copy(handler) as usize;
     let q = load(s, "delegateQueue") as *mut c_void;
@@ -745,7 +745,7 @@ extern "C" fn sess_get_tasks(s: *mut c_void, _: *const c_char, handler: *mut c_v
 
 /// `-resetWithCompletionHandler:` / `-flushWithCompletionHandler:`: nothing is cached on
 /// disk between transfers, so there is nothing to clear or write out before the handler.
-extern "C" fn sess_reset(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
+extern "C-unwind" fn sess_reset(s: *mut c_void, _: *const c_char, handler: *mut c_void) {
     let h = block_copy(handler) as usize;
     let q = load(s, "delegateQueue") as *mut c_void;
     on_queue(q, false, move || {
@@ -767,13 +767,13 @@ fn configure_defaults(c: *mut c_void) {
     store(c, "allowsConstrainedNetworkAccess", Kind::Int, 1);
 }
 
-extern "C" fn cfg_default(cls: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn cfg_default(cls: *mut c_void, _: *const c_char) -> *mut c_void {
     let c = send(send(cls, "alloc", 0, 0), "init", 0, 0);
     configure_defaults(c);
     objc_autorelease(c)
 }
 
-extern "C" fn cfg_background(cls: *mut c_void, sel: *const c_char, ident: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn cfg_background(cls: *mut c_void, sel: *const c_char, ident: *mut c_void) -> *mut c_void {
     let c = cfg_default(cls, sel);
     store(c, "identifier", Kind::Copy, ident as u64);
     c
@@ -787,7 +787,7 @@ const CONFIG_INT_KEYS: &[&str] = &[
 ];
 const CONFIG_REAL_KEYS: &[&str] = &["timeoutIntervalForRequest", "timeoutIntervalForResource"];
 
-extern "C" fn cfg_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn cfg_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let c = new_obj("NSURLSessionConfiguration");
     for &k in CONFIG_OBJ_KEYS {
         store(c, k, Kind::Strong, load(obj, k));
@@ -803,7 +803,7 @@ extern "C" fn cfg_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
 
 // --- NSURLConnection ---
 
-extern "C" fn conn_send_sync(_: *mut c_void, _: *const c_char, req: *mut c_void, resp_out: *mut *mut c_void, err_out: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn conn_send_sync(_: *mut c_void, _: *const c_char, req: *mut c_void, resp_out: *mut *mut c_void, err_out: *mut *mut c_void) -> *mut c_void {
     let r = request_from(req, std::ptr::null_mut(), None);
     match http_client::fetch(&r, &CancelToken::default()) {
         Ok((resp, body)) => {
@@ -821,7 +821,7 @@ extern "C" fn conn_send_sync(_: *mut c_void, _: *const c_char, req: *mut c_void,
     }
 }
 
-extern "C" fn conn_send_async(_: *mut c_void, _: *const c_char, req: *mut c_void, queue: *mut c_void, handler: *mut c_void) {
+extern "C-unwind" fn conn_send_async(_: *mut c_void, _: *const c_char, req: *mut c_void, queue: *mut c_void, handler: *mut c_void) {
     let r = request_from(req, std::ptr::null_mut(), None);
     let h = block_copy(handler) as usize;
     objc_retain(queue);
@@ -845,13 +845,13 @@ extern "C" fn conn_send_async(_: *mut c_void, _: *const c_char, req: *mut c_void
 
 // --- NSHTTPURLResponse additions ---
 
-extern "C" fn resp_value_for_header(obj: *mut c_void, _: *const c_char, field: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn resp_value_for_header(obj: *mut c_void, _: *const c_char, field: *mut c_void) -> *mut c_void {
     let name = str_of(field);
     let headers = send(obj, "allHeaderFields", 0, 0);
     nsdict_to_pairs(headers).unwrap_or_default().into_iter().find(|(k, _)| str_of(*k).eq_ignore_ascii_case(&name)).map(|(_, v)| v).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn resp_suggested_filename(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn resp_suggested_filename(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let disp = str_of(resp_value_for_header(obj, std::ptr::null(), nsstring_from_str("Content-Disposition")));
     let from_header = disp.split(';').find_map(|p| p.trim().strip_prefix("filename=")).map(|f| f.trim_matches('"').to_string());
     let name = from_header.unwrap_or_else(|| {
@@ -1003,7 +1003,7 @@ fn registered_url_protocols() -> &'static Mutex<Vec<usize>> {
     static CLASSES: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
     CLASSES.get_or_init(|| Mutex::new(Vec::new()))
 }
-extern "C" fn url_proto_register(_: *mut c_void, _: *const c_char, cls: *mut c_void) -> bool {
+extern "C-unwind" fn url_proto_register(_: *mut c_void, _: *const c_char, cls: *mut c_void) -> bool {
     if cls.is_null() {
         return false;
     }
@@ -1014,28 +1014,28 @@ extern "C" fn url_proto_register(_: *mut c_void, _: *const c_char, cls: *mut c_v
     }
     true
 }
-extern "C" fn url_proto_unregister(_: *mut c_void, _: *const c_char, cls: *mut c_void) {
+extern "C-unwind" fn url_proto_unregister(_: *mut c_void, _: *const c_char, cls: *mut c_void) {
     let mut list = registered_url_protocols().lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|&c| c != cls as usize);
 }
-extern "C" fn url_proto_can_init(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
+extern "C-unwind" fn url_proto_can_init(_: *mut c_void, _: *const c_char, _: *mut c_void) -> bool {
     false
 }
-extern "C" fn url_proto_canonical(_: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn url_proto_canonical(_: *mut c_void, _: *const c_char, req: *mut c_void) -> *mut c_void {
     req
 }
-extern "C" fn url_proto_cache_eq(_: *mut c_void, _: *const c_char, a: *mut c_void, b: *mut c_void) -> bool {
+extern "C-unwind" fn url_proto_cache_eq(_: *mut c_void, _: *const c_char, a: *mut c_void, b: *mut c_void) -> bool {
     a == b
 }
 fn req_props() -> &'static Mutex<HashMap<(usize, String), usize>> {
     static PROPS: OnceLock<Mutex<HashMap<(usize, String), usize>>> = OnceLock::new();
     PROPS.get_or_init(|| Mutex::new(HashMap::new()))
 }
-extern "C" fn url_proto_get_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn url_proto_get_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) -> *mut c_void {
     let k = str_of(key);
     req_props().lock().unwrap_or_else(|e| e.into_inner()).get(&(req as usize, k)).copied().unwrap_or(0) as *mut c_void
 }
-extern "C" fn url_proto_set_prop(_: *mut c_void, _: *const c_char, val: *mut c_void, key: *mut c_void, req: *mut c_void) {
+extern "C-unwind" fn url_proto_set_prop(_: *mut c_void, _: *const c_char, val: *mut c_void, key: *mut c_void, req: *mut c_void) {
     let k = str_of(key);
     if !val.is_null() {
         objc_retain(val);
@@ -1045,7 +1045,7 @@ extern "C" fn url_proto_set_prop(_: *mut c_void, _: *const c_char, val: *mut c_v
         objc_release(p as *mut c_void);
     }
 }
-extern "C" fn url_proto_remove_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) {
+extern "C-unwind" fn url_proto_remove_prop(_: *mut c_void, _: *const c_char, key: *mut c_void, req: *mut c_void) {
     let k = str_of(key);
     if let Some(p) = req_props().lock().unwrap_or_else(|e| e.into_inner()).remove(&(req as usize, k)).filter(|&p| p != 0) {
         objc_release(p as *mut c_void);
@@ -1061,7 +1061,7 @@ fn key_static_cfg(k: &str) -> &'static str {
     }
 }
 
-extern "C" fn conn_can_handle(_: *mut c_void, _: *const c_char, req: *mut c_void) -> bool {
+extern "C-unwind" fn conn_can_handle(_: *mut c_void, _: *const c_char, req: *mut c_void) -> bool {
     let url = str_of(send(send(req, "URL", 0, 0), "scheme", 0, 0)).to_ascii_lowercase();
     matches!(url.as_str(), "http" | "https" | "ftp" | "file")
 }

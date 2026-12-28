@@ -52,7 +52,7 @@ extern "C-unwind" fn ts_set(this: Id, s: Sel, a: Id, r: NSRange) {
     f(this, s, a, r);
     ts_edited(this, s, ATTRIBUTES, r, 0);
 }
-extern "C" fn ts_begin(this: Id, _: Sel) {
+extern "C-unwind" fn ts_begin(this: Id, _: Sel) {
     edits(this, |e| e.depth += 1);
 }
 extern "C-unwind" fn ts_end(this: Id, _: Sel) {
@@ -107,19 +107,19 @@ extern "C-unwind" fn ts_process(this: Id, _: Sel) {
         changed(m as Id, mask & CHARACTERS != 0, r, delta);
     }
 }
-extern "C" fn ts_mask(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn ts_mask(this: Id, _: Sel) -> usize {
     edits(this, |e| e.mask)
 }
-extern "C" fn ts_range(this: Id, _: Sel) -> NSRange {
+extern "C-unwind" fn ts_range(this: Id, _: Sel) -> NSRange {
     edits(this, |e| e.range.unwrap_or(range(NOT_FOUND, 0)))
 }
-extern "C" fn ts_delta(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn ts_delta(this: Id, _: Sel) -> isize {
     edits(this, |e| e.delta)
 }
-extern "C" fn ts_managers(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ts_managers(this: Id, _: Sel) -> Id {
     array(edits(this, |e| e.managers.iter().map(|&m| m as Id).collect()))
 }
-extern "C" fn ts_add_manager(this: Id, _: Sel, m: Id) {
+extern "C-unwind" fn ts_add_manager(this: Id, _: Sel, m: Id) {
     if m.is_null() || edits(this, |e| e.managers.contains(&(m as usize))) {
         return;
     }
@@ -129,7 +129,7 @@ extern "C" fn ts_add_manager(this: Id, _: Sel, m: Id) {
     props::store(m, "textStorage", Kind::Assign, this as u64);
     forget(m);
 }
-extern "C" fn ts_remove_manager(this: Id, _: Sel, m: Id) {
+extern "C-unwind" fn ts_remove_manager(this: Id, _: Sel, m: Id) {
     let had = edits(this, |e| {
         let n = e.managers.len();
         e.managers.retain(|&x| x != m as usize);
@@ -144,7 +144,7 @@ extern "C" fn ts_remove_manager(this: Id, _: Sel, m: Id) {
 fn whole(this: Id) -> NSRange {
     range(0, number(this, "length"))
 }
-extern "C" fn ts_font(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ts_font(this: Id, _: Sel) -> Id {
     if whole(this).length == 0 { NIL } else { send(this, "attribute:atIndex:effectiveRange:", &[text("NSFont") as usize, 0, 0]) }
 }
 fn set_all(this: Id, name: &str, v: Id) {
@@ -154,13 +154,13 @@ fn set_all(this: Id, name: &str, v: Id) {
         send(this, "addAttributes:range:", &[d as usize, r.location, r.length]);
     }
 }
-extern "C" fn ts_set_font(this: Id, _: Sel, f: Id) {
+extern "C-unwind" fn ts_set_font(this: Id, _: Sel, f: Id) {
     set_all(this, "NSFont", f);
 }
-extern "C" fn ts_color(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ts_color(this: Id, _: Sel) -> Id {
     if whole(this).length == 0 { NIL } else { send(this, "attribute:atIndex:effectiveRange:", &[text("NSColor") as usize, 0, 0]) }
 }
-extern "C" fn ts_set_color(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn ts_set_color(this: Id, _: Sel, c: Id) {
     set_all(this, "NSColor", c);
 }
 
@@ -298,14 +298,14 @@ fn around(boxes: Vec<CGRect>) -> CGRect {
         CGRect::new(x, y, r - x, f - y)
     }).unwrap_or_default()
 }
-extern "C" fn lm_containers(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn lm_containers(this: Id, _: Sel) -> Id {
     array(manager(this, |m| m.containers.iter().map(Held::get).collect()))
 }
-extern "C" fn lm_add(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn lm_add(this: Id, _: Sel, c: Id) {
     let n = manager(this, |m| m.containers.len());
     lm_insert(this, std::ptr::null(), c, n);
 }
-extern "C" fn lm_insert(this: Id, _: Sel, c: Id, i: usize) {
+extern "C-unwind" fn lm_insert(this: Id, _: Sel, c: Id, i: usize) {
     if c.is_null() {
         return;
     }
@@ -317,7 +317,7 @@ extern "C" fn lm_insert(this: Id, _: Sel, c: Id, i: usize) {
     });
     props::store(c, "layoutManager", Kind::Assign, this as u64);
 }
-extern "C" fn lm_remove(this: Id, _: Sel, i: usize) {
+extern "C-unwind" fn lm_remove(this: Id, _: Sel, i: usize) {
     let gone = manager(this, |m| {
         m.page = None;
         (i < m.containers.len()).then(|| m.containers.remove(i))
@@ -326,11 +326,11 @@ extern "C" fn lm_remove(this: Id, _: Sel, i: usize) {
         props::store(c.get(), "layoutManager", Kind::Assign, 0);
     }
 }
-extern "C" fn lm_set_storage(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn lm_set_storage(this: Id, _: Sel, s: Id) {
     if s.is_null() { props::store(this, "textStorage", Kind::Assign, 0) } else { ts_add_manager(s, std::ptr::null(), this) }
     forget(this);
 }
-extern "C" fn lm_replace_storage(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn lm_replace_storage(this: Id, _: Sel, s: Id) {
     let old = storage(this);
     objc_autorelease(objc_retain(this));
     if !old.is_null() {
@@ -338,20 +338,20 @@ extern "C" fn lm_replace_storage(this: Id, _: Sel, s: Id) {
     }
     ts_add_manager(s, std::ptr::null(), this);
 }
-extern "C" fn lm_text(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn lm_text(this: Id, _: Sel) -> Id {
     storage(this)
 }
-extern "C" fn lm_ensure(this: Id, _: Sel) {
+extern "C-unwind" fn lm_ensure(this: Id, _: Sel) {
     page(this);
 }
-extern "C" fn lm_forget(this: Id, _: Sel) {
+extern "C-unwind" fn lm_forget(this: Id, _: Sel) {
     forget(this);
 }
-extern "C" fn lm_used(this: Id, _: Sel, _: Id) -> CGRect {
+extern "C-unwind" fn lm_used(this: Id, _: Sel, _: Id) -> CGRect {
     let p = page(this);
     CGRect::new(0.0, 0.0, p.lines.width + 2.0 * p.padding, p.lines.height)
 }
-extern "C" fn lm_box(this: Id, _: Sel, r: NSRange, _: Id) -> CGRect {
+extern "C-unwind" fn lm_box(this: Id, _: Sel, r: NSRange, _: Id) -> CGRect {
     let p = page(this);
     if r.length == 0 {
         let (x, y, h) = p.caret(r.location);
@@ -359,14 +359,14 @@ extern "C" fn lm_box(this: Id, _: Sel, r: NSRange, _: Id) -> CGRect {
     }
     around(p.boxes(r))
 }
-extern "C" fn lm_line(this: Id, _: Sel, i: usize, out: *mut NSRange) -> CGRect {
+extern "C-unwind" fn lm_line(this: Id, _: Sel, i: usize, out: *mut NSRange) -> CGRect {
     let (r, _, g) = page(this).line(i);
     if !out.is_null() {
         unsafe { *out = g };
     }
     r
 }
-extern "C" fn lm_line_used(this: Id, _: Sel, i: usize, out: *mut NSRange) -> CGRect {
+extern "C-unwind" fn lm_line_used(this: Id, _: Sel, i: usize, out: *mut NSRange) -> CGRect {
     let (_, r, g) = page(this).line(i);
     if !out.is_null() {
         unsafe { *out = g };
@@ -374,41 +374,41 @@ extern "C" fn lm_line_used(this: Id, _: Sel, i: usize, out: *mut NSRange) -> CGR
     r
 }
 /// From the corner of its line to where the character stands on it.
-extern "C" fn lm_location(this: Id, _: Sel, i: usize) -> CGPoint {
+extern "C-unwind" fn lm_location(this: Id, _: Sel, i: usize) -> CGPoint {
     let p = page(this);
     let l = p.lines.lines.get(p.lines.line_of(p.rich.byte(i))).map_or(0.0, |l| l.ascent);
     CGPoint { x: p.caret(i).0, y: l }
 }
-extern "C" fn lm_glyphs_of(this: Id, _: Sel, _: Id) -> NSRange {
+extern "C-unwind" fn lm_glyphs_of(this: Id, _: Sel, _: Id) -> NSRange {
     range(0, lm_count(this, std::ptr::null()))
 }
-extern "C" fn lm_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn lm_count(this: Id, _: Sel) -> usize {
     let s = storage(this);
     if s.is_null() { 0 } else { number(s, "length") }
 }
-extern "C" fn lm_same_range(_: Id, _: Sel, r: NSRange, out: *mut NSRange) -> NSRange {
+extern "C-unwind" fn lm_same_range(_: Id, _: Sel, r: NSRange, out: *mut NSRange) -> NSRange {
     if !out.is_null() {
         unsafe { *out = r };
     }
     r
 }
-extern "C" fn lm_same_index(_: Id, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn lm_same_index(_: Id, _: Sel, i: usize) -> usize {
     i
 }
-extern "C" fn lm_valid(this: Id, _: Sel, i: usize) -> bool {
+extern "C-unwind" fn lm_valid(this: Id, _: Sel, i: usize) -> bool {
     i < lm_count(this, std::ptr::null())
 }
-extern "C" fn lm_at(this: Id, _: Sel, p: CGPoint, _: Id) -> usize {
+extern "C-unwind" fn lm_at(this: Id, _: Sel, p: CGPoint, _: Id) -> usize {
     page(this).under(p).0
 }
-extern "C" fn lm_at_part(this: Id, _: Sel, p: CGPoint, _: Id, part: *mut f64) -> usize {
+extern "C-unwind" fn lm_at_part(this: Id, _: Sel, p: CGPoint, _: Id, part: *mut f64) -> usize {
     let (i, f) = page(this).under(p);
     if !part.is_null() {
         unsafe { *part = f };
     }
     i
 }
-extern "C" fn lm_in_box(this: Id, _: Sel, r: CGRect, _: Id) -> NSRange {
+extern "C-unwind" fn lm_in_box(this: Id, _: Sel, r: CGRect, _: Id) -> NSRange {
     let p = page(this);
     let (top, foot) = (r.origin.y, r.origin.y + r.size.height);
     let mut seen = p.lines.lines.iter().filter(|l| l.top + l.height > top && l.top < foot);
@@ -436,7 +436,7 @@ fn lines_of(p: &Page, r: NSRange) -> std::ops::Range<usize> {
     }
     p.lines.line_of(p.rich.byte(r.location))..p.lines.line_of(p.rich.byte(r.location + r.length).saturating_sub(1)) + 1
 }
-extern "C" fn lm_draw(this: Id, _: Sel, r: NSRange, at: CGPoint) {
+extern "C-unwind" fn lm_draw(this: Id, _: Sel, r: NSRange, at: CGPoint) {
     let p = page(this);
     let Some(c) = crate::drawing::context() else { return };
     let lines = lines_of(&p, r);
@@ -444,34 +444,34 @@ extern "C" fn lm_draw(this: Id, _: Sel, r: NSRange, at: CGPoint) {
     p.lines.draw_lines(&p.rich, c, at.x + p.padding, at.y, true, lines);
     crate::rich::draw_attachments(storage(this), &p.rich, &p.lines, at.x + p.padding, at.y, true);
 }
-extern "C" fn lm_draw_background(_: Id, _: Sel, _: NSRange, _: CGPoint) {
+extern "C-unwind" fn lm_draw_background(_: Id, _: Sel, _: NSRange, _: CGPoint) {
     // The colours behind text are drawn with it.
 }
-extern "C" fn lm_line_height(_: Id, _: Sel, f: Id) -> f64 {
+extern "C-unwind" fn lm_line_height(_: Id, _: Sel, f: Id) -> f64 {
     let (a, d) = obuntu_bridge_cg::typeset::metrics(&crate::rich::font(f));
     a + d
 }
-extern "C" fn lm_baseline(_: Id, _: Sel, f: Id) -> f64 {
+extern "C-unwind" fn lm_baseline(_: Id, _: Sel, f: Id) -> f64 {
     obuntu_bridge_cg::typeset::metrics(&crate::rich::font(f)).0
 }
 /// The empty line after text that ends with a line break.
-extern "C" fn lm_extra(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn lm_extra(this: Id, _: Sel) -> CGRect {
     let p = page(this);
     match p.lines.lines.last() {
         Some(l) if l.range.is_empty() => CGRect::new(0.0, l.top, if p.width.is_finite() { p.width } else { 0.0 }, l.height),
         _ => CGRect::default(),
     }
 }
-extern "C" fn lm_container_for(this: Id, _: Sel, _: usize, out: *mut NSRange) -> Id {
+extern "C-unwind" fn lm_container_for(this: Id, _: Sel, _: usize, out: *mut NSRange) -> Id {
     if !out.is_null() {
         unsafe { *out = range(0, lm_count(this, std::ptr::null())) };
     }
     container(this)
 }
-extern "C" fn lm_changed_container(this: Id, _: Sel, _: Id) {
+extern "C-unwind" fn lm_changed_container(this: Id, _: Sel, _: Id) {
     forget(this);
 }
-extern "C" fn lm_view(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn lm_view(this: Id, _: Sel) -> Id {
     send(container(this), "textView", &[])
 }
 
@@ -486,11 +486,11 @@ impl Default for Shape {
         Shape { size: CGSize { width: 0.0, height: 0.0 } }
     }
 }
-extern "C" fn tc_init(this: Id, _: Sel, size: CGSize) -> Id {
+extern "C-unwind" fn tc_init(this: Id, _: Sel, size: CGSize) -> Id {
     with::<Shape, _>(this, |s| s.size = size);
     this
 }
-extern "C" fn tc_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn tc_size(this: Id, _: Sel) -> CGSize {
     with::<Shape, _>(this, |s| s.size)
 }
 pub(crate) fn size_of(c: Id) -> CGSize {
@@ -503,21 +503,21 @@ pub(crate) fn resize(c: Id, size: CGSize) {
         forget(m);
     }
 }
-extern "C" fn tc_set_size(this: Id, _: Sel, size: CGSize) {
+extern "C-unwind" fn tc_set_size(this: Id, _: Sel, size: CGSize) {
     resize(this, size);
     let v = send(this, "textView", &[]);
     if !v.is_null() {
         crate::text_view::fit(v);
     }
 }
-extern "C" fn tc_set_padding(this: Id, _: Sel, p: f64) {
+extern "C-unwind" fn tc_set_padding(this: Id, _: Sel, p: f64) {
     props::store(this, "lineFragmentPadding", Kind::Real, p.to_bits());
     let m = props::load(this, "layoutManager") as Id;
     if !m.is_null() {
         forget(m);
     }
 }
-extern "C" fn tc_padding(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn tc_padding(this: Id, _: Sel) -> f64 {
     f64::from_bits(props::load_or(this, "lineFragmentPadding", 5f64.to_bits()))
 }
 

@@ -10,6 +10,8 @@ mod cf_message_port;
 mod cf_more;
 mod cf_region;
 mod cf_strings;
+mod connections;
+mod text_converter;
 mod login_items;
 mod collections_more;
 mod common_calls;
@@ -119,6 +121,7 @@ pub fn init_foundation_classes() {
         login_items::register();
         run_loops::register();
         ports::register();
+        connections::register();
         url_cache::register();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
@@ -441,6 +444,7 @@ pub extern "C" fn ns_get_size_and_alignment(
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     init_foundation_classes();
     cf_api::register(syms);
+    text_converter::register(syms);
     cf_more::register(syms);
     cf_strings::symbols(syms);
     login_items::symbols(syms);
@@ -501,7 +505,7 @@ mod tests {
     static NOTIF_HITS: AtomicUsize = AtomicUsize::new(0);
     static TIMER_HITS: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C" fn on_notif(_obj: *mut c_void, _sel: *const c_char, notif: *mut c_void) {
+    extern "C-unwind" fn on_notif(_obj: *mut c_void, _sel: *const c_char, notif: *mut c_void) {
         let n = objc_msgSend(notif, intern_sel("name"), 0, 0, 0, 0);
         if strings::nsstring_to_string(n).as_deref() == Some("ObuntuDidBoot") {
             NOTIF_HITS.fetch_add(1, Ordering::SeqCst);
@@ -509,7 +513,7 @@ mod tests {
         objc_release(n);
     }
 
-    extern "C" fn on_timer(_obj: *mut c_void, _sel: *const c_char, _timer: *mut c_void) {
+    extern "C-unwind" fn on_timer(_obj: *mut c_void, _sel: *const c_char, _timer: *mut c_void) {
         TIMER_HITS.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -653,7 +657,7 @@ mod tests {
         }
     }
 
-    extern "C" fn inv_target_mul(_obj: *mut c_void, _sel: *const c_char, x: usize, y: usize) -> *mut c_void {
+    extern "C-unwind" fn inv_target_mul(_obj: *mut c_void, _sel: *const c_char, x: usize, y: usize) -> *mut c_void {
         (x * y) as *mut c_void
     }
 
@@ -2183,7 +2187,7 @@ mod tests {
             intern_sel("replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:"),
         );
         assert!(!imp.is_null());
-        let replace_fn: extern "C" fn(
+        let replace_fn: extern "C-unwind" fn(
             *mut c_void,
             *const c_char,
             *const c_void,
@@ -2526,7 +2530,7 @@ mod tests {
         KIND_KEY_PTR.store(kind_key as usize, Ordering::SeqCst);
         NEW_KEY_PTR.store(new_key as usize, Ordering::SeqCst);
 
-        extern "C" fn test_kvo_observe(
+        extern "C-unwind" fn test_kvo_observe(
             _self: *mut c_void,
             _sel: *const c_char,
             key_path: *const c_void,

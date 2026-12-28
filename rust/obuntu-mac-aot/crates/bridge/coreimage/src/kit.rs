@@ -84,51 +84,51 @@ fn number(n: f64) -> Id {
 
 // ---------------------------------------------------------------- What a picture is made from
 
-extern "C" fn i_picture(this: Id, _: Sel, p: *const c_void) -> Id {
+extern "C-unwind" fn i_picture(this: Id, _: Sel, p: *const c_void) -> Id {
     match picture(p) {
         Some(s) => into(this, CiImage { step: Some(s), picture: Held::new(p as Id), ..Default::default() }),
         None => refused(this),
     }
 }
-extern "C" fn i_picture_options(this: Id, s: Sel, p: *const c_void, _options: Id) -> Id {
+extern "C-unwind" fn i_picture_options(this: Id, s: Sel, p: *const c_void, _options: Id) -> Id {
     i_picture(this, s, p)
 }
-extern "C" fn i_data(this: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn i_data(this: Id, _: Sel, d: Id) -> Id {
     decoded(&bytes_of(d)).map_or_else(|| refused(this), |s| into(this, CiImage { step: Some(s), ..Default::default() }))
 }
-extern "C" fn i_data_options(this: Id, s: Sel, d: Id, _options: Id) -> Id {
+extern "C-unwind" fn i_data_options(this: Id, s: Sel, d: Id, _options: Id) -> Id {
     i_data(this, s, d)
 }
-extern "C" fn i_url(this: Id, _: Sel, url: Id) -> Id {
+extern "C-unwind" fn i_url(this: Id, _: Sel, url: Id) -> Id {
     let read = string(send(url, "path", &[])).and_then(|p| std::fs::read(p).ok()).and_then(|b| decoded(&b));
     read.map_or_else(|| refused(this), |s| into(this, CiImage { step: Some(s), url: Held::new(url), ..Default::default() }))
 }
-extern "C" fn i_url_options(this: Id, s: Sel, url: Id, _options: Id) -> Id {
+extern "C-unwind" fn i_url_options(this: Id, s: Sel, url: Id, _options: Id) -> Id {
     i_url(this, s, url)
 }
-extern "C" fn i_colour(this: Id, _: Sel, c: Id) -> Id {
+extern "C-unwind" fn i_colour(this: Id, _: Sel, c: Id) -> Id {
     let c = rgba_of(c);
     into(this, CiImage { step: Some(Arc::new(Step::Made(Area::EVERYWHERE, Box::new(move |_, _, w| w.colour(c))))), ..Default::default() })
 }
-extern "C" fn i_empty(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_empty(this: Id, _: Sel) -> Id {
     into(this, CiImage::default())
 }
-extern "C" fn i_buffer(this: Id, _: Sel, b: Id) -> Id {
+extern "C-unwind" fn i_buffer(this: Id, _: Sel, b: Id) -> Id {
     read_buffer(b).map_or_else(|| refused(this), |s| into(this, CiImage { step: Some(s), buffer: Held::new(b), ..Default::default() }))
 }
-extern "C" fn i_buffer_options(this: Id, s: Sel, b: Id, _options: Id) -> Id {
+extern "C-unwind" fn i_buffer_options(this: Id, s: Sel, b: Id, _options: Id) -> Id {
     i_buffer(this, s, b)
 }
-extern "C" fn i_surface(this: Id, _: Sel, s: *mut c_void) -> Id {
+extern "C-unwind" fn i_surface(this: Id, _: Sel, s: *mut c_void) -> Id {
     let mut b: usize = 0;
     cv(CREATE_IN_SURFACE, &[0, s as u64, 0, &raw mut b as u64]);
     let b = Held::owned(b as Id);
     read_buffer(b.get()).map_or_else(|| refused(this), |s| into(this, CiImage { step: Some(s), ..Default::default() }))
 }
-extern "C" fn i_surface_options(this: Id, s: Sel, surface: *mut c_void, _options: Id) -> Id {
+extern "C-unwind" fn i_surface_options(this: Id, s: Sel, surface: *mut c_void, _options: Id) -> Id {
     i_surface(this, s, surface)
 }
-extern "C" fn i_bitmap(this: Id, _: Sel, d: Id, row: usize, size: CGSize, format: i32, _space: Id) -> Id {
+extern "C-unwind" fn i_bitmap(this: Id, _: Sel, d: Id, row: usize, size: CGSize, format: i32, _space: Id) -> Id {
     let (b, w, h) = (bytes_of(d), size.width as usize, size.height as usize);
     let Some(f) = Layout::of(format).filter(|f| w > 0 && h > 0 && row >= w * f.long && b.len() >= row * (h - 1) + w * f.long) else { return refused(this) };
     let rgba = (0..h).flat_map(|y| b[y * row..].chunks_exact(f.long).take(w).flat_map(|p| f.read(p)).collect::<Vec<_>>()).collect();
@@ -137,7 +137,7 @@ extern "C" fn i_bitmap(this: Id, _: Sel, d: Id, row: usize, size: CGSize, format
 
 // ---------------------------------------------------------------- What is made of it
 
-extern "C" fn i_extent(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn i_extent(this: Id, _: Sel) -> CGRect {
     let a = step(this).map_or(Area::NOTHING, |s| s.area());
     if a.is_empty() {
         // `CGRectNull`.
@@ -148,31 +148,31 @@ extern "C" fn i_extent(this: Id, _: Sel) -> CGRect {
 fn next(this: Id, f: impl FnOnce(Image) -> Image) -> Id {
     step(this).map_or(NIL, |s| image(f(s)))
 }
-extern "C" fn i_moved(this: Id, _: Sel, t: CGAffineTransform) -> Id {
+extern "C-unwind" fn i_moved(this: Id, _: Sel, t: CGAffineTransform) -> Id {
     next(this, |s| moved(s, six(t), false))
 }
-extern "C" fn i_moved_well(this: Id, _: Sel, t: CGAffineTransform, _well: bool) -> Id {
+extern "C-unwind" fn i_moved_well(this: Id, _: Sel, t: CGAffineTransform, _well: bool) -> Id {
     next(this, |s| moved(s, six(t), false))
 }
-extern "C" fn i_cut(this: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn i_cut(this: Id, _: Sel, r: CGRect) -> Id {
     next(this, |s| cut(s, area_of(r)))
 }
-extern "C" fn i_held(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_held(this: Id, _: Sel) -> Id {
     next(this, |s| {
         let a = s.area();
         Arc::new(Step::Held(s, a))
     })
 }
-extern "C" fn i_held_to(this: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn i_held_to(this: Id, _: Sel, r: CGRect) -> Id {
     next(this, |s| Arc::new(Step::Held(s, area_of(r))))
 }
-extern "C" fn i_over(this: Id, _: Sel, under: Id) -> Id {
+extern "C-unwind" fn i_over(this: Id, _: Sel, under: Id) -> Id {
     match step(under) {
         Some(u) => next(this, |s| filters::over_another(s, u)),
         None => this,
     }
 }
-extern "C" fn i_filter(this: Id, _: Sel, name: Id, inputs: Id) -> Id {
+extern "C-unwind" fn i_filter(this: Id, _: Sel, name: Id, inputs: Id) -> Id {
     let f = new_filter(&string(name).unwrap_or_default());
     if f.is_null() {
         return NIL;
@@ -181,22 +181,22 @@ extern "C" fn i_filter(this: Id, _: Sel, name: Id, inputs: Id) -> Id {
     give_all(f, inputs);
     send(f, "outputImage", &[])
 }
-extern "C" fn i_filter_plain(this: Id, s: Sel, name: Id) -> Id {
+extern "C-unwind" fn i_filter_plain(this: Id, s: Sel, name: Id) -> Id {
     i_filter(this, s, name, NIL)
 }
-extern "C" fn i_blurred(this: Id, _: Sel, sigma: f64) -> Id {
+extern "C-unwind" fn i_blurred(this: Id, _: Sel, sigma: f64) -> Id {
     next(this, |s| if sigma > 0.0 { Arc::new(Step::Blurred(s, sigma, sigma)) } else { s })
 }
-extern "C" fn i_covered(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_covered(this: Id, _: Sel) -> Id {
     next(this, |s| Arc::new(Step::Colours(s, Box::new(|c, _| covered(c)))))
 }
-extern "C" fn i_uncovered(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_uncovered(this: Id, _: Sel) -> Id {
     next(this, |s| Arc::new(Step::Colours(s, Box::new(|c, _| plain(c)))))
 }
-extern "C" fn i_solid(this: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn i_solid(this: Id, _: Sel, r: CGRect) -> Id {
     next(this, |s| cut(Arc::new(Step::Colours(s, Box::new(|c, _| [c[0], c[1], c[2], 1.0]))), area_of(r)))
 }
-extern "C" fn i_nearest(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_nearest(this: Id, _: Sel) -> Id {
     // It is how it is moved after this that matters, which holds for the picture itself.
     next(this, |s| s)
 }
@@ -214,35 +214,35 @@ fn way(n: isize, a: Area) -> [f64; 6] {
         _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     }
 }
-extern "C" fn i_turned(this: Id, _: Sel, n: i32) -> Id {
+extern "C-unwind" fn i_turned(this: Id, _: Sel, n: i32) -> Id {
     next(this, |s| {
         let a = s.area();
         moved(s, way(n as isize, a), false)
     })
 }
-extern "C" fn i_turn_for(this: Id, _: Sel, n: i32) -> CGAffineTransform {
+extern "C-unwind" fn i_turn_for(this: Id, _: Sel, n: i32) -> CGAffineTransform {
     let m = way(n as isize, step(this).map_or(Area::NOTHING, |s| s.area()));
     CGAffineTransform { a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5] }
 }
-extern "C" fn i_with_properties(this: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn i_with_properties(this: Id, _: Sel, d: Id) -> Id {
     let i = next(this, |s| s);
     with::<CiImage, _>(i, |i| i.properties = Held::new(d));
     i
 }
-extern "C" fn i_properties(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_properties(this: Id, _: Sel) -> Id {
     let d = with::<CiImage, _>(this, |i| i.properties.get());
     if d.is_null() { send(class("NSDictionary"), "dictionary", &[]) } else { d }
 }
-extern "C" fn i_cg(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_cg(this: Id, _: Sel) -> Id {
     with::<CiImage, _>(this, |i| i.picture.get())
 }
-extern "C" fn i_its_url(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_its_url(this: Id, _: Sel) -> Id {
     with::<CiImage, _>(this, |i| i.url.get())
 }
-extern "C" fn i_its_buffer(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_its_buffer(this: Id, _: Sel) -> Id {
     with::<CiImage, _>(this, |i| i.buffer.get())
 }
-extern "C" fn i_same(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn i_same(this: Id, _: Sel, _: Id) -> Id {
     this
 }
 
@@ -447,20 +447,20 @@ fn begin(this: Id, on: usize, options: Id) -> Id {
     with::<CiContext, _>(this, |t| *t = c);
     this
 }
-extern "C" fn c_new(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_new(this: Id, _: Sel) -> Id {
     begin(this, 0, NIL)
 }
-extern "C" fn c_options(this: Id, _: Sel, options: Id) -> Id {
+extern "C-unwind" fn c_options(this: Id, _: Sel, options: Id) -> Id {
     begin(this, 0, options)
 }
-extern "C" fn c_on(this: Id, _: Sel, on: *mut c_void, options: Id) -> Id {
+extern "C-unwind" fn c_on(this: Id, _: Sel, on: *mut c_void, options: Id) -> Id {
     begin(this, on as usize, options)
 }
 /// Drawn by the processor here, whichever device an app has.
-extern "C" fn c_device(this: Id, _: Sel, _device: Id) -> Id {
+extern "C-unwind" fn c_device(this: Id, _: Sel, _device: Id) -> Id {
     begin(this, 0, NIL)
 }
-extern "C" fn c_device_options(this: Id, _: Sel, _device: Id, options: Id) -> Id {
+extern "C-unwind" fn c_device_options(this: Id, _: Sel, _device: Id, options: Id) -> Id {
     begin(this, 0, options)
 }
 /// As much as fits in what there is for a picture.
@@ -474,20 +474,20 @@ fn drawn(c: Id, i: Id, r: CGRect, with_cover: bool) -> Option<(Part, Vec<u8>)> {
     let b = bytes(&s.draw(part, w), w, with_cover);
     Some((part, b))
 }
-extern "C" fn c_make(this: Id, _: Sel, i: Id, r: CGRect) -> *mut c_void {
+extern "C-unwind" fn c_make(this: Id, _: Sel, i: Id, r: CGRect) -> *mut c_void {
     match drawn(this, i, r, false) {
         // The app lets go of it.
         Some((p, rgba)) => obuntu_abi_darwin::counted::own(CGImage { width: p.w as u32, height: p.h as u32, rgba }),
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn c_make_as(this: Id, s: Sel, i: Id, r: CGRect, _format: i32, _space: Id) -> *mut c_void {
+extern "C-unwind" fn c_make_as(this: Id, s: Sel, i: Id, r: CGRect, _format: i32, _space: Id) -> *mut c_void {
     c_make(this, s, i, r)
 }
-extern "C" fn c_make_later(this: Id, s: Sel, i: Id, r: CGRect, _format: i32, _space: Id, _later: bool) -> *mut c_void {
+extern "C-unwind" fn c_make_later(this: Id, s: Sel, i: Id, r: CGRect, _format: i32, _space: Id, _later: bool) -> *mut c_void {
     c_make(this, s, i, r)
 }
-extern "C" fn c_draw(this: Id, s: Sel, i: Id, to: CGRect, from: CGRect) {
+extern "C-unwind" fn c_draw(this: Id, s: Sel, i: Id, to: CGRect, from: CGRect) {
     let on = with::<CiContext, _>(this, |c| c.on);
     if on == 0 {
         return;
@@ -498,7 +498,7 @@ extern "C" fn c_draw(this: Id, s: Sel, i: Id, to: CGRect, from: CGRect) {
         obuntu_abi_darwin::sysctl::cf_release(p);
     }
 }
-extern "C" fn c_bitmap(this: Id, _: Sel, i: Id, to: *mut u8, row: isize, bounds: CGRect, format: i32, _space: Id) {
+extern "C-unwind" fn c_bitmap(this: Id, _: Sel, i: Id, to: *mut u8, row: isize, bounds: CGRect, format: i32, _space: Id) {
     let (Some(f), false) = (Layout::of(format), to.is_null()) else { return };
     let Some((p, rgba)) = drawn(this, i, bounds, true) else { return };
     let row = row.unsigned_abs();
@@ -521,13 +521,13 @@ fn into_buffer(this: Id, i: Id, b: Id, r: CGRect) {
         write_buffer(b, p.x as usize, top.max(0) as usize, p.w as usize, p.h as usize, &rgba);
     }
 }
-extern "C" fn c_buffer(this: Id, _: Sel, i: Id, b: Id) {
+extern "C-unwind" fn c_buffer(this: Id, _: Sel, i: Id, b: Id) {
     into_buffer(this, i, b, CGRect::new(0.0, 0.0, f64::MAX, f64::MAX));
 }
-extern "C" fn c_buffer_in(this: Id, _: Sel, i: Id, b: Id, r: CGRect, _space: Id) {
+extern "C-unwind" fn c_buffer_in(this: Id, _: Sel, i: Id, b: Id, r: CGRect, _space: Id) {
     into_buffer(this, i, b, r);
 }
-extern "C" fn c_surface(this: Id, _: Sel, i: Id, s: *mut c_void, r: CGRect, _space: Id) {
+extern "C-unwind" fn c_surface(this: Id, _: Sel, i: Id, s: *mut c_void, r: CGRect, _space: Id) {
     let mut b: usize = 0;
     cv(CREATE_IN_SURFACE, &[0, s as u64, 0, &raw mut b as u64]);
     let b = Held::owned(b as Id);
@@ -542,13 +542,13 @@ fn written(this: Id, i: Id, format: &str, options: Id) -> Option<Vec<u8>> {
     let q = (!q.is_null()).then(|| asks_real(q, "doubleValue"));
     obuntu_bridge_cg::image_decode::encode(format, p.w as u32, p.h as u32, &rgba, q)
 }
-extern "C" fn c_png(this: Id, _: Sel, i: Id, _format: i32, _space: Id, options: Id) -> Id {
+extern "C-unwind" fn c_png(this: Id, _: Sel, i: Id, _format: i32, _space: Id, options: Id) -> Id {
     written(this, i, "png", options).map_or(NIL, |b| data(&b))
 }
-extern "C" fn c_tiff(this: Id, _: Sel, i: Id, _format: i32, _space: Id, options: Id) -> Id {
+extern "C-unwind" fn c_tiff(this: Id, _: Sel, i: Id, _format: i32, _space: Id, options: Id) -> Id {
     written(this, i, "tiff", options).map_or(NIL, |b| data(&b))
 }
-extern "C" fn c_jpeg(this: Id, _: Sel, i: Id, _space: Id, options: Id) -> Id {
+extern "C-unwind" fn c_jpeg(this: Id, _: Sel, i: Id, _space: Id, options: Id) -> Id {
     written(this, i, "jpeg", options).map_or(NIL, |b| data(&b))
 }
 fn into_file(b: Option<Vec<u8>>, url: Id, error: *mut Id) -> bool {
@@ -559,20 +559,20 @@ fn into_file(b: Option<Vec<u8>>, url: Id, error: *mut Id) -> bool {
     }
     done
 }
-extern "C" fn c_png_to(this: Id, _: Sel, i: Id, url: Id, _format: i32, _space: Id, options: Id, error: *mut Id) -> bool {
+extern "C-unwind" fn c_png_to(this: Id, _: Sel, i: Id, url: Id, _format: i32, _space: Id, options: Id, error: *mut Id) -> bool {
     into_file(written(this, i, "png", options), url, error)
 }
-extern "C" fn c_jpeg_to(this: Id, _: Sel, i: Id, url: Id, _space: Id, options: Id, error: *mut Id) -> bool {
+extern "C-unwind" fn c_jpeg_to(this: Id, _: Sel, i: Id, url: Id, _space: Id, options: Id, error: *mut Id) -> bool {
     into_file(written(this, i, "jpeg", options), url, error)
 }
-extern "C" fn c_most(_: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn c_most(_: Id, _: Sel) -> CGSize {
     CGSize { width: MOST as f64, height: MOST as f64 }
 }
-extern "C" fn c_space(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_space(this: Id, _: Sel) -> Id {
     with::<CiContext, _>(this, |c| c.space.get())
 }
 /// Nothing is kept from one drawing to the next.
-extern "C" fn c_clear(_: Id, _: Sel) {}
+extern "C-unwind" fn c_clear(_: Id, _: Sel) {}
 
 // ---------------------------------------------------------------- CIFilter
 
@@ -594,10 +594,10 @@ fn give_all(f: Id, inputs: Id) {
         send(f, "setValue:forKey:", &[send(inputs, "objectForKey:", &[k as usize]) as usize, k as usize]);
     }
 }
-extern "C" fn f_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn f_named(_: Id, _: Sel, name: Id) -> Id {
     new_filter(&string(name).unwrap_or_default())
 }
-extern "C" fn f_named_with(_: Id, _: Sel, name: Id, inputs: Id) -> Id {
+extern "C-unwind" fn f_named_with(_: Id, _: Sel, name: Id, inputs: Id) -> Id {
     let f = new_filter(&string(name).unwrap_or_default());
     give_all(f, inputs);
     f
@@ -615,7 +615,7 @@ variadic_entry!(e_named_with_each, f_named_with_each);
 fn known(f: Id) -> Option<&'static filters::Kind> {
     filters::kind(&with::<CiFilter, _>(f, |f| f.name.clone()))
 }
-extern "C" fn f_set(this: Id, _: Sel, v: Id, key: Id) {
+extern "C-unwind" fn f_set(this: Id, _: Sel, v: Id, key: Id) {
     let k = string(key).unwrap_or_default();
     let v = Held::new(if is_a(v, "NSNull") { NIL } else { v });
     // Outside of the lock, as what is let go of may be another filter's.
@@ -635,7 +635,7 @@ fn usual(u: Usual) -> Id {
         Usual::Image | Usual::Data | Usual::None => NIL,
     }
 }
-extern "C" fn f_get(this: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn f_get(this: Id, _: Sel, key: Id) -> Id {
     let k = string(key).unwrap_or_default();
     if k == "outputImage" {
         return send(this, "outputImage", &[]);
@@ -685,30 +685,30 @@ fn given(o: Id, want: Option<Usual>) -> Option<Given> {
         return None;
     })
 }
-extern "C" fn f_out(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn f_out(this: Id, _: Sel) -> Id {
     let Some(k) = known(this) else { return NIL };
     let all: HashMap<String, Held> = with::<CiFilter, _>(this, |f| f.inputs.clone());
     let get = |key: &str| all.get(key).and_then(|v| given(v.get(), k.inputs.iter().find(|i| i.0 == key).map(|i| i.1)));
     filters::build(k.name, &get).map_or(NIL, image)
 }
-extern "C" fn f_defaults(this: Id, _: Sel) {
+extern "C-unwind" fn f_defaults(this: Id, _: Sel) {
     let old = with::<CiFilter, _>(this, |f| std::mem::take(&mut f.inputs));
     // Pictures are no defaults, so they stay.
     for (k, v) in old.into_iter().filter(|(_, v)| is_a(v.get(), IMAGE)) {
         with::<CiFilter, _>(this, |f| f.inputs.insert(k, v));
     }
 }
-extern "C" fn f_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn f_name(this: Id, _: Sel) -> Id {
     let n = with::<CiFilter, _>(this, |f| f.name.clone());
     if n.is_empty() { text(&obuntu_abi_foundation::payload::class_name_of(this)) } else { text(&n) }
 }
-extern "C" fn f_inputs(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn f_inputs(this: Id, _: Sel) -> Id {
     array(known(this).map_or(&[][..], |k| k.inputs).iter().map(|i| text(i.0)).collect())
 }
-extern "C" fn f_outputs(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn f_outputs(_: Id, _: Sel) -> Id {
     array(vec![text("outputImage")])
 }
-extern "C" fn f_about(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn f_about(this: Id, _: Sel) -> Id {
     let d = send(class("NSMutableDictionary"), "dictionary", &[]);
     let Some(k) = known(this) else { return d };
     let put = |d: Id, k: &str, v: Id| {
@@ -746,14 +746,14 @@ fn shown(name: &str) -> String {
     }
     out
 }
-extern "C" fn f_shown(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn f_shown(_: Id, _: Sel, name: Id) -> Id {
     text(&shown(&string(name).unwrap_or_default()))
 }
-extern "C" fn f_in(_: Id, _: Sel, category: Id) -> Id {
+extern "C-unwind" fn f_in(_: Id, _: Sel, category: Id) -> Id {
     let c = string(category).filter(|c| !matches!(c.as_str(), "CICategoryBuiltIn" | "CICategoryStillImage"));
     array(filters::KINDS.iter().filter(|k| c.as_ref().is_none_or(|c| c == k.category)).map(|k| text(k.name)).collect())
 }
-extern "C" fn f_in_all(this: Id, s: Sel, all: Id) -> Id {
+extern "C-unwind" fn f_in_all(this: Id, s: Sel, all: Id) -> Id {
     let c = list(all).into_iter().filter_map(string).find(|c| !matches!(c.as_str(), "CICategoryBuiltIn" | "CICategoryStillImage"));
     f_in(this, s, c.map_or(NIL, |c| text(&c)))
 }
@@ -761,7 +761,7 @@ fn selector(s: Sel) -> String {
     unsafe { CStr::from_ptr(s as *const c_char) }.to_string_lossy().into_owned()
 }
 /// `gaussianBlurFilter`: the class's own way to each filter.
-extern "C" fn f_by_message(_: Id, s: Sel) -> Id {
+extern "C-unwind" fn f_by_message(_: Id, s: Sel) -> Id {
     let s = selector(s);
     let own = |n: &str| way_to(n) == s;
     filters::KINDS.iter().find(|k| own(k.name)).map_or(NIL, |k| new_filter(k.name))
@@ -786,24 +786,24 @@ fn key_of(s: Sel) -> String {
     let mut c = k.chars();
     format!("input{}{}", c.next().map(|c| c.to_ascii_uppercase()).unwrap_or_default(), c.as_str())
 }
-extern "C" fn p_set(this: Id, s: Sel, v: Id) {
+extern "C-unwind" fn p_set(this: Id, s: Sel, v: Id) {
     f_set(this, s, v, text(&key_of(s)));
 }
-extern "C" fn p_get(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn p_get(this: Id, s: Sel) -> Id {
     f_get(this, s, text(&key_of(s)))
 }
-extern "C" fn p_set_number(this: Id, s: Sel, v: f32) {
+extern "C-unwind" fn p_set_number(this: Id, s: Sel, v: f32) {
     f_set(this, s, number(v as f64), text(&key_of(s)));
 }
-extern "C" fn p_get_number(this: Id, s: Sel) -> f32 {
+extern "C-unwind" fn p_get_number(this: Id, s: Sel) -> f32 {
     let n = f_get(this, s, text(&key_of(s)));
     if n.is_null() { 0.0 } else { asks_real(n, "doubleValue") as f32 }
 }
-extern "C" fn p_set_point(this: Id, s: Sel, p: CGPoint) {
+extern "C-unwind" fn p_set_point(this: Id, s: Sel, p: CGPoint) {
     let v = [p.x, p.y];
     f_set(this, s, send(class("CIVector"), "vectorWithValues:count:", &[v.as_ptr() as usize, 2]), text(&key_of(s)));
 }
-extern "C" fn p_get_point(this: Id, s: Sel) -> CGPoint {
+extern "C-unwind" fn p_get_point(this: Id, s: Sel) -> CGPoint {
     let v = f_get(this, s, text(&key_of(s)));
     let n = |i| if is_a(v, "CIVector") { with::<Vector, _>(v, |v| v.0.get(i).copied()).unwrap_or(0.0) } else { 0.0 };
     CGPoint { x: n(0), y: n(1) }
@@ -820,66 +820,66 @@ fn vector(this: Id, v: Vec<f64>) -> Id {
     with::<Vector, _>(this, |t| t.0 = v);
     this
 }
-extern "C" fn v_values(this: Id, _: Sel, at: *const f64, n: usize) -> Id {
+extern "C-unwind" fn v_values(this: Id, _: Sel, at: *const f64, n: usize) -> Id {
     vector(this, if at.is_null() { vec![0.0; n] } else { unsafe { std::slice::from_raw_parts(at, n) }.to_vec() })
 }
-extern "C" fn v_1(this: Id, _: Sel, x: f64) -> Id {
+extern "C-unwind" fn v_1(this: Id, _: Sel, x: f64) -> Id {
     vector(this, vec![x])
 }
-extern "C" fn v_2(this: Id, _: Sel, x: f64, y: f64) -> Id {
+extern "C-unwind" fn v_2(this: Id, _: Sel, x: f64, y: f64) -> Id {
     vector(this, vec![x, y])
 }
-extern "C" fn v_3(this: Id, _: Sel, x: f64, y: f64, z: f64) -> Id {
+extern "C-unwind" fn v_3(this: Id, _: Sel, x: f64, y: f64, z: f64) -> Id {
     vector(this, vec![x, y, z])
 }
-extern "C" fn v_4(this: Id, _: Sel, x: f64, y: f64, z: f64, w: f64) -> Id {
+extern "C-unwind" fn v_4(this: Id, _: Sel, x: f64, y: f64, z: f64, w: f64) -> Id {
     vector(this, vec![x, y, z, w])
 }
-extern "C" fn v_point(this: Id, _: Sel, p: CGPoint) -> Id {
+extern "C-unwind" fn v_point(this: Id, _: Sel, p: CGPoint) -> Id {
     vector(this, vec![p.x, p.y])
 }
-extern "C" fn v_rect(this: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn v_rect(this: Id, _: Sel, r: CGRect) -> Id {
     vector(this, vec![r.origin.x, r.origin.y, r.size.width, r.size.height])
 }
-extern "C" fn v_transform(this: Id, _: Sel, t: CGAffineTransform) -> Id {
+extern "C-unwind" fn v_transform(this: Id, _: Sel, t: CGAffineTransform) -> Id {
     vector(this, six(t).to_vec())
 }
 /// The numbers in `[1 2 3]`, or anything like it.
 fn numbers(s: Id) -> Vec<f64> {
     string(s).unwrap_or_default().split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).filter_map(|n| n.parse().ok()).collect()
 }
-extern "C" fn v_words(this: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn v_words(this: Id, _: Sel, s: Id) -> Id {
     vector(this, numbers(s))
 }
-extern "C" fn v_at(this: Id, _: Sel, i: usize) -> f64 {
+extern "C-unwind" fn v_at(this: Id, _: Sel, i: usize) -> f64 {
     with::<Vector, _>(this, |v| v.0.get(i).copied().unwrap_or(0.0))
 }
-extern "C" fn v_nth<const N: usize>(this: Id, s: Sel) -> f64 {
+extern "C-unwind" fn v_nth<const N: usize>(this: Id, s: Sel) -> f64 {
     v_at(this, s, N)
 }
-extern "C" fn v_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn v_count(this: Id, _: Sel) -> usize {
     with::<Vector, _>(this, |v| v.0.len())
 }
-extern "C" fn v_as_point(this: Id, s: Sel) -> CGPoint {
+extern "C-unwind" fn v_as_point(this: Id, s: Sel) -> CGPoint {
     CGPoint { x: v_at(this, s, 0), y: v_at(this, s, 1) }
 }
-extern "C" fn v_as_rect(this: Id, s: Sel) -> CGRect {
+extern "C-unwind" fn v_as_rect(this: Id, s: Sel) -> CGRect {
     CGRect::new(v_at(this, s, 0), v_at(this, s, 1), v_at(this, s, 2), v_at(this, s, 3))
 }
-extern "C" fn v_as_transform(this: Id, s: Sel) -> CGAffineTransform {
+extern "C-unwind" fn v_as_transform(this: Id, s: Sel) -> CGAffineTransform {
     let n = |i| v_at(this, s, i);
     CGAffineTransform { a: n(0), b: n(1), c: n(2), d: n(3), tx: n(4), ty: n(5) }
 }
 fn written_out(v: &[f64]) -> String {
     v.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
 }
-extern "C" fn v_as_words(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_as_words(this: Id, _: Sel) -> Id {
     text(&format!("[{}]", with::<Vector, _>(this, |v| written_out(&v.0))))
 }
-extern "C" fn v_equal(this: Id, _: Sel, o: Id) -> bool {
+extern "C-unwind" fn v_equal(this: Id, _: Sel, o: Id) -> bool {
     this == o || is_a(o, "CIVector") && with::<Vector, _>(this, |v| v.clone()) == with::<Vector, _>(o, |v| v.clone())
 }
-extern "C" fn v_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn v_hash(this: Id, _: Sel) -> usize {
     with::<Vector, _>(this, |v| v.0.iter().fold(v.0.len(), |h, v| h.wrapping_mul(31) ^ v.to_bits() as usize))
 }
 
@@ -913,50 +913,50 @@ fn rgba_of(o: Id) -> Rgba {
 fn of_cg(c: *const c_void) -> [f64; 4] {
     unsafe { (c as *const CGColor).as_ref() }.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.r, c.g, c.b, c.a].map(f64::from))
 }
-extern "C" fn o_4(this: Id, _: Sel, r: f64, g: f64, b: f64, a: f64) -> Id {
+extern "C-unwind" fn o_4(this: Id, _: Sel, r: f64, g: f64, b: f64, a: f64) -> Id {
     colour_into(this, [r, g, b, a])
 }
-extern "C" fn o_3(this: Id, _: Sel, r: f64, g: f64, b: f64) -> Id {
+extern "C-unwind" fn o_3(this: Id, _: Sel, r: f64, g: f64, b: f64) -> Id {
     colour_into(this, [r, g, b, 1.0])
 }
-extern "C" fn o_4_in(this: Id, s: Sel, r: f64, g: f64, b: f64, a: f64, _space: Id) -> Id {
+extern "C-unwind" fn o_4_in(this: Id, s: Sel, r: f64, g: f64, b: f64, a: f64, _space: Id) -> Id {
     o_4(this, s, r, g, b, a)
 }
-extern "C" fn o_3_in(this: Id, s: Sel, r: f64, g: f64, b: f64, _space: Id) -> Id {
+extern "C-unwind" fn o_3_in(this: Id, s: Sel, r: f64, g: f64, b: f64, _space: Id) -> Id {
     o_3(this, s, r, g, b)
 }
-extern "C" fn o_cg(this: Id, _: Sel, c: *const c_void) -> Id {
+extern "C-unwind" fn o_cg(this: Id, _: Sel, c: *const c_void) -> Id {
     colour_into(this, of_cg(c))
 }
-extern "C" fn o_kit(this: Id, _: Sel, c: Id) -> Id {
+extern "C-unwind" fn o_kit(this: Id, _: Sel, c: Id) -> Id {
     colour_into(this, rgba_of(c).map(f64::from))
 }
-extern "C" fn o_words(this: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn o_words(this: Id, _: Sel, s: Id) -> Id {
     let n = numbers(s);
     let at = |i: usize, usual| n.get(i).copied().unwrap_or(usual);
     colour_into(this, [at(0, 0.0), at(1, 0.0), at(2, 0.0), at(3, 1.0)])
 }
-extern "C" fn o_part<const N: usize>(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn o_part<const N: usize>(this: Id, _: Sel) -> f64 {
     with::<Colour, _>(this, |c| c.0[N])
 }
-extern "C" fn o_all(this: Id, _: Sel) -> *const f64 {
+extern "C-unwind" fn o_all(this: Id, _: Sel) -> *const f64 {
     // They stay where they are for as long as the colour does.
     with::<Colour, _>(this, |c| c.0.as_ptr())
 }
-extern "C" fn o_count(_: Id, _: Sel) -> usize {
+extern "C-unwind" fn o_count(_: Id, _: Sel) -> usize {
     4
 }
-extern "C" fn o_as_words(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn o_as_words(this: Id, _: Sel) -> Id {
     text(&with::<Colour, _>(this, |c| written_out(&c.0[..])))
 }
-extern "C" fn o_space(_: Id, _: Sel) -> *mut c_void {
+extern "C-unwind" fn o_space(_: Id, _: Sel) -> *mut c_void {
     static S: OnceLock<usize> = OnceLock::new();
     *S.get_or_init(|| obuntu_bridge_cg::cg_color_space_create_device_rgb() as usize) as *mut c_void
 }
-extern "C" fn o_equal(this: Id, _: Sel, o: Id) -> bool {
+extern "C-unwind" fn o_equal(this: Id, _: Sel, o: Id) -> bool {
     this == o || is_a(o, "CIColor") && with::<Colour, _>(this, |c| *c.0) == with::<Colour, _>(o, |c| *c.0)
 }
-extern "C" fn o_named(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn o_named(this: Id, s: Sel) -> Id {
     let c = match selector(s).as_str() {
         "whiteColor" => [1.0, 1.0, 1.0, 1.0],
         "grayColor" => [0.5, 0.5, 0.5, 1.0],
@@ -975,7 +975,7 @@ extern "C" fn o_named(this: Id, s: Sel) -> Id {
 // ---------------------------------------------------------------- AppKit's part
 
 /// A picture's part made from one of these, worked out when it is made.
-extern "C" fn r_init(this: Id, _: Sel, i: Id) -> Id {
+extern "C-unwind" fn r_init(this: Id, _: Sel, i: Id) -> Id {
     let Some(s) = step(i) else { return refused(this) };
     let a = s.area();
     let c = begin(class(CONTEXT), 0, NIL);
@@ -988,10 +988,10 @@ extern "C" fn r_init(this: Id, _: Sel, i: Id) -> Id {
     obuntu_abi_foundation::props::store(r, "CIImage", Kind::Strong, i as u64);
     r
 }
-extern "C" fn r_new(this: Id, s: Sel, i: Id) -> Id {
+extern "C-unwind" fn r_new(this: Id, s: Sel, i: Id) -> Id {
     objc_autorelease(r_init(send(this, "alloc", &[]), s, i))
 }
-extern "C" fn i_of_rep(this: Id, s: Sel, rep: Id) -> Id {
+extern "C-unwind" fn i_of_rep(this: Id, s: Sel, rep: Id) -> Id {
     i_picture(this, s, send(rep, "CGImage", &[]) as *const c_void)
 }
 

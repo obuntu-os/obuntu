@@ -123,17 +123,17 @@ const ABBREVIATIONS: &[(&str, &str)] = &[
     ("UTC", "UTC"), ("WAT", "Africa/Lagos"), ("WEST", "Europe/Lisbon"), ("WET", "Europe/Lisbon"), ("WIT", "Asia/Jakarta"),
 ];
 
-extern "C" fn tz_system(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_system(_: Id, _: Sel) -> Id {
     zone(icu::host_zone())
 }
-extern "C" fn tz_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_default(_: Id, _: Sel) -> Id {
     zone(zone_name(NIL))
 }
-extern "C" fn tz_set_default(_: Id, _: Sel, z: Id) {
+extern "C-unwind" fn tz_set_default(_: Id, _: Sel, z: Id) {
     let name = (!z.is_null()).then(|| zone_name(z));
     *default_zone().lock().unwrap() = name;
 }
-extern "C" fn tz_reset(_: Id, _: Sel) {}
+extern "C-unwind" fn tz_reset(_: Id, _: Sel) {}
 fn valid(name: Id) -> Option<String> {
     let n = nsstring_to_string(name)?;
     // `GMT+1` and the like are offsets, whose names Foundation writes in full.
@@ -145,10 +145,10 @@ fn valid(name: Id) -> Option<String> {
     }
     icu::known_zone(&n).then_some(n)
 }
-extern "C" fn tz_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tz_named(_: Id, _: Sel, name: Id) -> Id {
     valid(name).map_or(NIL, zone)
 }
-extern "C" fn tz_init(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tz_init(this: Id, _: Sel, name: Id) -> Id {
     match valid(name) {
         Some(n) => {
             set_payload(this, Zone(n));
@@ -160,73 +160,73 @@ extern "C" fn tz_init(this: Id, _: Sel, name: Id) -> Id {
         }
     }
 }
-extern "C" fn tz_abbreviated(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tz_abbreviated(_: Id, _: Sel, name: Id) -> Id {
     let n = nsstring_to_string(name).unwrap_or_default().to_uppercase();
     match ABBREVIATIONS.iter().find(|(a, _)| *a == n) {
         Some((_, z)) => zone((*z).into()),
         None => valid(text(&n)).map_or(NIL, zone),
     }
 }
-extern "C" fn tz_fixed(_: Id, _: Sel, seconds: isize) -> Id {
+extern "C-unwind" fn tz_fixed(_: Id, _: Sel, seconds: isize) -> Id {
     if seconds.unsigned_abs() > 18 * 3600 { NIL } else { zone(fixed_zone_name(seconds)) }
 }
-extern "C" fn tz_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_name(this: Id, _: Sel) -> Id {
     text(&zone_name(this))
 }
-extern "C" fn tz_names(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_names(_: Id, _: Sel) -> Id {
     objc_autorelease(nsarray_from_vec(icu::zones().iter().filter(|z| z.contains('/') || *z == "GMT").map(|z| text(z)).collect()))
 }
-extern "C" fn tz_offset(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tz_offset(this: Id, _: Sel) -> isize {
     offset_of(&zone_at(this, NIL))
 }
-extern "C" fn tz_offset_at(this: Id, _: Sel, at: Id) -> isize {
+extern "C-unwind" fn tz_offset_at(this: Id, _: Sel, at: Id) -> isize {
     offset_of(&zone_at(this, at))
 }
 fn abbreviation(c: &Calendar) -> Id {
     text(&c.zone_name(&crate::system::current_locale_identifier(), true, c.is_daylight()))
 }
-extern "C" fn tz_abbreviation(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_abbreviation(this: Id, _: Sel) -> Id {
     abbreviation(&zone_at(this, NIL))
 }
-extern "C" fn tz_abbreviation_at(this: Id, _: Sel, at: Id) -> Id {
+extern "C-unwind" fn tz_abbreviation_at(this: Id, _: Sel, at: Id) -> Id {
     abbreviation(&zone_at(this, at))
 }
-extern "C" fn tz_is_daylight(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn tz_is_daylight(this: Id, _: Sel) -> bool {
     zone_at(this, NIL).is_daylight()
 }
-extern "C" fn tz_is_daylight_at(this: Id, _: Sel, at: Id) -> bool {
+extern "C-unwind" fn tz_is_daylight_at(this: Id, _: Sel, at: Id) -> bool {
     zone_at(this, at).is_daylight()
 }
-extern "C" fn tz_daylight_offset(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn tz_daylight_offset(this: Id, _: Sel) -> f64 {
     zone_at(this, NIL).get(field::DST_OFFSET) as f64 / 1000.0
 }
-extern "C" fn tz_daylight_offset_at(this: Id, _: Sel, at: Id) -> f64 {
+extern "C-unwind" fn tz_daylight_offset_at(this: Id, _: Sel, at: Id) -> f64 {
     zone_at(this, at).get(field::DST_OFFSET) as f64 / 1000.0
 }
-extern "C" fn tz_next(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_next(this: Id, _: Sel) -> Id {
     zone_at(this, NIL).next_transition().map_or(NIL, date)
 }
-extern "C" fn tz_next_after(this: Id, _: Sel, at: Id) -> Id {
+extern "C-unwind" fn tz_next_after(this: Id, _: Sel, at: Id) -> Id {
     zone_at(this, at).next_transition().map_or(NIL, date)
 }
-extern "C" fn tz_localized_name(this: Id, _: Sel, style: usize, locale: Id) -> Id {
+extern "C-unwind" fn tz_localized_name(this: Id, _: Sel, style: usize, locale: Id) -> Id {
     // Standard, short standard, daylight saving, short daylight saving, generic, short generic.
     let (short, daylight) = (style & 1 != 0, matches!(style, 2 | 3));
     text(&zone_at(this, NIL).zone_name(&locale_id(locale), short, daylight))
 }
-extern "C" fn tz_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn tz_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSTimeZone") && zone_name(this) == zone_name(other)
 }
-extern "C" fn tz_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn tz_hash(this: Id, _: Sel) -> usize {
     objc_msgSend(text(&zone_name(this)), intern_sel("hash"), 0, 0, 0, 0) as usize
 }
-extern "C" fn tz_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_description(this: Id, _: Sel) -> Id {
     let c = zone_at(this, NIL);
     let short = nsstring_to_string(abbreviation(&c)).unwrap_or_default();
     let daylight = if c.is_daylight() { " (Daylight)" } else { "" };
     text(&format!("{} ({short}) offset {}{daylight}", zone_name(this), offset_of(&c)))
 }
-extern "C" fn tz_data(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tz_data(this: Id, _: Sel) -> Id {
     let bytes = std::fs::read(std::path::Path::new("/usr/share/zoneinfo").join(zone_name(this))).unwrap_or_default();
     objc_autorelease(nsdata_from_bytes(&bytes))
 }
@@ -313,66 +313,66 @@ fn change(o: Id, f: impl FnOnce(&mut Components)) {
         f(&mut c.lock().unwrap());
     }
 }
-extern "C" fn dc_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn dc_init(this: Id, _: Sel) -> Id {
     change(this, |_| ());
     this
 }
-extern "C" fn dc_get<const I: usize>(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn dc_get<const I: usize>(this: Id, _: Sel) -> isize {
     components(this).values[I] as isize
 }
-extern "C" fn dc_set<const I: usize>(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn dc_set<const I: usize>(this: Id, _: Sel, v: isize) {
     change(this, |c| c.values[I] = v as i64);
 }
-extern "C" fn dc_value(this: Id, _: Sel, flag: usize) -> isize {
+extern "C-unwind" fn dc_value(this: Id, _: Sel, flag: usize) -> isize {
     unit(flag).map_or(UNDEFINED, |i| components(this).values[i]) as isize
 }
-extern "C" fn dc_set_value(this: Id, _: Sel, v: isize, flag: usize) {
+extern "C-unwind" fn dc_set_value(this: Id, _: Sel, v: isize, flag: usize) {
     if let Some(i) = unit(flag) {
         change(this, |c| c.values[i] = v as i64);
     }
 }
-extern "C" fn dc_calendar(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn dc_calendar(this: Id, _: Sel) -> Id {
     components(this).calendar.get()
 }
-extern "C" fn dc_set_calendar(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn dc_set_calendar(this: Id, _: Sel, v: Id) {
     change(this, |c| c.calendar = Held::new(v));
 }
-extern "C" fn dc_zone(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn dc_zone(this: Id, _: Sel) -> Id {
     components(this).zone.get()
 }
-extern "C" fn dc_set_zone(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn dc_set_zone(this: Id, _: Sel, v: Id) {
     change(this, |c| c.zone = Held::new(v));
 }
-extern "C" fn dc_leap(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn dc_leap(this: Id, _: Sel) -> bool {
     components(this).leap_month
 }
-extern "C" fn dc_set_leap(this: Id, _: Sel, v: bool) {
+extern "C-unwind" fn dc_set_leap(this: Id, _: Sel, v: bool) {
     change(this, |c| c.leap_month = v);
 }
-extern "C" fn dc_date(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn dc_date(this: Id, _: Sel) -> Id {
     let c = components(this);
     match c.calendar.0 {
         0 => NIL,
         _ => settings(c.calendar.get()).date_of(&c).map_or(NIL, date),
     }
 }
-extern "C" fn dc_is_valid(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn dc_is_valid(this: Id, _: Sel) -> bool {
     let c = components(this);
     c.calendar.0 != 0 && settings(c.calendar.get()).matches_itself(&c)
 }
-extern "C" fn dc_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn dc_copy(this: Id, _: Sel, _zone: usize) -> Id {
     alloc_with_payload(get_class("NSDateComponents"), Mutex::new(components(this)))
 }
-extern "C" fn dc_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn dc_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSDateComponents") && {
         let (a, b) = (components(this), components(other));
         a.values == b.values && a.leap_month == b.leap_month
     }
 }
-extern "C" fn dc_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn dc_hash(this: Id, _: Sel) -> usize {
     components(this).values.iter().fold(17, |h, &v| if v == UNDEFINED { h } else { h.wrapping_mul(31).wrapping_add(v as usize) })
 }
-extern "C" fn dc_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn dc_description(this: Id, _: Sel) -> Id {
     let c = components(this);
     let lines: String = UNITS.iter().zip(c.values).filter(|(_, v)| *v != UNDEFINED).map(|(u, v)| format!("    {}: {v}\n", u.1)).collect();
     text(&format!("<NSDateComponents: {this:p}>\n{lines}"))
@@ -709,16 +709,16 @@ impl Settings {
 fn new_calendar(s: Settings) -> Id {
     new("NSCalendar", Mutex::new(s))
 }
-extern "C" fn cal_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_current(_: Id, _: Sel) -> Id {
     new_calendar(Settings::default())
 }
 fn kind(identifier: Id) -> Option<String> {
     nsstring_to_string(identifier).filter(|k| KINDS.contains(&k.as_str()))
 }
-extern "C" fn cal_with(_: Id, _: Sel, identifier: Id) -> Id {
+extern "C-unwind" fn cal_with(_: Id, _: Sel, identifier: Id) -> Id {
     kind(identifier).map_or(NIL, |identifier| new_calendar(Settings { identifier, ..Default::default() }))
 }
-extern "C" fn cal_init(this: Id, _: Sel, identifier: Id) -> Id {
+extern "C-unwind" fn cal_init(this: Id, _: Sel, identifier: Id) -> Id {
     match kind(identifier) {
         Some(identifier) => {
             set_payload(this, Mutex::new(Settings { identifier, ..Default::default() }));
@@ -730,98 +730,98 @@ extern "C" fn cal_init(this: Id, _: Sel, identifier: Id) -> Id {
         }
     }
 }
-extern "C" fn cal_identifier(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_identifier(this: Id, _: Sel) -> Id {
     text(&settings(this).identifier)
 }
-extern "C" fn cal_zone(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_zone(this: Id, _: Sel) -> Id {
     match settings(this).zone.get() {
         z if z.is_null() => zone(zone_name(NIL)),
         z => objc_autorelease(objc_retain(z)),
     }
 }
-extern "C" fn cal_set_zone(this: Id, _: Sel, z: Id) {
+extern "C-unwind" fn cal_set_zone(this: Id, _: Sel, z: Id) {
     adjust(this, |s| s.zone = Held::new(z));
 }
-extern "C" fn cal_locale(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_locale(this: Id, _: Sel) -> Id {
     match settings(this).locale.get() {
         l if l.is_null() => objc_msgSend(get_class("NSLocale") as Id, intern_sel("currentLocale"), 0, 0, 0, 0),
         l => objc_autorelease(objc_retain(l)),
     }
 }
-extern "C" fn cal_set_locale(this: Id, _: Sel, l: Id) {
+extern "C-unwind" fn cal_set_locale(this: Id, _: Sel, l: Id) {
     adjust(this, |s| s.locale = Held::new(l));
 }
-extern "C" fn cal_first_weekday(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cal_first_weekday(this: Id, _: Sel) -> usize {
     settings(this).at(0.0).first_weekday() as usize
 }
-extern "C" fn cal_set_first_weekday(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn cal_set_first_weekday(this: Id, _: Sel, v: usize) {
     adjust(this, |s| s.first_weekday = v as i64);
 }
-extern "C" fn cal_first_week_days(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cal_first_week_days(this: Id, _: Sel) -> usize {
     settings(this).at(0.0).first_week_days() as usize
 }
-extern "C" fn cal_set_first_week_days(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn cal_set_first_week_days(this: Id, _: Sel, v: usize) {
     adjust(this, |s| s.first_week_days = v as i64);
 }
-extern "C" fn cal_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn cal_copy(this: Id, _: Sel, _zone: usize) -> Id {
     alloc_with_payload(get_class("NSCalendar"), Mutex::new(settings(this)))
 }
-extern "C" fn cal_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn cal_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSCalendar") && {
         let (a, b) = (settings(this), settings(other));
         let (x, y) = (a.at(0.0), b.at(0.0));
         a.locale() == b.locale() && zone_name(a.zone.get()) == zone_name(b.zone.get()) && x.first_weekday() == y.first_weekday() && x.first_week_days() == y.first_week_days()
     }
 }
-extern "C" fn cal_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cal_hash(this: Id, _: Sel) -> usize {
     objc_msgSend(text(&settings(this).identifier), intern_sel("hash"), 0, 0, 0, 0) as usize
 }
 
 fn give(c: Components) -> Id {
     new("NSDateComponents", Mutex::new(c))
 }
-extern "C" fn cal_components(this: Id, _: Sel, flags: usize, at: Id) -> Id {
+extern "C-unwind" fn cal_components(this: Id, _: Sel, flags: usize, at: Id) -> Id {
     give(settings(this).components(flags, millis(at)))
 }
-extern "C" fn cal_components_in_zone(this: Id, _: Sel, z: Id, at: Id) -> Id {
+extern "C-unwind" fn cal_components_in_zone(this: Id, _: Sel, z: Id, at: Id) -> Id {
     let mut s = settings(this);
     s.zone = Held::new(z);
     give(s.components(usize::MAX, millis(at)))
 }
-extern "C" fn cal_component(this: Id, _: Sel, flag: usize, at: Id) -> isize {
+extern "C-unwind" fn cal_component(this: Id, _: Sel, flag: usize, at: Id) -> isize {
     unit(flag).map_or(UNDEFINED, |i| settings(this).components(UNITS[i].0, millis(at)).values[i]) as isize
 }
-extern "C" fn cal_difference(this: Id, _: Sel, flags: usize, from: Id, to: Id, _options: usize) -> Id {
+extern "C-unwind" fn cal_difference(this: Id, _: Sel, flags: usize, from: Id, to: Id, _options: usize) -> Id {
     give(settings(this).difference(flags, millis(from), millis(to)))
 }
-extern "C" fn cal_difference_of(this: Id, _: Sel, flags: usize, from: Id, to: Id, _options: usize) -> Id {
+extern "C-unwind" fn cal_difference_of(this: Id, _: Sel, flags: usize, from: Id, to: Id, _options: usize) -> Id {
     let cal = settings(this);
     let (a, b) = (cal.date_of(&components(from)), cal.date_of(&components(to)));
     give(cal.difference(flags, a.unwrap_or_default(), b.unwrap_or_default()))
 }
-extern "C" fn cal_date_of(this: Id, _: Sel, c: Id) -> Id {
+extern "C-unwind" fn cal_date_of(this: Id, _: Sel, c: Id) -> Id {
     settings(this).date_of(&components(c)).map_or(NIL, date)
 }
 const WRAP: usize = 1;
 const BACKWARDS: usize = 1 << 2;
-extern "C" fn cal_adding(this: Id, _: Sel, c: Id, to: Id, options: usize) -> Id {
+extern "C-unwind" fn cal_adding(this: Id, _: Sel, c: Id, to: Id, options: usize) -> Id {
     let (s, c, mut t) = (settings(this), components(c), millis(to));
     for i in (0..15).filter(|&i| c.has(i)) {
         t = s.add(i, c.values[i], t, options & WRAP != 0);
     }
     date(t)
 }
-extern "C" fn cal_adding_unit(this: Id, _: Sel, flag: usize, value: isize, to: Id, options: usize) -> Id {
+extern "C-unwind" fn cal_adding_unit(this: Id, _: Sel, flag: usize, value: isize, to: Id, options: usize) -> Id {
     unit(flag).map_or(NIL, |i| date(settings(this).add(i, value as i64, millis(to), options & WRAP != 0)))
 }
-extern "C" fn cal_range(this: Id, _: Sel, small: usize, large: usize, at: Id) -> NSRange {
+extern "C-unwind" fn cal_range(this: Id, _: Sel, small: usize, large: usize, at: Id) -> NSRange {
     let range = unit(small).zip(unit(large)).and_then(|(s, l)| settings(this).range(s, l, millis(at)));
     match range {
         Some((a, b)) => NSRange { location: a as usize, length: (b - a) as usize },
         None => NSRange { location: isize::MAX as usize, length: 0 },
     }
 }
-extern "C" fn cal_any_range<const LARGEST: bool>(this: Id, _: Sel, flag: usize) -> NSRange {
+extern "C-unwind" fn cal_any_range<const LARGEST: bool>(this: Id, _: Sel, flag: usize) -> NSRange {
     let c = settings(this).at(0.0);
     let length = unit(flag).map_or(0, |i| match i {
         DAY => if LARGEST { 31 } else { 28 },
@@ -830,7 +830,7 @@ extern "C" fn cal_any_range<const LARGEST: bool>(this: Id, _: Sel, flag: usize) 
     });
     NSRange { location: matches!(unit(flag), Some(0..=WEEKDAY)) as usize, length: length as usize }
 }
-extern "C" fn cal_unit_interval(this: Id, _: Sel, flag: usize, start: *mut Id, length: *mut f64, at: Id) -> bool {
+extern "C-unwind" fn cal_unit_interval(this: Id, _: Sel, flag: usize, start: *mut Id, length: *mut f64, at: Id) -> bool {
     let Some(i) = unit(flag) else { return false };
     let (a, b) = settings(this).interval(i, millis(at));
     unsafe {
@@ -843,20 +843,20 @@ extern "C" fn cal_unit_interval(this: Id, _: Sel, flag: usize, start: *mut Id, l
     }
     true
 }
-extern "C" fn cal_ordinal(this: Id, _: Sel, small: usize, large: usize, at: Id) -> isize {
+extern "C-unwind" fn cal_ordinal(this: Id, _: Sel, small: usize, large: usize, at: Id) -> isize {
     let n = unit(small).zip(unit(large)).and_then(|(s, l)| settings(this).ordinal(s, l, millis(at)));
     n.map_or(isize::MAX, |n| n as isize)
 }
-extern "C" fn cal_start_of_day(this: Id, _: Sel, at: Id) -> Id {
+extern "C-unwind" fn cal_start_of_day(this: Id, _: Sel, at: Id) -> Id {
     date(settings(this).start(DAY, millis(at)))
 }
-extern "C" fn cal_same_day(this: Id, _: Sel, a: Id, b: Id) -> bool {
+extern "C-unwind" fn cal_same_day(this: Id, _: Sel, a: Id, b: Id) -> bool {
     settings(this).same(DAY, millis(a), millis(b))
 }
-extern "C" fn cal_same(this: Id, _: Sel, a: Id, b: Id, flag: usize) -> bool {
+extern "C-unwind" fn cal_same(this: Id, _: Sel, a: Id, b: Id, flag: usize) -> bool {
     unit(flag).is_some_and(|i| settings(this).same(i, millis(a), millis(b)))
 }
-extern "C" fn cal_compare(this: Id, _: Sel, a: Id, b: Id, flag: usize) -> isize {
+extern "C-unwind" fn cal_compare(this: Id, _: Sel, a: Id, b: Id, flag: usize) -> isize {
     let s = settings(this);
     let at = |d| unit(flag).map_or(millis(d), |i| s.start(i, millis(d)));
     at(a).total_cmp(&at(b)) as isize
@@ -865,19 +865,19 @@ fn days_from_today(this: Id, at: Id, days: i64) -> bool {
     let s = settings(this);
     s.same(DAY, millis(at), s.add(DAY, days, now() * 1000.0, false))
 }
-extern "C" fn cal_is_today(this: Id, _: Sel, at: Id) -> bool {
+extern "C-unwind" fn cal_is_today(this: Id, _: Sel, at: Id) -> bool {
     days_from_today(this, at, 0)
 }
-extern "C" fn cal_is_yesterday(this: Id, _: Sel, at: Id) -> bool {
+extern "C-unwind" fn cal_is_yesterday(this: Id, _: Sel, at: Id) -> bool {
     days_from_today(this, at, -1)
 }
-extern "C" fn cal_is_tomorrow(this: Id, _: Sel, at: Id) -> bool {
+extern "C-unwind" fn cal_is_tomorrow(this: Id, _: Sel, at: Id) -> bool {
     days_from_today(this, at, 1)
 }
-extern "C" fn cal_is_weekend(this: Id, _: Sel, at: Id) -> bool {
+extern "C-unwind" fn cal_is_weekend(this: Id, _: Sel, at: Id) -> bool {
     matches!(settings(this).at(millis(at)).get(field::WEEKDAY), 1 | 7)
 }
-extern "C" fn cal_setting_time(this: Id, _: Sel, h: isize, m: isize, s: isize, of: Id, _options: usize) -> Id {
+extern "C-unwind" fn cal_setting_time(this: Id, _: Sel, h: isize, m: isize, s: isize, of: Id, _options: usize) -> Id {
     let c = settings(this).at(settings(this).start(DAY, millis(of)));
     c.set(field::HOUR, h as i64);
     c.set(field::MINUTE, m as i64);
@@ -889,7 +889,7 @@ fn one(i: usize, value: i64) -> Components {
     c.values[i] = value;
     c
 }
-extern "C" fn cal_setting(this: Id, _: Sel, flag: usize, value: isize, of: Id, options: usize) -> Id {
+extern "C-unwind" fn cal_setting(this: Id, _: Sel, flag: usize, value: isize, of: Id, options: usize) -> Id {
     let Some(i) = unit(flag) else { return NIL };
     let (s, t) = (settings(this), millis(of));
     if s.components(UNITS[i].0, t).values[i] == value as i64 {
@@ -897,25 +897,25 @@ extern "C" fn cal_setting(this: Id, _: Sel, flag: usize, value: isize, of: Id, o
     }
     s.next(t, &one(i, value as i64), options & BACKWARDS != 0).map_or(NIL, date)
 }
-extern "C" fn cal_matches(this: Id, _: Sel, at: Id, want: Id) -> bool {
+extern "C-unwind" fn cal_matches(this: Id, _: Sel, at: Id, want: Id) -> bool {
     let (want, have) = (components(want), settings(this).components(usize::MAX, millis(at)));
     (0..15).all(|i| !want.has(i) || want.values[i] == have.values[i])
 }
-extern "C" fn cal_next(this: Id, _: Sel, after: Id, want: Id, options: usize) -> Id {
+extern "C-unwind" fn cal_next(this: Id, _: Sel, after: Id, want: Id, options: usize) -> Id {
     settings(this).next(millis(after), &components(want), options & BACKWARDS != 0).map_or(NIL, date)
 }
-extern "C" fn cal_next_unit(this: Id, _: Sel, after: Id, flag: usize, value: isize, options: usize) -> Id {
+extern "C-unwind" fn cal_next_unit(this: Id, _: Sel, after: Id, flag: usize, value: isize, options: usize) -> Id {
     let want = unit(flag).map(|i| one(i, value as i64));
     want.and_then(|w| settings(this).next(millis(after), &w, options & BACKWARDS != 0)).map_or(NIL, date)
 }
-extern "C" fn cal_next_time(this: Id, _: Sel, after: Id, h: isize, m: isize, s: isize, options: usize) -> Id {
+extern "C-unwind" fn cal_next_time(this: Id, _: Sel, after: Id, h: isize, m: isize, s: isize, options: usize) -> Id {
     let mut want = one(HOUR, h as i64);
     want.values[MINUTE] = m as i64;
     want.values[SECOND] = s as i64;
     settings(this).next(millis(after), &want, options & BACKWARDS != 0).map_or(NIL, date)
 }
 // block(date, exact, &stop)
-extern "C" fn cal_enumerate(this: Id, _: Sel, after: Id, want: Id, options: usize, block: Id) {
+extern "C-unwind" fn cal_enumerate(this: Id, _: Sel, after: Id, want: Id, options: usize, block: Id) {
     let (s, want, mut t) = (settings(this), components(want), millis(after));
     let mut stop = false;
     while let Some(next) = s.next(t, &want, options & BACKWARDS != 0).filter(|_| !stop) {
@@ -925,12 +925,12 @@ extern "C" fn cal_enumerate(this: Id, _: Sel, after: Id, want: Id, options: usiz
     }
 }
 /// Names of months, days, eras: `UDateFormatSymbolType`.
-extern "C" fn cal_symbols<const KIND: i32>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_symbols<const KIND: i32>(this: Id, _: Sel) -> Id {
     let names = DateFormat::styled(0, 0, &settings(this).locale(), "GMT").symbols(KIND);
     // Days are numbered from 1; the name before the first is empty.
     objc_autorelease(nsarray_from_vec(names.iter().filter(|n| !n.is_empty()).map(|n| text(n)).collect()))
 }
-extern "C" fn cal_half_day<const PM: bool>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cal_half_day<const PM: bool>(this: Id, _: Sel) -> Id {
     const AM_PMS: i32 = 5;
     text(&DateFormat::styled(0, 0, &settings(this).locale(), "GMT").symbols(AM_PMS)[PM as usize])
 }
@@ -944,37 +944,37 @@ fn interval(o: Id) -> (f64, f64) {
 fn seconds(d: Id) -> f64 {
     crate::url_date::nsdate_time_interval_since_ref(d).unwrap_or_default()
 }
-extern "C" fn di_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn di_init(this: Id, _: Sel) -> Id {
     set_payload(this, Interval(now() - 978_307_200.0, 0.0));
     this
 }
-extern "C" fn di_init_length(this: Id, _: Sel, start: Id, length: f64) -> Id {
+extern "C-unwind" fn di_init_length(this: Id, _: Sel, start: Id, length: f64) -> Id {
     set_payload(this, Interval(seconds(start), length));
     this
 }
-extern "C" fn di_init_end(this: Id, _: Sel, start: Id, end: Id) -> Id {
+extern "C-unwind" fn di_init_end(this: Id, _: Sel, start: Id, end: Id) -> Id {
     set_payload(this, Interval(seconds(start), seconds(end) - seconds(start)));
     this
 }
-extern "C" fn di_start(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn di_start(this: Id, _: Sel) -> Id {
     objc_autorelease(nsdate_from_reference(interval(this).0))
 }
-extern "C" fn di_end(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn di_end(this: Id, _: Sel) -> Id {
     let (a, n) = interval(this);
     objc_autorelease(nsdate_from_reference(a + n))
 }
-extern "C" fn di_duration(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn di_duration(this: Id, _: Sel) -> f64 {
     interval(this).1
 }
-extern "C" fn di_contains(this: Id, _: Sel, d: Id) -> bool {
+extern "C-unwind" fn di_contains(this: Id, _: Sel, d: Id) -> bool {
     let (a, n) = interval(this);
     (a..=a + n).contains(&seconds(d))
 }
-extern "C" fn di_intersects(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn di_intersects(this: Id, _: Sel, other: Id) -> bool {
     let ((a, n), (b, m)) = (interval(this), interval(other));
     a <= b + m && b <= a + n
 }
-extern "C" fn di_intersection(this: Id, s: Sel, other: Id) -> Id {
+extern "C-unwind" fn di_intersection(this: Id, s: Sel, other: Id) -> Id {
     if !di_intersects(this, s, other) {
         return NIL;
     }
@@ -982,10 +982,10 @@ extern "C" fn di_intersection(this: Id, s: Sel, other: Id) -> Id {
     let start = a.max(b);
     new("NSDateInterval", Interval(start, (a + n).min(b + m) - start))
 }
-extern "C" fn di_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn di_equal(this: Id, _: Sel, other: Id) -> bool {
     is_a(other, "NSDateInterval") && interval(this) == interval(other)
 }
-extern "C" fn di_compare(this: Id, _: Sel, other: Id) -> isize {
+extern "C-unwind" fn di_compare(this: Id, _: Sel, other: Id) -> isize {
     interval(this).partial_cmp(&interval(other)).map_or(0, |o| o as isize)
 }
 

@@ -125,6 +125,56 @@ const TEXTS: &[(&str, &str)] = &[
     ("CBAdvertisementDataServiceUUIDsKey", "kCBAdvDataServiceUUIDs"),
     ("CBAdvertisementDataTxPowerLevelKey", "kCBAdvDataTxPowerLevel"),
     ("CBCentralManagerScanOptionAllowDuplicatesKey", "kCBScanOptionAllowDuplicates"),
+    // Cookies, lists, touch, games and what else apps name
+    ("NSHTTPCookieValue", "Value"),
+    ("NSHTTPCookiePath", "Path"),
+    ("NSHTTPCookieExpires", "Expires"),
+    ("NSHTTPCookieOriginURL", "OriginURL"),
+    ("NSHTTPCookieSecure", "Secure"),
+    ("NSTextListMarkerDisc", "{disc}"),
+    ("NSTextListMarkerDecimal", "{decimal}"),
+    ("NSTextListMarkerCircle", "{circle}"),
+    ("NSTextListMarkerSquare", "{square}"),
+    ("NSCollectionElementKindInterItemGapIndicator", "UICollectionElementKindInterItemGapIndicator"),
+    ("NSCollectionElementKindSectionHeader", "UICollectionElementKindSectionHeader"),
+    ("NSCollectionElementKindSectionFooter", "UICollectionElementKindSectionFooter"),
+    ("NSWorkspaceRecycleOperation", "recycle"),
+    ("NSMetadataQueryUserHomeScope", "kMDQueryScopeHome"),
+    ("CHHapticEventTypeHapticContinuous", "HapticContinuous"),
+    ("CHHapticEventTypeHapticTransient", "HapticTransient"),
+    ("CHHapticEventParameterIDHapticIntensity", "HapticIntensity"),
+    ("CHHapticEventParameterIDHapticSharpness", "HapticSharpness"),
+    ("CHHapticDynamicParameterIDHapticIntensityControl", "HapticIntensityControl"),
+    ("CHHapticDynamicParameterIDHapticSharpnessControl", "HapticSharpnessControl"),
+    ("LAErrorDomain", "com.apple.LocalAuthentication"),
+    ("DCErrorDomain", "com.apple.devicecheck.error"),
+    ("APP_SANDBOX_READ", "com.apple.app-sandbox.read"),
+    ("APP_SANDBOX_READ_WRITE", "com.apple.app-sandbox.read-write"),
+    ("CBAdvertisementDataIsConnectable", "kCBAdvDataIsConnectable"),
+    ("PDFAnnotationSubtypeText", "/Text"),
+    ("kAXTrustedCheckOptionPrompt", "AXTrustedCheckOptionPrompt"),
+    ("kVTProfileLevel_H264_Baseline_1_3", "H264_Baseline_1_3"),
+    ("kVTCompressionPropertyKey_MoreFramesAfterEnd", "MoreFramesAfterEnd"),
+    ("kVTCompressionPropertyKey_MoreFramesBeforeStart", "MoreFramesBeforeStart"),
+    ("kQLPreviewPropertyWidthKey", "Width"),
+    ("kQLPreviewPropertyHeightKey", "Height"),
+    ("kQLPreviewPropertyMIMETypeKey", "MimeType"),
+    ("kQLPreviewPropertyTextEncodingNameKey", "TextEncodingName"),
+    ("kQLPreviewPropertyStringEncodingKey", "StringEncoding"),
+    ("kQLPreviewPropertyAttachmentsKey", "Attachments"),
+    ("kQLPreviewPropertyAttachmentDataKey", "AttachmentData"),
+    ("kQLThumbnailPropertyExtensionKey", "Extension"),
+    ("kCIAttributeSliderMin", "CIAttributeSliderMin"),
+    ("kCIAttributeSliderMax", "CIAttributeSliderMax"),
+    ("kCIAttributeType", "CIAttributeType"),
+    ("GCInputDualShockTouchpadButton", "Touchpad Button"),
+    ("GCInputDualShockTouchpadOne", "Touchpad 1"),
+    ("GCInputDualShockTouchpadTwo", "Touchpad 2"),
+    ("GCInputXboxPaddleOne", "Paddle 1"),
+    ("GCInputXboxPaddleTwo", "Paddle 2"),
+    ("GCInputXboxPaddleThree", "Paddle 3"),
+    ("GCInputXboxPaddleFour", "Paddle 4"),
+    ("GCInputDirectionPad", "Direction Pad"),
     // Accessibility names that do not follow the others
     ("NSAccessibilityMarkedMisspelledTextAttribute", "AXMarkedMisspelled"),
     ("NSAccessibilityFontSizeKey", "AXFontSize"),
@@ -159,7 +209,44 @@ pub fn text_of(name: &str) -> Option<String> {
     if let Some(n) = between("kCFURL", "Key") {
         return Some(format!("NSURL{n}Key"));
     }
-    between("NS", "BindingOption").map(|n| format!("NS{n}"))
+    if let Some(n) = between("kDADiskDescription", "Key") {
+        return Some(format!("DA{n}"));
+    }
+    if let Some(n) = name.strip_prefix("GCInput") {
+        // `ButtonA` is "Button A", `LeftThumbstickButton` "Left Thumbstick Button".
+        return Some(n.chars().enumerate().flat_map(|(i, c)| (i > 0 && c.is_ascii_uppercase()).then_some(' ').into_iter().chain([c])).collect());
+    }
+    if let Some(n) = between("NS", "Binding").filter(|n| !n.contains("Selector")) {
+        let mut c = n.chars();
+        return c.next().map(|f| f.to_ascii_lowercase().to_string() + c.as_str());
+    }
+    if let Some(n) = between("NS", "BindingOption") {
+        return Some(format!("NS{n}"));
+    }
+    // These hold their own names, which do not look like a constant's.
+    const OWN: [&str; 14] = [
+        "NSTouchBarItemIdentifier", "NSViewAnimationFade", "NSStringTransform", "NSProcessPerformanceProfile", "NSWorkspaceLaunchConfiguration", "NSImageColorSync", "NSImageGamma",
+        "NSImageInterlaced", "NSImageProgressive", "MKLaunchOptions", "MLModel", "PHImage", "PHLivePhotoInfo", "NLTagScheme",
+    ];
+    OWN.iter().any(|o| name.starts_with(o)).then(|| name.into())
+}
+
+/// The address of a dictionary or a list that stays.
+fn shared(o: *mut std::ffi::c_void) -> usize {
+    let kept = obuntu_abi_objc::dispatch::objc_retain(o) as usize;
+    Box::leak(Box::new(kept)) as *const usize as usize
+}
+fn shared_dictionary(of: &[(&str, bool)]) -> usize {
+    use obuntu_abi_foundation::support::{class, send, text};
+    let d = send(class("NSMutableDictionary"), "dictionary", &[]);
+    for (k, v) in of {
+        send(d, "setObject:forKey:", &[send(class("NSNumber"), "numberWithBool:", &[usize::from(*v)]) as usize, text(k) as usize]);
+    }
+    shared(d)
+}
+fn shared_array(of: &[&str]) -> usize {
+    use obuntu_abi_foundation::support::{array, text};
+    shared(array(of.iter().map(|t| text(t)).collect()))
 }
 
 /// The address of a constant that is a number or an object of its own.
@@ -169,6 +256,12 @@ pub fn other(name: &str) -> Option<usize> {
         "kCFNull" => cell(obuntu_abi_foundation::json::nsnull_singleton() as u64),
         // macOS 15.3's, the version apps are told they run on.
         "kCFCoreFoundationVersionNumber" => cell(3302.0f64.to_bits()),
+        // A size a view has no wish for.
+        "NSViewNoIntrinsicMetric" | "NSViewNoInstrinsicMetric" => cell((-1.0f64).to_bits()),
+        // As long as it may be.
+        "GCHapticDurationInfinite" => cell(f32::MAX.to_bits() as u64),
+        "kDADiskDescriptionMatchVolumeMountable" => shared_dictionary(&[("DAVolumeMountable", true)]),
+        "kDADiskDescriptionWatchVolumePath" => shared_array(&["DAVolumePath"]),
         "NSURLSessionTaskPriorityDefault" => cell(0.5f32.to_bits() as u64),
         "NSURLSessionTaskPriorityLow" => cell(0.25f32.to_bits() as u64),
         "NSURLSessionTaskPriorityHigh" => cell(0.75f32.to_bits() as u64),
@@ -197,7 +290,9 @@ mod tests {
             ("NSAccessibilityFocusedUIElementChangedNotification", "AXFocusedUIElementChanged"), ("NSAccessibilityVerticalOrientationValue", "AXVerticalOrientation"),
             ("NSAccessibilitySearchDirectionNext", "AXSearchDirectionNext"), ("NSImageNameAddTemplate", "NSAddTemplate"),
             ("kCFNetworkProxiesHTTPSProxy", "HTTPSProxy"), ("kCFURLIsHiddenKey", "NSURLIsHiddenKey"),
-            ("NSNullPlaceholderBindingOption", "NSNullPlaceholder"), ("NSFontTextStyleSubheadline", "UICTFontTextStyleSubhead"),
+            ("NSNullPlaceholderBindingOption", "NSNullPlaceholder"), ("NSContentArrayBinding", "contentArray"), ("NSValueBinding", "value"),
+            ("GCInputButtonA", "Button A"), ("GCInputLeftThumbstickButton", "Left Thumbstick Button"), ("kDADiskDescriptionMediaNameKey", "DAMediaName"),
+            ("NSTouchBarItemIdentifierFixedSpaceLarge", "NSTouchBarItemIdentifierFixedSpaceLarge"), ("NSFontTextStyleSubheadline", "UICTFontTextStyleSubhead"),
         ] {
             assert_eq!(text_of(name).as_deref(), Some(text), "{name}");
         }

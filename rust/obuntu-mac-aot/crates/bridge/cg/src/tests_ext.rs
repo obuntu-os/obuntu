@@ -326,7 +326,7 @@ fn quartzcore_objc_layer_hierarchy_and_animations_work() {
     objc_msgSend(spring, intern_sel("setStiffness:"), 250.0f64.to_bits() as usize, 0, 0, 0);
     objc_msgSend(spring, intern_sel("setDamping:"), 18.0f64.to_bits() as usize, 0, 0, 0);
     // A `CFTimeInterval` result comes back in a floating-point register.
-    let settling_duration: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe {
+    let settling_duration: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 = unsafe {
         std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(
             obuntu_abi_objc::runtime::object_getClass(spring),
             intern_sel("settlingDuration"),
@@ -407,7 +407,7 @@ fn corevideo_display_link_pixel_buffer_and_cadisplaylink_work() {
 
     // CADisplayLink ObjC target/selector dispatch
     static CADL_TICKS: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn on_cadl(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    extern "C-unwind" fn on_cadl(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
         CADL_TICKS.fetch_add(1, Ordering::SeqCst);
         std::ptr::null_mut()
     }
@@ -814,7 +814,7 @@ fn coretext_cgfont_sfnt_tables_metrics_glyphs_and_toll_free_objc_font_work() {
     cg_data_provider_release(prov);
 
     // 3. Toll-free bridged ObjC NSFont* passed into CTFontCopyGraphicsFont & CTFontGetGlyphsForCharacters
-    extern "C" fn mock_font_size(_: *mut c_void, _: *const c_char) -> f64 { 18.0 }
+    extern "C-unwind" fn mock_font_size(_: *mut c_void, _: *const c_char) -> f64 { 18.0 }
     let mock_cls_name = CString::new("ObuntuMockNSFontForCT").unwrap();
     let mock_cls = objc_allocateClassPair(std::ptr::null(), mock_cls_name.as_ptr(), 0);
     class_addMethod(mock_cls, intern_sel("pointSize"), mock_font_size as *const c_void, std::ptr::null());

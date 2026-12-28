@@ -133,17 +133,17 @@ fn answer(n: usize, ask: impl FnOnce(Id)) -> Vec<Held> {
 }
 
 static SAMPLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-extern "C" fn heard_sample(_: Id, _: Sel, _: Id, sample: Id, kind: isize) {
+extern "C-unwind" fn heard_sample(_: Id, _: Sel, _: Id, sample: Id, kind: isize) {
     let to = if kind == 0 { &SAMPLES } else { &SOUNDS };
     lock(to).push(cf::retain(sample) as usize);
 }
 static SOUNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static CHOSEN: Mutex<Option<Held>> = Mutex::new(None);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
-extern "C" fn heard_choice(_: Id, _: Sel, _: Id, filter: Id, _: Id) {
+extern "C-unwind" fn heard_choice(_: Id, _: Sel, _: Id, filter: Id, _: Id) {
     *lock(&CHOSEN) = Some(Held::new(filter));
 }
-extern "C" fn heard_cancel(_: Id, _: Sel, _: Id, _: Id) {
+extern "C-unwind" fn heard_cancel(_: Id, _: Sel, _: Id, _: Id) {
     CANCELLED.store(true, Ordering::SeqCst);
 }
 fn listener() -> Id {
@@ -231,7 +231,7 @@ fn asks_five(o: Id, m: &str, a: [usize; 4]) -> bool {
 fn asks_float(o: Id, m: &str) -> f32 {
     let sel = obuntu_abi_objc::selector::intern_sel(m);
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(o), sel);
-    let f: extern "C" fn(Id, Sel) -> f32 = unsafe { std::mem::transmute(f) };
+    let f: extern "C-unwind" fn(Id, Sel) -> f32 = unsafe { std::mem::transmute(f) };
     f(o, sel)
 }
 
@@ -284,7 +284,7 @@ fn an_app_is_told_of_the_displays_and_its_own_windows() {
 }
 
 static ENDED: AtomicBool = AtomicBool::new(false);
-extern "C" fn heard_end(_: Id, _: Sel, _: Id, e: Id) {
+extern "C-unwind" fn heard_end(_: Id, _: Sel, _: Id, e: Id) {
     assert_eq!(send(e, "code", &[]) as isize, -3817);
     ENDED.store(true, Ordering::SeqCst);
 }

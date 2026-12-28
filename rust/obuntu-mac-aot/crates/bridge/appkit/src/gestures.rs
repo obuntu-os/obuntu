@@ -69,7 +69,7 @@ static OF_VIEWS: Mutex<Vec<(usize, Held)>> = Mutex::new(Vec::new());
 fn of_view(v: usize) -> Vec<Held> {
     OF_VIEWS.lock().unwrap().iter().filter(|x| x.0 == v).map(|x| x.1.clone()).collect()
 }
-extern "C" fn v_add(v: Id, _: Sel, r: Id) {
+extern "C-unwind" fn v_add(v: Id, _: Sel, r: Id) {
     if r.is_null() {
         return;
     }
@@ -79,16 +79,16 @@ extern "C" fn v_add(v: Id, _: Sel, r: Id) {
     all.retain(|x| x.0 != old.get() as usize || x.1.get() != r);
     all.push((v as usize, Held::new(r)));
 }
-extern "C" fn v_remove(v: Id, _: Sel, r: Id) {
+extern "C-unwind" fn v_remove(v: Id, _: Sel, r: Id) {
     let gone: Vec<_> = OF_VIEWS.lock().unwrap().extract_if(.., |x| x.0 == v as usize && x.1.get() == r).collect();
     if !gone.is_empty() {
         rec(r, |r| r.view = Weak::default());
     }
 }
-extern "C" fn v_all(v: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_all(v: Id, _: Sel) -> Id {
     array(of_view(v as usize).iter().map(Held::get).collect())
 }
-extern "C" fn v_set_all(v: Id, s: Sel, all: Id) {
+extern "C-unwind" fn v_set_all(v: Id, s: Sel, all: Id) {
     of_view(v as usize).iter().for_each(|r| v_remove(v, s, r.get()));
     list(all).into_iter().for_each(|r| v_add(v, s, r));
 }
@@ -99,44 +99,44 @@ pub(crate) fn view_gone(v: usize) {
         drop(gone);
     }
 }
-extern "C" fn init(r: Id, _: Sel, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn init(r: Id, _: Sel, target: Id, action: Sel) -> Id {
     rec(r, |r| (r.target, r.action) = (Weak::new(target), action as usize));
     r
 }
-extern "C" fn init_plain(r: Id, _: Sel) -> Id {
+extern "C-unwind" fn init_plain(r: Id, _: Sel) -> Id {
     rec(r, |_| ());
     r
 }
-extern "C" fn target(r: Id, _: Sel) -> Id {
+extern "C-unwind" fn target(r: Id, _: Sel) -> Id {
     objc_autorelease(objc_retain(rec(r, |r| r.target.held()).get()))
 }
-extern "C" fn set_target(r: Id, _: Sel, t: Id) {
+extern "C-unwind" fn set_target(r: Id, _: Sel, t: Id) {
     let t = Weak::new(t);
     let old = rec(r, |r| std::mem::replace(&mut r.target, t));
     drop(old);
 }
-extern "C" fn action(r: Id, _: Sel) -> Sel {
+extern "C-unwind" fn action(r: Id, _: Sel) -> Sel {
     rec(r, |r| r.action) as Sel
 }
-extern "C" fn set_action(r: Id, _: Sel, a: Sel) {
+extern "C-unwind" fn set_action(r: Id, _: Sel, a: Sel) {
     rec(r, |r| r.action = a as usize);
 }
-extern "C" fn view_of(r: Id, _: Sel) -> Id {
+extern "C-unwind" fn view_of(r: Id, _: Sel) -> Id {
     objc_autorelease(objc_retain(rec(r, |r| r.view.held()).get()))
 }
-extern "C" fn delegate(r: Id, _: Sel) -> Id {
+extern "C-unwind" fn delegate(r: Id, _: Sel) -> Id {
     objc_autorelease(objc_retain(rec(r, |r| r.delegate.held()).get()))
 }
-extern "C" fn set_delegate(r: Id, _: Sel, d: Id) {
+extern "C-unwind" fn set_delegate(r: Id, _: Sel, d: Id) {
     let d = Weak::new(d);
     let old = rec(r, |r| std::mem::replace(&mut r.delegate, d));
     drop(old);
 }
-extern "C" fn state(r: Id, _: Sel) -> isize {
+extern "C-unwind" fn state(r: Id, _: Sel) -> isize {
     rec(r, |r| r.state)
 }
 /// Goes on to another state, and tells its target of all but the first and the last.
-extern "C" fn set_state(r: Id, _: Sel, s: isize) {
+extern "C-unwind" fn set_state(r: Id, _: Sel, s: isize) {
     if s == BEGAN || s == ENDED && rec(r, |r| r.state) == POSSIBLE {
         let d = rec(r, |r| r.delegate.held());
         if responds(d.get(), "gestureRecognizerShouldBegin:") && !asks(d.get(), "gestureRecognizerShouldBegin:", &[r as usize]) {
@@ -155,17 +155,17 @@ extern "C" fn set_state(r: Id, _: Sel, s: isize) {
 fn within(p: CGPoint, v: Id) -> CGPoint {
     if v.is_null() { p } else { crate::views::convert_point(p, 0, v as usize) }
 }
-extern "C" fn location(r: Id, _: Sel, v: Id) -> CGPoint {
+extern "C-unwind" fn location(r: Id, _: Sel, v: Id) -> CGPoint {
     within(rec(r, |r| r.at), v)
 }
-extern "C" fn reset(_: Id, _: Sel) {}
-extern "C" fn yes_to(_: Id, _: Sel, _other: Id) -> bool {
+extern "C-unwind" fn reset(_: Id, _: Sel) {}
+extern "C-unwind" fn yes_to(_: Id, _: Sel, _other: Id) -> bool {
     true
 }
-extern "C" fn no_to(_: Id, _: Sel, _other: Id) -> bool {
+extern "C-unwind" fn no_to(_: Id, _: Sel, _other: Id) -> bool {
     false
 }
-extern "C" fn unseen(_: Id, _: Sel, _event: Id) {}
+extern "C-unwind" fn unseen(_: Id, _: Sel, _event: Id) {}
 
 // ---------------------------------------------------------------- The kinds there are
 
@@ -179,22 +179,22 @@ fn wants(r: Id, event: Id) -> bool {
 fn set(r: Id, s: isize) {
     send(r, "setState:", &[s as usize]);
 }
-extern "C" fn cl_down(r: Id, _: Sel, e: Id) {
+extern "C-unwind" fn cl_down(r: Id, _: Sel, e: Id) {
     let clicks = send(e, "clickCount", &[]) as usize as u64;
     if !wants(r, e) || clicks < number(r, "numberOfClicksRequired", 1) {
         set(r, FAILED);
     }
 }
-extern "C" fn cl_moved(r: Id, _: Sel, _: Id) {
+extern "C-unwind" fn cl_moved(r: Id, _: Sel, _: Id) {
     if rec(r, |r| far(r.from, r.at)) > SLOP {
         set(r, FAILED);
     }
 }
-extern "C" fn cl_up(r: Id, _: Sel, e: Id) {
+extern "C-unwind" fn cl_up(r: Id, _: Sel, e: Id) {
     let whole = (send(e, "clickCount", &[]) as usize as u64).is_multiple_of(number(r, "numberOfClicksRequired", 1).max(1));
     set(r, if whole { ENDED } else { FAILED });
 }
-extern "C" fn pr_down(r: Id, _: Sel, e: Id) {
+extern "C-unwind" fn pr_down(r: Id, _: Sel, e: Id) {
     if !wants(r, e) {
         return set(r, FAILED);
     }
@@ -210,7 +210,7 @@ extern "C" fn pr_down(r: Id, _: Sel, e: Id) {
         });
     });
 }
-extern "C" fn pr_moved(r: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pr_moved(r: Id, _: Sel, _: Id) {
     let (state, moved) = rec(r, |r| (r.state, far(r.from, r.at)));
     match state {
         POSSIBLE if moved > real(r, "allowableMovement", SLOP) => set(r, FAILED),
@@ -218,16 +218,16 @@ extern "C" fn pr_moved(r: Id, _: Sel, _: Id) {
         _ => {}
     }
 }
-extern "C" fn pr_up(r: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pr_up(r: Id, _: Sel, _: Id) {
     let began = matches!(rec(r, |r| r.state), BEGAN | CHANGED);
     set(r, if began { ENDED } else { FAILED });
 }
-extern "C" fn pa_down(r: Id, _: Sel, e: Id) {
+extern "C-unwind" fn pa_down(r: Id, _: Sel, e: Id) {
     if !wants(r, e) {
         set(r, FAILED);
     }
 }
-extern "C" fn pa_moved(r: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pa_moved(r: Id, _: Sel, _: Id) {
     let (state, moved) = rec(r, |r| (r.state, far(r.from, r.at)));
     if state == POSSIBLE && moved >= SLOP {
         set(r, BEGAN);
@@ -240,15 +240,15 @@ fn turned(p: CGPoint, v: Id) -> CGPoint {
     let (a, b) = (within(CGPoint { x: 0.0, y: 0.0 }, v), within(p, v));
     CGPoint { x: b.x - a.x, y: b.y - a.y }
 }
-extern "C" fn pa_translation(r: Id, _: Sel, v: Id) -> CGPoint {
+extern "C-unwind" fn pa_translation(r: Id, _: Sel, v: Id) -> CGPoint {
     let (at, zero) = rec(r, |r| (r.at, r.zero));
     turned(CGPoint { x: at.x - zero.x, y: at.y - zero.y }, v)
 }
-extern "C" fn pa_set_translation(r: Id, _: Sel, to: CGPoint, v: Id) {
+extern "C-unwind" fn pa_set_translation(r: Id, _: Sel, to: CGPoint, v: Id) {
     let up = turned(CGPoint { x: 0.0, y: 1.0 }, v).y;
     rec(r, |r| r.zero = CGPoint { x: r.at.x - to.x, y: r.at.y - to.y * if up < 0.0 { -1.0 } else { 1.0 } });
 }
-extern "C" fn pa_velocity(r: Id, _: Sel, v: Id) -> CGPoint {
+extern "C-unwind" fn pa_velocity(r: Id, _: Sel, v: Id) -> CGPoint {
     turned(rec(r, |r| r.velocity), v)
 }
 
@@ -447,14 +447,14 @@ mod tests {
     use obuntu_bridge_cg::CGRect;
 
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    extern "C" fn act(_: Id, _: Sel, r: Id) {
+    extern "C-unwind" fn act(_: Id, _: Sel, r: Id) {
         let name = if is_a(r, "NSClickGestureRecognizer") { "NSClick" } else { "NSPan" };
         SAID.lock().unwrap().push(format!("{name} {}", state(r, std::ptr::null())));
     }
-    extern "C" fn v_down(_: Id, _: Sel, _: Id) {
+    extern "C-unwind" fn v_down(_: Id, _: Sel, _: Id) {
         SAID.lock().unwrap().push("view down".into());
     }
-    extern "C" fn v_up(_: Id, _: Sel, _: Id) {
+    extern "C-unwind" fn v_up(_: Id, _: Sel, _: Id) {
         SAID.lock().unwrap().push("view up".into());
     }
 

@@ -414,14 +414,14 @@ pub fn init_string_constants() {
     });
 }
 
-extern "C" fn doc_ctrl_nil(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn doc_ctrl_nil(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
-extern "C" fn doc_ctrl_empty_arr(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn doc_ctrl_empty_arr(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_foundation::collections::nsarray_from_vec(Vec::new())
 }
 
-extern "C" fn ruler_init_with_scroll_view(
+extern "C-unwind" fn ruler_init_with_scroll_view(
     this: *mut c_void,
     _: *const c_char,
     scroll_view: usize,
@@ -463,11 +463,11 @@ extern "C" fn ruler_init_with_scroll_view(
     this
 }
 
-extern "C" fn ruler_required_thickness(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
+extern "C-unwind" fn ruler_required_thickness(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
     f64::from_bits(obuntu_abi_foundation::props::load_or(this, "ruleThickness", 16.0f64.to_bits()))
 }
 
-extern "C" fn ruler_invalidate_hash_marks(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ruler_invalidate_hash_marks(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_objc::runtime::objc_msgSend(this, obuntu_abi_objc::selector::intern_sel("setNeedsDisplay:"), 1, 0, 0, 0);
     std::ptr::null_mut()
 }

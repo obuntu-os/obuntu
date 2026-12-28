@@ -71,15 +71,15 @@ fn shown(this: Id) -> (String, Id) {
     let Some(item) = item else { return (view(this).map_or(String::new(), |v| v.text), send(this, "image", &[])) };
     (string(send(item, "title", &[])).unwrap_or_default(), send(item, "image", &[]))
 }
-extern "C" fn pp_init(this: Id, _: Sel, frame: CGRect, down: bool) -> Id {
-    let f: extern "C" fn(Id, Sel, CGRect) -> Id = unsafe {
+extern "C-unwind" fn pp_init(this: Id, _: Sel, frame: CGRect, down: bool) -> Id {
+    let f: extern "C-unwind" fn(Id, Sel, CGRect) -> Id = unsafe {
         std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(class("NSButton") as *const _, obuntu_abi_objc::selector::intern_sel("initWithFrame:")))
     };
     let this = f(this, obuntu_abi_objc::selector::intern_sel("initWithFrame:"), frame);
     props::store(this, "pullsDown", Kind::Int, down as u64);
     this
 }
-extern "C" fn pp_with_menu(c: Id, _: Sel, m: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn pp_with_menu(c: Id, _: Sel, m: Id, target: Id, action: Sel) -> Id {
     let b = send(send(c, "alloc", &[]), "init", &[]);
     send(b, "setMenu:", &[m as usize]);
     send(b, "setTarget:", &[target as usize]);
@@ -87,10 +87,10 @@ extern "C" fn pp_with_menu(c: Id, _: Sel, m: Id, target: Id, action: Sel) -> Id 
     send(b, "sizeToFit", &[]);
     objc_autorelease(b)
 }
-extern "C" fn pp_menu(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pp_menu(this: Id, _: Sel) -> Id {
     menu(this)
 }
-extern "C" fn pp_set_menu(this: Id, _: Sel, m: Id) {
+extern "C-unwind" fn pp_set_menu(this: Id, _: Sel, m: Id) {
     props::store(this, "menu", Kind::Strong, m as u64);
     props::store(this, "nothingChosen", Kind::Int, 0);
     let ticked = items(this).iter().position(|&i| number(i, "state") == 1);
@@ -112,19 +112,19 @@ fn insert(this: Id, title: Id, at: usize) {
     }
     redraw(this);
 }
-extern "C" fn pp_add(this: Id, _: Sel, title: Id) {
+extern "C-unwind" fn pp_add(this: Id, _: Sel, title: Id) {
     insert(this, title, usize::MAX);
 }
-extern "C" fn pp_add_all(this: Id, _: Sel, titles: Id) {
+extern "C-unwind" fn pp_add_all(this: Id, _: Sel, titles: Id) {
     list(titles).into_iter().for_each(|t| insert(this, t, usize::MAX));
 }
-extern "C" fn pp_insert(this: Id, _: Sel, title: Id, at: isize) {
+extern "C-unwind" fn pp_insert(this: Id, _: Sel, title: Id, at: isize) {
     insert(this, title, at.max(0) as usize);
 }
-extern "C" fn pp_remove_titled(this: Id, s: Sel, title: Id) {
+extern "C-unwind" fn pp_remove_titled(this: Id, s: Sel, title: Id) {
     pp_remove(this, s, send(menu(this), "indexOfItemWithTitle:", &[title as usize]) as isize);
 }
-extern "C" fn pp_remove(this: Id, _: Sel, i: isize) {
+extern "C-unwind" fn pp_remove(this: Id, _: Sel, i: isize) {
     let now = chosen(this);
     if i < 0 || i as usize >= items(this).len() {
         return;
@@ -136,72 +136,72 @@ extern "C" fn pp_remove(this: Id, _: Sel, i: isize) {
     }
     redraw(this);
 }
-extern "C" fn pp_remove_all(this: Id, _: Sel) {
+extern "C-unwind" fn pp_remove_all(this: Id, _: Sel) {
     send(menu(this), "removeAllItems", &[]);
     choose(this, -1);
     props::store(this, "nothingChosen", Kind::Int, 0);
 }
-extern "C" fn pp_items(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pp_items(this: Id, _: Sel) -> Id {
     send(menu(this), "itemArray", &[])
 }
-extern "C" fn pp_count(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn pp_count(this: Id, _: Sel) -> usize {
     items(this).len()
 }
-extern "C" fn pp_titles(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pp_titles(this: Id, _: Sel) -> Id {
     array(items(this).into_iter().map(|i| send(i, "title", &[])).collect())
 }
-extern "C" fn pp_at(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn pp_at(this: Id, _: Sel, i: isize) -> Id {
     usize::try_from(i).ok().and_then(|i| items(this).get(i).copied()).unwrap_or(NIL)
 }
-extern "C" fn pp_title_at(this: Id, s: Sel, i: isize) -> Id {
+extern "C-unwind" fn pp_title_at(this: Id, s: Sel, i: isize) -> Id {
     let item = pp_at(this, s, i);
     if item.is_null() { text("") } else { send(item, "title", &[]) }
 }
-extern "C" fn pp_last(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pp_last(this: Id, _: Sel) -> Id {
     items(this).last().copied().unwrap_or(NIL)
 }
-extern "C" fn pp_titled(this: Id, _: Sel, t: Id) -> Id {
+extern "C-unwind" fn pp_titled(this: Id, _: Sel, t: Id) -> Id {
     send(menu(this), "itemWithTitle:", &[t as usize])
 }
-extern "C" fn pp_index(this: Id, _: Sel, i: Id) -> isize {
+extern "C-unwind" fn pp_index(this: Id, _: Sel, i: Id) -> isize {
     send(menu(this), "indexOfItem:", &[i as usize]) as isize
 }
-extern "C" fn pp_index_titled(this: Id, _: Sel, t: Id) -> isize {
+extern "C-unwind" fn pp_index_titled(this: Id, _: Sel, t: Id) -> isize {
     send(menu(this), "indexOfItemWithTitle:", &[t as usize]) as isize
 }
-extern "C" fn pp_index_tagged(this: Id, _: Sel, t: isize) -> isize {
+extern "C-unwind" fn pp_index_tagged(this: Id, _: Sel, t: isize) -> isize {
     send(menu(this), "indexOfItemWithTag:", &[t as usize]) as isize
 }
-extern "C" fn pp_index_for(this: Id, _: Sel, o: Id) -> isize {
+extern "C-unwind" fn pp_index_for(this: Id, _: Sel, o: Id) -> isize {
     items(this).iter().position(|&i| {
         let own = send(i, "representedObject", &[]);
         own == o || !own.is_null() && asks(own, "isEqual:", &[o as usize])
     }).map_or(-1, |i| i as isize)
 }
-extern "C" fn pp_chosen(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn pp_chosen(this: Id, _: Sel) -> isize {
     chosen(this)
 }
-extern "C" fn pp_chosen_item(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn pp_chosen_item(this: Id, s: Sel) -> Id {
     pp_at(this, s, chosen(this))
 }
-extern "C" fn pp_chosen_title(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn pp_chosen_title(this: Id, s: Sel) -> Id {
     let i = pp_chosen_item(this, s);
     if i.is_null() { NIL } else { send(i, "title", &[]) }
 }
-extern "C" fn pp_chosen_tag(this: Id, s: Sel) -> isize {
+extern "C-unwind" fn pp_chosen_tag(this: Id, s: Sel) -> isize {
     let i = pp_chosen_item(this, s);
     if i.is_null() { -1 } else { send(i, "tag", &[]) as isize }
 }
-extern "C" fn pp_choose(this: Id, _: Sel, i: isize) {
+extern "C-unwind" fn pp_choose(this: Id, _: Sel, i: isize) {
     choose(this, i);
 }
-extern "C" fn pp_choose_item(this: Id, s: Sel, i: Id) {
+extern "C-unwind" fn pp_choose_item(this: Id, s: Sel, i: Id) {
     choose(this, if i.is_null() { -1 } else { pp_index(this, s, i) });
 }
-extern "C" fn pp_choose_titled(this: Id, s: Sel, t: Id) {
+extern "C-unwind" fn pp_choose_titled(this: Id, s: Sel, t: Id) {
     choose(this, pp_index_titled(this, s, t));
 }
-extern "C" fn pp_choose_tagged(this: Id, s: Sel, t: isize) -> bool {
+extern "C-unwind" fn pp_choose_tagged(this: Id, s: Sel, t: isize) -> bool {
     let i = pp_index_tagged(this, s, t);
     if i >= 0 {
         choose(this, i);
@@ -209,7 +209,7 @@ extern "C" fn pp_choose_tagged(this: Id, s: Sel, t: isize) -> bool {
     i >= 0
 }
 /// Its title is one of its items', which is added if need be.
-extern "C" fn pp_set_title(this: Id, s: Sel, t: Id) {
+extern "C-unwind" fn pp_set_title(this: Id, s: Sel, t: Id) {
     if pulls_down(this) {
         match items(this).first() {
             Some(&i) => {
@@ -224,10 +224,10 @@ extern "C" fn pp_set_title(this: Id, s: Sel, t: Id) {
     }
     pp_choose_titled(this, s, t);
 }
-extern "C" fn pp_title(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pp_title(this: Id, _: Sel) -> Id {
     text(&shown(this).0)
 }
-extern "C" fn pp_show_chosen(this: Id, _: Sel) {
+extern "C-unwind" fn pp_show_chosen(this: Id, _: Sel) {
     redraw(this);
 }
 const ARROWS: f64 = 24.0;
@@ -239,7 +239,7 @@ pub(crate) fn font(this: Id) -> (CTFont, f64) {
 fn has_arrows(this: Id) -> bool {
     props::load_or(this, "arrowPosition", 1) != 0
 }
-extern "C" fn pp_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn pp_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(c), Some(v)) = (context(), view(this)) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -290,7 +290,7 @@ pub(crate) fn cut(text: &str, f: &CTFont, room: f64) -> String {
 }
 const HEIGHTS: [f64; 5] = [24.0, 20.0, 16.0, 28.0, 36.0];
 /// As wide as its widest item, so that choosing does not change it.
-extern "C" fn pp_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn pp_size(this: Id, _: Sel) -> CGSize {
     let (f, points) = font(this);
     let bordered = number(this, "isBordered") & 0xff != 0;
     let all = if pulls_down(this) { items(this).into_iter().take(1).collect() } else { items(this) };
@@ -311,7 +311,7 @@ extern "C-unwind" fn pp_down(this: Id, _: Sel, _event: Id) {
         send(this, "performClick:", &[0]);
     }
 }
-extern "C" fn pp_up(_: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pp_up(_: Id, _: Sel, _: Id) {
     // The menu takes everything from the press on.
 }
 extern "C-unwind" fn pp_click(this: Id, _: Sel, _: Id) {
@@ -418,7 +418,7 @@ fn widths(this: Id) -> Vec<f64> {
     }
     wide
 }
-extern "C" fn sg_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn sg_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(c), Some(v)) = (context(), view(this)) else { return };
     let b = view_bounds_rect(this as usize);
     let h = b.size.height;
@@ -470,7 +470,7 @@ fn under(this: Id, event: Id) -> Option<usize> {
         p.x < end
     }).filter(|&i| at(this, i as isize, false, |s| s.enabled))
 }
-extern "C" fn sg_down(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn sg_down(this: Id, _: Sel, event: Id) {
     if view(this).is_some_and(|v| v.enabled) {
         let i = under(this, event);
         segments(this, |s| s.pressed = i);
@@ -493,7 +493,7 @@ extern "C-unwind" fn sg_up(this: Id, _: Sel, event: Id) {
     }
     crate::bindings::act(this, v.action_sel, v.target);
 }
-extern "C" fn sg_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn sg_size(this: Id, _: Sel) -> CGSize {
     let (f, _) = font(this);
     let wide = segments(this, |s| s.all.clone()).iter().map(|s| {
         let image = image_size(s.image.get()).width;
@@ -502,10 +502,10 @@ extern "C" fn sg_size(this: Id, _: Sel) -> CGSize {
     }).sum();
     CGSize { width: wide, height: HEIGHTS[number(this, "controlSize").min(4)] }
 }
-extern "C" fn sg_count(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn sg_count(this: Id, _: Sel) -> isize {
     segments(this, |s| s.all.len() as isize)
 }
-extern "C" fn sg_set_count(this: Id, _: Sel, n: isize) {
+extern "C-unwind" fn sg_set_count(this: Id, _: Sel, n: isize) {
     segments(this, |s| {
         if s.all.is_empty() {
             s.last = -1;
@@ -514,76 +514,76 @@ extern "C" fn sg_set_count(this: Id, _: Sel, n: isize) {
     });
     redraw(this);
 }
-extern "C" fn sg_selected(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn sg_selected(this: Id, _: Sel) -> isize {
     let momentary = number(this, "trackingMode") == MOMENTARY;
     segments(this, |s| {
         let on = |i: isize| usize::try_from(i).ok().and_then(|i| s.all.get(i)).is_some_and(|x| x.selected);
         if momentary || on(s.last) { s.last } else { s.all.iter().position(|x| x.selected).map_or(-1, |i| i as isize) }
     })
 }
-extern "C" fn sg_select(this: Id, _: Sel, i: isize) {
+extern "C-unwind" fn sg_select(this: Id, _: Sel, i: isize) {
     if i < 0 {
         segments(this, |s| s.all.iter_mut().for_each(|x| x.selected = false));
     }
     select(this, i, true);
 }
-extern "C" fn sg_set_selected(this: Id, _: Sel, on: bool, i: isize) {
+extern "C-unwind" fn sg_set_selected(this: Id, _: Sel, on: bool, i: isize) {
     select(this, i, on);
 }
-extern "C" fn sg_is_selected(this: Id, _: Sel, i: isize) -> bool {
+extern "C-unwind" fn sg_is_selected(this: Id, _: Sel, i: isize) -> bool {
     at(this, i, false, |s| s.selected)
 }
-extern "C" fn sg_select_tag(this: Id, _: Sel, tag: isize) -> bool {
+extern "C-unwind" fn sg_select_tag(this: Id, _: Sel, tag: isize) -> bool {
     let i = segments(this, |s| s.all.iter().position(|x| x.tag == tag));
     if let Some(i) = i {
         select(this, i as isize, true);
     }
     i.is_some()
 }
-extern "C" fn sg_label(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn sg_label(this: Id, _: Sel, i: isize) -> Id {
     text(&at(this, i, String::new(), |s| s.label.clone()))
 }
-extern "C" fn sg_set_label(this: Id, _: Sel, l: Id, i: isize) {
+extern "C-unwind" fn sg_set_label(this: Id, _: Sel, l: Id, i: isize) {
     let l = string(l).unwrap_or_default();
     alter(this, i, |s| s.label = l);
 }
-extern "C" fn sg_image(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn sg_image(this: Id, _: Sel, i: isize) -> Id {
     at(this, i, NIL, |s| s.image.get())
 }
-extern "C" fn sg_set_image(this: Id, _: Sel, o: Id, i: isize) {
+extern "C-unwind" fn sg_set_image(this: Id, _: Sel, o: Id, i: isize) {
     alter(this, i, |s| s.image = Held::new(o));
 }
-extern "C" fn sg_menu(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn sg_menu(this: Id, _: Sel, i: isize) -> Id {
     at(this, i, NIL, |s| s.menu.get())
 }
-extern "C" fn sg_set_menu(this: Id, _: Sel, o: Id, i: isize) {
+extern "C-unwind" fn sg_set_menu(this: Id, _: Sel, o: Id, i: isize) {
     alter(this, i, |s| s.menu = Held::new(o));
 }
-extern "C" fn sg_tip(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn sg_tip(this: Id, _: Sel, i: isize) -> Id {
     at(this, i, NIL, |s| s.tip.get())
 }
-extern "C" fn sg_set_tip(this: Id, _: Sel, o: Id, i: isize) {
+extern "C-unwind" fn sg_set_tip(this: Id, _: Sel, o: Id, i: isize) {
     alter(this, i, |s| s.tip = Held::new(o));
 }
-extern "C" fn sg_width(this: Id, _: Sel, i: isize) -> f64 {
+extern "C-unwind" fn sg_width(this: Id, _: Sel, i: isize) -> f64 {
     at(this, i, 0.0, |s| s.width)
 }
-extern "C" fn sg_set_width(this: Id, _: Sel, w: f64, i: isize) {
+extern "C-unwind" fn sg_set_width(this: Id, _: Sel, w: f64, i: isize) {
     alter(this, i, |s| s.width = w);
 }
 pub(crate) fn set_width(this: Id, w: f64, i: isize) {
     alter(this, i, |s| s.width = w);
 }
-extern "C" fn sg_tag(this: Id, _: Sel, i: isize) -> isize {
+extern "C-unwind" fn sg_tag(this: Id, _: Sel, i: isize) -> isize {
     at(this, i, 0, |s| s.tag)
 }
-extern "C" fn sg_set_tag(this: Id, _: Sel, t: isize, i: isize) {
+extern "C-unwind" fn sg_set_tag(this: Id, _: Sel, t: isize, i: isize) {
     alter(this, i, |s| s.tag = t);
 }
-extern "C" fn sg_enabled(this: Id, _: Sel, i: isize) -> bool {
+extern "C-unwind" fn sg_enabled(this: Id, _: Sel, i: isize) -> bool {
     at(this, i, false, |s| s.enabled)
 }
-extern "C" fn sg_set_enabled(this: Id, _: Sel, on: bool, i: isize) {
+extern "C-unwind" fn sg_set_enabled(this: Id, _: Sel, on: bool, i: isize) {
     alter(this, i, |s| s.enabled = on);
 }
 fn new_segments(c: Id, n: usize, mode: usize, target: Id, action: Sel) -> Id {
@@ -594,14 +594,14 @@ fn new_segments(c: Id, n: usize, mode: usize, target: Id, action: Sel) -> Id {
     send(s, "setAction:", &[action as usize]);
     objc_autorelease(s)
 }
-extern "C" fn sg_with_labels(c: Id, _: Sel, labels: Id, mode: usize, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn sg_with_labels(c: Id, _: Sel, labels: Id, mode: usize, target: Id, action: Sel) -> Id {
     let all = list(labels);
     let s = new_segments(c, all.len(), mode, target, action);
     all.into_iter().enumerate().for_each(|(i, l)| sg_set_label(s, std::ptr::null(), l, i as isize));
     send(s, "sizeToFit", &[]);
     s
 }
-extern "C" fn sg_with_images(c: Id, _: Sel, images: Id, mode: usize, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn sg_with_images(c: Id, _: Sel, images: Id, mode: usize, target: Id, action: Sel) -> Id {
     let all = list(images);
     let s = new_segments(c, all.len(), mode, target, action);
     all.into_iter().enumerate().for_each(|(i, o)| sg_set_image(s, std::ptr::null(), o, i as isize));

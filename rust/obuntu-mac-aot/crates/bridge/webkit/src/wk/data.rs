@@ -178,20 +178,20 @@ struct Record {
 fn new_store(kind: Kind) -> Id {
     alloc_with_payload(get_class("WKWebsiteDataStore"), Arc::new(Store { kind }))
 }
-extern "C" fn default_data_store(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn default_data_store(_: Id, _: Sel) -> Id {
     static O: OnceLock<usize> = OnceLock::new();
     *O.get_or_init(|| pin_immortal(alloc_with_payload(get_class("WKWebsiteDataStore"), Store::default_store())) as usize) as Id
 }
-extern "C" fn non_persistent_store(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn non_persistent_store(_: Id, _: Sel) -> Id {
     auto(new_store(Kind::Private(Mutex::new(None))))
 }
-extern "C" fn store_for_identifier(_: Id, _: Sel, uuid: Id) -> Id {
+extern "C-unwind" fn store_for_identifier(_: Id, _: Sel, uuid: Id) -> Id {
     auto(new_store(Kind::Identified(text(send(uuid, "UUIDString", &[])))))
 }
-extern "C" fn is_persistent(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn is_persistent(this: Id, _: Sel) -> u64 {
     !matches!(store_of(this).kind, Kind::Private(_)) as u64
 }
-extern "C" fn identifier(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn identifier(this: Id, _: Sel) -> Id {
     match &store_of(this).kind {
         Kind::Identified(id) => auto(send(send(cls("NSUUID"), "alloc", &[]), "initWithUUIDString:", &[ns(id) as usize])),
         _ => NIL,
@@ -201,14 +201,14 @@ fn string_set<'a>(items: impl Iterator<Item = &'a str>) -> Id {
     let a = auto(nsarray_from_vec(items.map(ns).collect()));
     send(cls("NSSet"), "setWithArray:", &[a as usize])
 }
-extern "C" fn all_data_types(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn all_data_types(_: Id, _: Sel) -> Id {
     string_set(all_types())
 }
 fn wanted(types: Id) -> Vec<String> {
     if types.is_null() { Vec::new() } else { array_items(send(types, "allObjects", &[])).into_iter().map(text).collect() }
 }
 
-extern "C" fn fetch_records(this: Id, _: Sel, types: Id, handler: Id) {
+extern "C-unwind" fn fetch_records(this: Id, _: Sel, types: Id, handler: Id) {
     let (types, store, handler) = (wanted(types), store_of(this), Obj(keep_block(handler)));
     std::thread::spawn(move || {
         let found = store.records(&types).unwrap_or_else(|e| {
@@ -235,18 +235,18 @@ fn remove(this: Id, types: Id, sites: Option<Vec<String>>, since: f64, handler: 
         post_main(move || call_block(handler, &[]));
     });
 }
-extern "C" fn remove_since(this: Id, _: Sel, types: Id, date: Id, handler: Id) {
+extern "C-unwind" fn remove_since(this: Id, _: Sel, types: Id, date: Id, handler: Id) {
     remove(this, types, None, nsdate_to_unix_secs(date).unwrap_or(0.0), handler);
 }
-extern "C" fn remove_for_records(this: Id, _: Sel, types: Id, records: Id, handler: Id) {
+extern "C-unwind" fn remove_for_records(this: Id, _: Sel, types: Id, records: Id, handler: Id) {
     let sites = array_items(records).into_iter().filter_map(|r| unsafe { payload_ref::<Record>(r) }).map(|r| r.site.clone()).collect();
     remove(this, types, Some(sites), 0.0, handler);
 }
 
-extern "C" fn record_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn record_name(this: Id, _: Sel) -> Id {
     unsafe { payload_ref::<Record>(this) }.map_or(NIL, |r| ns(&r.site))
 }
-extern "C" fn record_types(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn record_types(this: Id, _: Sel) -> Id {
     unsafe { payload_ref::<Record>(this) }.map_or(NIL, |r| string_set(r.types.iter().copied()))
 }
 

@@ -926,7 +926,7 @@ extern "C-unwind" fn d_point(c: Id, _: Sel, key: Id) -> obuntu_bridge_cg::CGPoin
     let s = rect(c, key).size;
     obuntu_bridge_cg::CGPoint { x: s.width, y: s.height }
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 

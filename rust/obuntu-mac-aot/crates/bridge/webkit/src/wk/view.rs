@@ -204,7 +204,7 @@ fn init(this: Id, frame: CGRect, config: Id) -> Id {
     }
     let sel = intern_sel("initWithFrame:");
     let base = class_getMethodImplementation(get_class("NSView"), sel);
-    let base: extern "C" fn(Id, Sel, usize, usize, usize, usize) -> Id = unsafe { std::mem::transmute(base) };
+    let base: extern "C-unwind" fn(Id, Sel, usize, usize, usize, usize) -> Id = unsafe { std::mem::transmute(base) };
     base(this, sel, 0, 0, 0, 0);
     set_view_frame(this, frame);
 
@@ -247,20 +247,20 @@ fn frame_argument() -> CGRect {
     let [x, y, w, h] = msg_rect_arg();
     CGRect::new(x, y, w, h)
 }
-extern "C" fn init_frame_config(this: Id, _: Sel, config: Id) -> Id {
+extern "C-unwind" fn init_frame_config(this: Id, _: Sel, config: Id) -> Id {
     init(this, frame_argument(), config)
 }
-extern "C" fn init_frame(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn init_frame(this: Id, _: Sel) -> Id {
     init(this, frame_argument(), NIL)
 }
-extern "C" fn init_plain(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn init_plain(this: Id, _: Sel) -> Id {
     init(this, CGRect::new(0.0, 0.0, 0.0, 0.0), NIL)
 }
-extern "C" fn init_coder(this: Id, _: Sel, _coder: Id) -> Id {
+extern "C-unwind" fn init_coder(this: Id, _: Sel, _coder: Id) -> Id {
     // A nib gives the view its frame afterwards.
     init(this, CGRect::new(0.0, 0.0, 0.0, 0.0), NIL)
 }
-extern "C" fn dealloc(this: Id, _: Sel) {
+extern "C-unwind" fn dealloc(this: Id, _: Sel) {
     let Some(v) = views().remove(&(this as usize)) else { return };
     let page = {
         let mut s = v.state();
@@ -278,7 +278,7 @@ extern "C" fn dealloc(this: Id, _: Sel) {
     v.run(|_| {}); // wakes the thread, which then ends
     obuntu_bridge_appkit::state::store().lock().unwrap_or_else(|e| e.into_inner()).views.remove(&(this as usize));
 }
-extern "C" fn configuration(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn configuration(this: Id, _: Sel) -> Id {
     auto(send(load(this, "viewConfiguration") as Id, "copy", &[]))
 }
 
@@ -287,28 +287,28 @@ extern "C" fn configuration(this: Id, _: Sel) -> Id {
 fn shown<T>(this: Id, none: T, f: impl FnOnce(&Shown) -> T) -> T {
     view_of(this).map_or(none, |v| f(&v.state().shown))
 }
-extern "C" fn get_url(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn get_url(this: Id, _: Sel) -> Id {
     match shown(this, String::new(), |s| s.url.clone()) {
         u if u.is_empty() => NIL,
         u => url(&u),
     }
 }
-extern "C" fn get_title(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn get_title(this: Id, _: Sel) -> Id {
     ns(&shown(this, String::new(), |s| s.title.clone()))
 }
-extern "C" fn is_loading(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn is_loading(this: Id, _: Sel) -> u64 {
     shown(this, 0, |s| s.loading as u64)
 }
-extern "C" fn progress(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn progress(this: Id, _: Sel) -> f64 {
     shown(this, 0.0, |s| s.progress)
 }
-extern "C" fn can_go_back(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn can_go_back(this: Id, _: Sel) -> u64 {
     shown(this, 0, |s| s.can_go_back as u64)
 }
-extern "C" fn can_go_forward(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn can_go_forward(this: Id, _: Sel) -> u64 {
     shown(this, 0, |s| s.can_go_forward as u64)
 }
-extern "C" fn only_secure_content(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn only_secure_content(this: Id, _: Sel) -> u64 {
     // Browsers block insecure scripts and frames in secure pages, so the page decides.
     shown(this, 0, |s| s.url.starts_with("https://") as u64)
 }
@@ -318,7 +318,7 @@ extern "C" fn only_secure_content(this: Id, _: Sel) -> u64 {
 fn start(this: Id, l: Load) -> Id {
     view_of(this).map_or(NIL, |v| navigation::load(&v, l))
 }
-extern "C" fn load_request(this: Id, _: Sel, request: Id) -> Id {
+extern "C-unwind" fn load_request(this: Id, _: Sel, request: Id) -> Id {
     let headers = send(request, "allHTTPHeaderFields", &[]);
     let pairs = obuntu_abi_foundation::collections::nsdict_to_pairs(headers).unwrap_or_default();
     start(this, Load {
@@ -329,47 +329,47 @@ extern "C" fn load_request(this: Id, _: Sel, request: Id) -> Id {
         ..Default::default()
     })
 }
-extern "C" fn load_html(this: Id, _: Sel, html: Id, base: Id) -> Id {
+extern "C-unwind" fn load_html(this: Id, _: Sel, html: Id, base: Id) -> Id {
     start(this, Load::content(url_text(base), "text/html; charset=utf-8".into(), text(html).into_bytes()))
 }
-extern "C" fn load_data(this: Id, _: Sel, data: Id, mime: Id, encoding: Id, base: Id) -> Id {
+extern "C-unwind" fn load_data(this: Id, _: Sel, data: Id, mime: Id, encoding: Id, base: Id) -> Id {
     let charset = text(encoding);
     let mime = text(mime) + &if charset.is_empty() { String::new() } else { format!("; charset={charset}") };
     start(this, Load::content(url_text(base), mime, nsdata_to_vec(data).unwrap_or_default()))
 }
-extern "C" fn load_file(this: Id, _: Sel, file: Id, _readable: Id) -> Id {
+extern "C-unwind" fn load_file(this: Id, _: Sel, file: Id, _readable: Id) -> Id {
     start(this, Load { url: url_text(file), ..Default::default() })
 }
-extern "C" fn reload(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn reload(this: Id, _: Sel) -> Id {
     view_of(this).map_or(NIL, |v| navigation::reload(&v, false))
 }
-extern "C" fn reload_from_origin(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn reload_from_origin(this: Id, _: Sel) -> Id {
     view_of(this).map_or(NIL, |v| navigation::reload(&v, true))
 }
-extern "C" fn stop_loading(this: Id, _: Sel) {
+extern "C-unwind" fn stop_loading(this: Id, _: Sel) {
     if let Some(v) = view_of(this) {
         navigation::stop(&v);
     }
 }
-extern "C" fn go_back(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn go_back(this: Id, _: Sel) -> Id {
     view_of(this).map_or(NIL, |v| navigation::traverse(&v, -1))
 }
-extern "C" fn go_forward(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn go_forward(this: Id, _: Sel) -> Id {
     view_of(this).map_or(NIL, |v| navigation::traverse(&v, 1))
 }
 
 // ----- scripts -----
 
-extern "C" fn evaluate(this: Id, _: Sel, script: Id, handler: Id) {
+extern "C-unwind" fn evaluate(this: Id, _: Sel, script: Id, handler: Id) {
     page::evaluate(this, text(script), NIL, None, handler);
 }
-extern "C" fn evaluate_in(this: Id, _: Sel, script: Id, frame: Id, world: Id, handler: Id) {
+extern "C-unwind" fn evaluate_in(this: Id, _: Sel, script: Id, frame: Id, world: Id, handler: Id) {
     page::evaluate(this, text(script), frame, world_of(world), handler);
 }
-extern "C" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, frame: Id, world: Id, handler: Id) {
+extern "C-unwind" fn call_async(this: Id, _: Sel, body: Id, arguments: Id, frame: Id, world: Id, handler: Id) {
     page::call_async(this, text(body), arguments, frame, world_of(world), handler);
 }
-extern "C" fn set_custom_user_agent(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn set_custom_user_agent(this: Id, _: Sel, s: Id) {
     store(this, "customUserAgent", Kind::Copy, s as u64);
     if let Some(v) = view_of(this) {
         v.run(|v| {
@@ -379,7 +379,7 @@ extern "C" fn set_custom_user_agent(this: Id, _: Sel, s: Id) {
         });
     }
 }
-extern "C" fn set_navigation_delegate(this: Id, _: Sel, d: Id) {
+extern "C-unwind" fn set_navigation_delegate(this: Id, _: Sel, d: Id) {
     store(this, "navigationDelegate", Kind::Assign, d as u64);
     if let Some(v) = view_of(this) {
         navigation::delegate_changed(&v);

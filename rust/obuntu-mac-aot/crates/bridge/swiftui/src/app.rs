@@ -165,7 +165,7 @@ fn realize_scene(scene: &Value) {
             let h = h.clamp(300.0, 900.0);
             let win_cls = objc_getClass(c"NSWindow".as_ptr()) as *mut c_void;
             let alloc = objc_msgSend(win_cls, intern_sel("alloc"), 0, 0, 0, 0);
-            type InitWin = extern "C" fn(*mut c_void, *const std::ffi::c_char, CGRect, usize, usize, u8) -> *mut c_void;
+            type InitWin = extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, CGRect, usize, usize, u8) -> *mut c_void;
             let init_sel = intern_sel("initWithContentRect:styleMask:backing:defer:");
             let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(
                 win_cls as *const obuntu_abi_objc::runtime::ObjcClass,
@@ -190,7 +190,7 @@ fn realize_scene(scene: &Value) {
             if !sb_cls.is_null() {
                 let sb = objc_msgSend(sb_cls, intern_sel("systemStatusBar"), 0, 0, 0, 0);
                 if !sb.is_null() {
-                    type StatusItemWithLen = extern "C" fn(*mut c_void, *const std::ffi::c_char, f64) -> *mut c_void;
+                    type StatusItemWithLen = extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, f64) -> *mut c_void;
                     let sel = intern_sel("statusItemWithLength:");
                     let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(
                         sb_cls as *const obuntu_abi_objc::runtime::ObjcClass,

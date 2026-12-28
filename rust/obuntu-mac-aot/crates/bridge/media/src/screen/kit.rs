@@ -65,7 +65,7 @@ fn on(queue: Id, f: impl FnOnce() + Send + 'static) {
 struct Area {
     frame: Option<CGRect>,
 }
-pub(super) extern "C" fn area_frame(this: Id, _: Sel) -> CGRect {
+pub(super) extern "C-unwind" fn area_frame(this: Id, _: Sel) -> CGRect {
     with::<Area, _>(this, |a| a.frame).unwrap_or(NOWHERE)
 }
 fn part_of(name: &str, frame: CGRect) -> Id {
@@ -135,22 +135,22 @@ fn content(on_screen: bool, block: Id) {
         })
     });
 }
-extern "C" fn content_get(_: Id, _: Sel, block: Id) {
+extern "C-unwind" fn content_get(_: Id, _: Sel, block: Id) {
     content(false, block);
 }
-extern "C" fn content_get_some(_: Id, _: Sel, _desktop: bool, on_screen: bool, block: Id) {
+extern "C-unwind" fn content_get_some(_: Id, _: Sel, _desktop: bool, on_screen: bool, block: Id) {
     content(on_screen, block);
 }
-extern "C" fn content_get_near(_: Id, _: Sel, _desktop: bool, _window: Id, block: Id) {
+extern "C-unwind" fn content_get_near(_: Id, _: Sel, _desktop: bool, _window: Id, block: Id) {
     content(true, block);
 }
-extern "C" fn content_info(_: Id, _: Sel, filter: Id) -> Id {
+extern "C-unwind" fn content_info(_: Id, _: Sel, filter: Id) -> Id {
     let i = part_of("SCShareableContentInfo", filter_rect(filter, std::ptr::null()));
     number(i, "style", filter_style(filter, std::ptr::null()) as u64);
     props::store(i, "pointPixelScale", Kind::Real, (filter_scale(filter, std::ptr::null()) as f64).to_bits());
     i
 }
-extern "C" fn info_scale(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn info_scale(this: Id, _: Sel) -> f32 {
     f64::from_bits(props::load(this, "pointPixelScale")) as f32
 }
 
@@ -176,19 +176,19 @@ fn on_display(this: Id, display: Id, _: Id, _: Id) -> Id {
     props::store(this, "includedDisplays", Kind::Copy, array(vec![display]) as u64);
     this
 }
-extern "C" fn filter_display(this: Id, _: Sel, display: Id, more: Id) -> Id {
+extern "C-unwind" fn filter_display(this: Id, _: Sel, display: Id, more: Id) -> Id {
     on_display(this, display, more, NIL)
 }
-extern "C" fn filter_display_apps(this: Id, _: Sel, display: Id, apps: Id, but: Id) -> Id {
+extern "C-unwind" fn filter_display_apps(this: Id, _: Sel, display: Id, apps: Id, but: Id) -> Id {
     on_display(this, display, apps, but)
 }
-extern "C" fn filter_window(this: Id, _: Sel, window: Id) -> Id {
+extern "C-unwind" fn filter_window(this: Id, _: Sel, window: Id) -> Id {
     let id = props::load(window, "windowID") as u32;
     with::<Filter, _>(this, |f| (f.what, f.rect) = (What::Known(Wish::Window(id)), Some(area_frame(window, std::ptr::null()))));
     props::store(this, "includedWindows", Kind::Copy, array(vec![window]) as u64);
     this
 }
-extern "C" fn filter_rect(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn filter_rect(this: Id, _: Sel) -> CGRect {
     let f = with::<Filter, _>(this, |f| f.clone());
     match f.what {
         What::Chosen(s) => {
@@ -198,14 +198,14 @@ extern "C" fn filter_rect(this: Id, _: Sel) -> CGRect {
         _ => f.rect.unwrap_or(NOWHERE),
     }
 }
-extern "C" fn filter_scale(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn filter_scale(this: Id, _: Sel) -> f32 {
     match with::<Filter, _>(this, |f| f.what.clone()) {
         What::Chosen(s) => s.size().2 as f32,
         What::Known(Wish::Display(id)) => obuntu_bridge_wayland::displays().iter().find(|d| d.id == id).map_or(1.0, |d| d.backing_scale() as f32),
         _ => obuntu_bridge_wayland::main_display().backing_scale() as f32,
     }
 }
-extern "C" fn filter_style(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn filter_style(this: Id, _: Sel) -> isize {
     const WINDOW: isize = 1;
     const DISPLAY: isize = 2;
     match with::<Filter, _>(this, |f| f.what.clone()) {
@@ -215,14 +215,14 @@ extern "C" fn filter_style(this: Id, _: Sel) -> isize {
         _ => DISPLAY,
     }
 }
-extern "C" fn filter_kind(this: Id, s: Sel) -> isize {
+extern "C-unwind" fn filter_kind(this: Id, s: Sel) -> isize {
     // `SCStreamType`: a window or a display.
     (filter_style(this, s) != 1) as isize
 }
-extern "C" fn filter_menu_bar(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn filter_menu_bar(this: Id, _: Sel) -> bool {
     with::<Filter, _>(this, |f| f.menu_bar)
 }
-extern "C" fn filter_set_menu_bar(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn filter_set_menu_bar(this: Id, _: Sel, on: bool) {
     with::<Filter, _>(this, |f| f.menu_bar = on)
 }
 
@@ -239,16 +239,16 @@ impl Default for Wanted {
         Wanted { part: NOWHERE, place: NOWHERE, interval: CMTime::new(1, 60) }
     }
 }
-extern "C" fn config_part(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn config_part(this: Id, _: Sel) -> CGRect {
     with::<Wanted, _>(this, |w| w.part)
 }
-extern "C" fn config_set_part(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn config_set_part(this: Id, _: Sel, r: CGRect) {
     with::<Wanted, _>(this, |w| w.part = r)
 }
-extern "C" fn config_place(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn config_place(this: Id, _: Sel) -> CGRect {
     with::<Wanted, _>(this, |w| w.place)
 }
-extern "C" fn config_set_place(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn config_set_place(this: Id, _: Sel, r: CGRect) {
     with::<Wanted, _>(this, |w| w.place = r)
 }
 obuntu_bridge_audio::by_value! { @method
@@ -320,7 +320,7 @@ impl Drop for Running {
         }
     }
 }
-extern "C" fn stream_init(this: Id, _: Sel, filter: Id, config: Id, delegate: Id) -> Id {
+extern "C-unwind" fn stream_init(this: Id, _: Sel, filter: Id, config: Id, delegate: Id) -> Id {
     let new = Stream { filter: Held::new(filter), config: Held::new(config), delegate: Weak::new(delegate), ..Default::default() };
     with::<Stream, _>(this, |s| *s = new);
     this
@@ -341,7 +341,7 @@ fn tell(out: *mut Id, e: Id) -> bool {
     }
     e.is_null()
 }
-extern "C" fn stream_add(this: Id, _: Sel, output: Id, kind: isize, queue: Id, out: *mut Id) -> bool {
+extern "C-unwind" fn stream_add(this: Id, _: Sel, output: Id, kind: isize, queue: Id, out: *mut Id) -> bool {
     let e = no_output(kind);
     if e.is_null() {
         let new = (Held::new(output), Held::new(queue), kind);
@@ -349,7 +349,7 @@ extern "C" fn stream_add(this: Id, _: Sel, output: Id, kind: isize, queue: Id, o
     }
     tell(out, e)
 }
-extern "C" fn stream_remove(this: Id, _: Sel, output: Id, kind: isize, out: *mut Id) -> bool {
+extern "C-unwind" fn stream_remove(this: Id, _: Sel, output: Id, kind: isize, out: *mut Id) -> bool {
     let gone = with::<Stream, _>(this, |s| {
         let i = s.outputs.iter().position(|o| o.0.get() == output && o.2 == kind)?;
         Some(s.outputs.remove(i))
@@ -366,7 +366,7 @@ fn find(filter: Id, cursor: bool, then: impl FnOnce(Result<Arc<Source>, Id>) + S
         What::Known(w) => source::find(w, cursor, Box::new(move |r| pooled(|| then(r.map_err(|why| refused(&why)))))),
     }
 }
-extern "C" fn stream_start(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn stream_start(this: Id, _: Sel, block: Id) {
     let block = keep_block(block);
     let (busy, filter, wanted) = with::<Stream, _>(this, |s| {
         let busy = s.run.0.is_some() || s.starting;
@@ -410,7 +410,7 @@ extern "C" fn stream_start(this: Id, _: Sel, block: Id) {
         done(&block, e);
     });
 }
-extern "C" fn stream_stop(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn stream_stop(this: Id, _: Sel, block: Id) {
     let (run, was) = with::<Stream, _>(this, |s| (s.run.0.take(), std::mem::take(&mut s.starting)));
     if let Some(r) = &run {
         r.stop.store(true, Ordering::Release);
@@ -418,7 +418,7 @@ extern "C" fn stream_stop(this: Id, _: Sel, block: Id) {
     let (block, fine) = (keep_block(block), run.is_some() || was);
     on(NIL, move || done(&block, if fine { NIL } else { error(IS_NOT_RUNNING, "The stream is not started.") }));
 }
-extern "C" fn stream_update(this: Id, _: Sel, new: Id, block: Id) {
+extern "C-unwind" fn stream_update(this: Id, _: Sel, new: Id, block: Id) {
     let run = with::<Stream, _>(this, |s| {
         s.config = Held::new(new);
         s.run.0.clone()
@@ -429,7 +429,7 @@ extern "C" fn stream_update(this: Id, _: Sel, new: Id, block: Id) {
     let block = keep_block(block);
     on(NIL, move || done(&block, NIL));
 }
-extern "C" fn stream_filter(this: Id, _: Sel, new: Id, block: Id) {
+extern "C-unwind" fn stream_filter(this: Id, _: Sel, new: Id, block: Id) {
     let block = keep_block(block);
     let run = with::<Stream, _>(this, |s| {
         s.filter = Held::new(new);
@@ -445,7 +445,7 @@ extern "C" fn stream_filter(this: Id, _: Sel, new: Id, block: Id) {
         Err(e) => done(&block, e),
     });
 }
-extern "C" fn stream_clock(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn stream_clock(_: Id, _: Sel) -> Id {
     unsafe { clock::CMClockGetHostTimeClock() as Id }
 }
 
@@ -606,7 +606,7 @@ fn one(filter: Id, wanted: Id, then: impl FnOnce(Result<(Arc<Picture>, Arc<Sourc
         }))
     });
 }
-extern "C" fn shot_image(_: Id, _: Sel, filter: Id, wanted: Id, block: Id) {
+extern "C-unwind" fn shot_image(_: Id, _: Sel, filter: Id, wanted: Id, block: Id) {
     let block = keep_block(block);
     one(filter, wanted, move |r| match r {
         Ok((p, s, c)) => {
@@ -619,7 +619,7 @@ extern "C" fn shot_image(_: Id, _: Sel, filter: Id, wanted: Id, block: Id) {
         }
     });
 }
-extern "C" fn shot_sample(_: Id, _: Sel, filter: Id, wanted: Id, block: Id) {
+extern "C-unwind" fn shot_sample(_: Id, _: Sel, filter: Id, wanted: Id, block: Id) {
     let block = keep_block(block);
     one(filter, wanted, move |r| match r {
         Ok((p, s, c)) => {
@@ -647,16 +647,16 @@ fn picker() -> Id {
     static P: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *P.get_or_init(|| send(class("SCContentSharingPicker"), "new", &[]) as usize) as Id
 }
-extern "C" fn picker_shared(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn picker_shared(_: Id, _: Sel) -> Id {
     picker()
 }
-extern "C" fn picker_active(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn picker_active(this: Id, _: Sel) -> bool {
     with::<Picker, _>(this, |p| p.active)
 }
-extern "C" fn picker_set_active(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn picker_set_active(this: Id, _: Sel, on: bool) {
     with::<Picker, _>(this, |p| p.active = on)
 }
-extern "C" fn picker_add(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn picker_add(this: Id, _: Sel, o: Id) {
     let new = Held::new(o);
     with::<Picker, _>(this, |p| {
         if !p.observers.iter().any(|x| x.get() == o) {
@@ -664,21 +664,21 @@ extern "C" fn picker_add(this: Id, _: Sel, o: Id) {
         }
     })
 }
-extern "C" fn picker_remove(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn picker_remove(this: Id, _: Sel, o: Id) {
     let gone = with::<Picker, _>(this, |p| p.observers.iter().position(|x| x.get() == o).map(|i| p.observers.remove(i)));
     drop(gone);
 }
-extern "C" fn picker_usual(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn picker_usual(this: Id, _: Sel) -> Id {
     let c = with::<Picker, _>(this, |p| p.usual.clone());
     let c = if c.get().is_null() { objc_autorelease(send(class("SCContentSharingPickerConfiguration"), "new", &[])) } else { c.get() };
     objc_autorelease(send(c, "copy", &[]))
 }
-extern "C" fn picker_set_usual(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn picker_set_usual(this: Id, _: Sel, c: Id) {
     let new = Held::new(objc_autorelease(send(c, "copy", &[])));
     let old = with::<Picker, _>(this, |p| std::mem::replace(&mut p.usual, new));
     drop(old);
 }
-extern "C" fn picker_set_config(this: Id, _: Sel, c: Id, stream: Id) {
+extern "C-unwind" fn picker_set_config(this: Id, _: Sel, c: Id, stream: Id) {
     let new = (!c.is_null()).then(|| (stream as usize, Held::new(objc_autorelease(send(c, "copy", &[])))));
     let old = with::<Picker, _>(this, |p| {
         let old = p.configs.iter().position(|x| x.0 == stream as usize).map(|i| p.configs.remove(i));
@@ -730,21 +730,21 @@ fn present(this: Id, stream: Id, style: isize) {
     };
     let _ = obuntu_abi_darwin::gs_tls::spawn_named("screen picker", work);
 }
-extern "C" fn picker_present(this: Id, _: Sel) {
+extern "C-unwind" fn picker_present(this: Id, _: Sel) {
     present(this, NIL, 0);
 }
-extern "C" fn picker_present_style(this: Id, _: Sel, style: isize) {
+extern "C-unwind" fn picker_present_style(this: Id, _: Sel, style: isize) {
     present(this, NIL, style);
 }
-extern "C" fn picker_present_for(this: Id, _: Sel, stream: Id) {
+extern "C-unwind" fn picker_present_for(this: Id, _: Sel, stream: Id) {
     present(this, stream, 0);
 }
-extern "C" fn picker_present_for_style(this: Id, _: Sel, stream: Id, style: isize) {
+extern "C-unwind" fn picker_present_for_style(this: Id, _: Sel, stream: Id, style: isize) {
     present(this, stream, style);
 }
 const PICKER_NUMBERS: &[&str] = &["allowedPickerModes", "allowsChangingSelectedContent"];
 const PICKER_LISTS: &[&str] = &["excludedWindowIDs", "excludedBundleIDs"];
-extern "C" fn picker_config_copy(this: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn picker_config_copy(this: Id, _: Sel, _: usize) -> Id {
     let new = send(class("SCContentSharingPickerConfiguration"), "new", &[]);
     PICKER_NUMBERS.iter().for_each(|k| number(new, k, props::load_or(this, k, 1)));
     PICKER_LISTS.iter().for_each(|k| props::store(new, k, Kind::Copy, props::load(this, k)));

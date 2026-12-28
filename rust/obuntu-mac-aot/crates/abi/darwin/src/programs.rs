@@ -138,15 +138,79 @@ fn line(path: *const c_char, argv: *const *const c_char, look: bool) -> Option<L
     Some(Line { path: CString::new(path).ok()?, _args: args, argv })
 }
 
+// ----- shells -----
+
+/// Goes into a shell, so that it can start Mac programs too (`preload.c`).
+static INTO_SHELLS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/preload.so"));
+/// Those that start other programs by name.
+const SHELLS: [&str; 16] = ["sh", "bash", "zsh", "dash", "fish", "ksh", "env", "nohup", "nice", "script", "xargs", "make", "perl", "python3", "tmux", "screen"];
+
+/// Where that library is, written there when it is first needed.
+fn into_shells() -> Option<&'static Path> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    static AT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    AT.get_or_init(|| {
+        let set = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let folder = set("XDG_CACHE_HOME").or_else(|| Some(set("HOME")?.join(".cache")))?.join("obuntu-mac-aot");
+        let mark = INTO_SHELLS.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+        let at = folder.join(format!("shells-{mark:016x}.so"));
+        // What is there has to be this one: it is run.
+        if std::fs::read(&at).is_ok_and(|b| b == INTO_SHELLS) {
+            return Some(at);
+        }
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).ok()?;
+        let new = at.with_extension(format!("new{}", std::process::id()));
+        let _ = std::fs::remove_file(&new);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).ok()?;
+        std::io::Write::write_all(&mut f, INTO_SHELLS).ok()?;
+        std::fs::rename(&new, &at).ok()?;
+        Some(at)
+    })
+    .as_deref()
+}
+/// What a program needs in its surroundings to start Mac programs, if it is one that starts others.
+pub fn for_a_shell(program: &str, preloaded: Option<&OsStr>) -> Option<[(&'static str, std::ffi::OsString); 2]> {
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !SHELLS.contains(&name) {
+        return None;
+    }
+    let (engine, library) = (std::env::current_exe().ok()?, into_shells()?);
+    let mut all = library.as_os_str().to_owned();
+    if let Some(had) = preloaded.filter(|h| !h.is_empty() && !h.as_bytes().windows(library.as_os_str().len()).any(|w| w == library.as_os_str().as_bytes())) {
+        all.push(":");
+        all.push(had);
+    }
+    Some([("OBUNTU_MAC_ENGINE", engine.into_os_string()), ("LD_PRELOAD", all)])
+}
+/// A list of surroundings for C, and what it points to.
+struct Around {
+    _words: Vec<CString>,
+    list: Vec<*const c_char>,
+}
+fn around(program: *const c_char, look: bool, env: *const *const c_char) -> Option<Around> {
+    // SAFETY: the caller's text.
+    let given = unsafe { CStr::from_ptr(program) };
+    let path = if look && !given.to_bytes().contains(&b'/') { in_path(given.to_bytes())?.into_os_string().into_string().ok()? } else { given.to_str().ok()?.to_owned() };
+    let had = words(env);
+    let preloaded = had.iter().find_map(|w| w.strip_prefix(b"LD_PRELOAD="));
+    let more = for_a_shell(&path, preloaded.map(OsStr::from_bytes))?;
+    let is_new = |w: &Vec<u8>| more.iter().any(|(k, _)| w.strip_prefix(k.as_bytes()).is_some_and(|r| r.starts_with(b"=")));
+    let mut all: Vec<CString> = had.iter().filter(|w| !is_new(w)).filter_map(|w| CString::new(w.clone()).ok()).collect();
+    all.extend(more.iter().filter_map(|(k, v)| CString::new([k.as_bytes(), b"=", v.as_bytes()].concat()).ok()));
+    let mut list: Vec<*const c_char> = all.iter().map(|w| w.as_ptr()).collect();
+    list.push(std::ptr::null());
+    Some(Around { _words: all, list })
+}
+
 extern "C" {
     fn __errno_location() -> *mut c_int;
+    static environ: *const *const c_char;
 }
 mod host {
     use super::*;
     extern "C" {
         pub fn execve(path: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int;
-        pub fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
-        pub fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
+        pub fn execvpe(file: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int;
         pub fn posix_spawn(pid: *mut c_int, path: *const c_char, files: *const c_void, how: *const c_void, argv: *const *const c_char, env: *const *const c_char) -> c_int;
         pub fn posix_spawnp(pid: *mut c_int, file: *const c_char, files: *const c_void, how: *const c_void, argv: *const *const c_char, env: *const *const c_char) -> c_int;
     }
@@ -156,29 +220,37 @@ fn no_path() -> c_int {
     unsafe { *__errno_location() = BAD_ADDRESS };
     -1
 }
+/// What is run, with what, and with what around it.
+struct Start {
+    line: Option<Line>,
+    around: Option<Around>,
+}
+impl Start {
+    fn new(path: *const c_char, argv: *const *const c_char, env: *const *const c_char, look: bool) -> Start {
+        let line = line(path, argv, look);
+        let around = around(line.as_ref().map_or(path, |l| l.path.as_ptr()), look && line.is_none(), env);
+        Start { line, around }
+    }
+    fn env(&self, given: *const *const c_char) -> *const *const c_char {
+        self.around.as_ref().map_or(given, |a| a.list.as_ptr())
+    }
+}
 extern "C" fn execve(path: *const c_char, argv: *const *const c_char, env: *const *const c_char) -> c_int {
     if path.is_null() {
         return no_path();
     }
+    let s = Start::new(path, argv, env, false);
     // SAFETY: the caller's lists, or ones made here that last until this returns, if it does.
     unsafe {
-        match line(path, argv, false) {
-            Some(l) => host::execve(l.path.as_ptr(), l.argv.as_ptr(), env),
-            None => host::execve(path, argv, env),
+        match &s.line {
+            Some(l) => host::execve(l.path.as_ptr(), l.argv.as_ptr(), s.env(env)),
+            None => host::execve(path, argv, s.env(env)),
         }
     }
 }
 extern "C" fn execv(path: *const c_char, argv: *const *const c_char) -> c_int {
-    if path.is_null() {
-        return no_path();
-    }
-    // SAFETY: as above.
-    unsafe {
-        match line(path, argv, false) {
-            Some(l) => host::execv(l.path.as_ptr(), l.argv.as_ptr()),
-            None => host::execv(path, argv),
-        }
-    }
+    // SAFETY: the C library's own.
+    execve(path, argv, unsafe { environ })
 }
 extern "C" fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int {
     if file.is_null() {
@@ -186,9 +258,10 @@ extern "C" fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int {
     }
     // SAFETY: as above.
     unsafe {
-        match line(file, argv, true) {
-            Some(l) => host::execv(l.path.as_ptr(), l.argv.as_ptr()),
-            None => host::execvp(file, argv),
+        let s = Start::new(file, argv, environ, true);
+        match &s.line {
+            Some(l) => host::execve(l.path.as_ptr(), l.argv.as_ptr(), s.env(environ)),
+            None => host::execvpe(file, argv, s.env(environ)),
         }
     }
 }
@@ -197,11 +270,12 @@ pub extern "C" fn posix_spawn(pid: *mut c_int, path: *const c_char, files: *cons
         return NOT_FOUND;
     }
     let (files, how) = (crate::mach_sys::unwrap_spawn_handle(files), crate::mach_sys::unwrap_spawn_handle(how));
+    let s = Start::new(path, argv, env, false);
     // SAFETY: as above; the handles are the host's inside of ours.
     unsafe {
-        match line(path, argv, false) {
-            Some(l) => host::posix_spawn(pid, l.path.as_ptr(), files, how, l.argv.as_ptr(), env),
-            None => host::posix_spawn(pid, path, files, how, argv, env),
+        match &s.line {
+            Some(l) => host::posix_spawn(pid, l.path.as_ptr(), files, how, l.argv.as_ptr(), s.env(env)),
+            None => host::posix_spawn(pid, path, files, how, argv, s.env(env)),
         }
     }
 }
@@ -210,11 +284,12 @@ pub extern "C" fn posix_spawnp(pid: *mut c_int, file: *const c_char, files: *con
         return NOT_FOUND;
     }
     let (files, how) = (crate::mach_sys::unwrap_spawn_handle(files), crate::mach_sys::unwrap_spawn_handle(how));
+    let s = Start::new(file, argv, env, true);
     // SAFETY: as above.
     unsafe {
-        match line(file, argv, true) {
-            Some(l) => host::posix_spawn(pid, l.path.as_ptr(), files, how, l.argv.as_ptr(), env),
-            None => host::posix_spawnp(pid, file, files, how, argv, env),
+        match &s.line {
+            Some(l) => host::posix_spawn(pid, l.path.as_ptr(), files, how, l.argv.as_ptr(), s.env(env)),
+            None => host::posix_spawnp(pid, file, files, how, argv, s.env(env)),
         }
     }
 }
@@ -247,6 +322,31 @@ mod tests {
     fn is(p: &str, a: &[&str]) -> Option<(String, Vec<String>)> {
         Some((p.into(), a.iter().map(|a| a.to_string()).collect()))
     }
+    /// A stand-in for the engine says what it was started with.
+    #[test]
+    fn a_shell_starts_mac_programs_with_the_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("shells-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let write = |name: &str, b: &[u8]| {
+            let p = d.join(name);
+            std::fs::write(&p, b).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let program = write("Mac Program", &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+        let engine = write("engine", b"#!/bin/sh\nshift\nprintf '%s|' \"$@\"\n");
+        let library = into_shells().expect("it can be written");
+        assert!(for_a_shell("/bin/bash", None).unwrap()[1].1 == library.as_os_str() && for_a_shell("/bin/ls", None).is_none());
+        for line in ["exec \"$0\" -g 'a b'", "\"$0\" -g 'a b'", "PATH=$(dirname \"$0\"); 'Mac Program' -g 'a b'"] {
+            let out = std::process::Command::new("/bin/bash").args(["-c", line]).arg(&program).env("LD_PRELOAD", library).env("OBUNTU_MAC_ENGINE", &engine).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}|--arch|auto|--|-g|a b|", program.display()), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let out = std::process::Command::new("/bin/bash").args(["-c", "exec echo as before"]).env("LD_PRELOAD", library).env("OBUNTU_MAC_ENGINE", &engine).output().unwrap();
+        assert_eq!(out.stdout, b"as before\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_terminals_login_runs_what_it_was_given() {
         let line = ["login", "-flp", "ann", "/bin/zsh", "-fc", "exec -a -bash /bin/bash"];

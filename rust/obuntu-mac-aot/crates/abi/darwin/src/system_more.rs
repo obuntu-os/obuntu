@@ -470,8 +470,29 @@ extern "C" fn crypt(word: *const c_char, salt: *const c_char) -> *mut c_char {
     unsafe { std::mem::transmute::<usize, extern "C" fn(*const c_char, *const c_char) -> *mut c_char>(f)(word, salt) }
 }
 
+// ----- access lists -----
+
+/// Files here have none of a Mac's kind, which is what these say of one without.
+extern "C" fn acl_get(path: *const c_char, _kind: c_int) -> *mut c_void {
+    const NONE: c_int = 2;
+    let _ = path;
+    fail(NONE);
+    std::ptr::null_mut()
+}
+extern "C" fn acl_get_of(_fd: c_int, _kind: c_int) -> *mut c_void {
+    acl_get(std::ptr::null(), 0)
+}
+extern "C" fn acl_set(_path: *const c_char, _kind: c_int, _list: *const c_void) -> c_int {
+    const NOT_HERE: c_int = 45;
+    fail(NOT_HERE)
+}
+/// None was ever given, so there is nothing to let go of.
+extern "C" fn acl_free(_list: *mut c_void) -> c_int {
+    0
+}
+
 pub fn register(syms: &mut HashMap<&'static str, usize>) {
-    let all: [(&'static str, *const ()); 29] = [
+    let all: [(&'static str, *const ()); 36] = [
         ("_proc_listpids", proc_listpids as _),
         ("_proc_listallpids", proc_listallpids as _),
         ("_proc_listpgrppids", proc_listpgrppids as _),
@@ -497,6 +518,13 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
         ("_getsectdatafromheader_64", section_in as _),
         ("_getsectdatafromheader", section_in as _),
         ("_crypt", crypt as _),
+        ("_acl_get_file", acl_get as _),
+        ("_acl_get_link_np", acl_get as _),
+        ("_acl_get_fd", acl_get_of as _),
+        ("_acl_get_fd_np", acl_get_of as _),
+        ("_acl_set_file", acl_set as _),
+        ("_acl_set_link_np", acl_set as _),
+        ("_acl_free", acl_free as _),
         ("____mb_cur_max", mb_cur_max as _),
         ("____mb_cur_max_func", mb_cur_max as _),
         ("__c_locale", std::ptr::addr_of!(crate::locale::C_LOCALE).cast()),

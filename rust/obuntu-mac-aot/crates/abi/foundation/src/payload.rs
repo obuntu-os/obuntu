@@ -200,7 +200,7 @@ pub unsafe fn payload_init_if_null<T: Default + 'static>(obj: *mut c_void) -> Op
     Some(unsafe { &(*(ptr as *const PayloadBox<T>)).value })
 }
 
-pub extern "C" fn drop_payload_dealloc<T: 'static>(obj: *mut c_void, _sel: *const c_char) {
+pub extern "C-unwind" fn drop_payload_dealloc<T: 'static>(obj: *mut c_void, _sel: *const c_char) {
     if !has_payload_slot(obj) {
         return;
     }

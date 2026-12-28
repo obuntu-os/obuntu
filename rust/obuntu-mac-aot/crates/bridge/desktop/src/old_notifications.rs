@@ -32,13 +32,13 @@ fn is_same(a: Id, b: Id) -> bool {
     let id = text_of(a, "identifier");
     a == b || !id.is_empty() && id == text_of(b, "identifier")
 }
-extern "C" fn c_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_default(_: Id, _: Sel) -> Id {
     the_center()
 }
-extern "C" fn c_delegate(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_delegate(_: Id, _: Sel) -> Id {
     center().delegate.get()
 }
-extern "C" fn c_set_delegate(_: Id, _: Sel, d: Id) {
+extern "C-unwind" fn c_set_delegate(_: Id, _: Sel, d: Id) {
     let new = Weak::new(d);
     let old = std::mem::replace(&mut center().delegate, new);
     drop(old);
@@ -47,18 +47,18 @@ fn all(of: impl Fn(&Center) -> Vec<Held>) -> Id {
     let kept = of(&center());
     array(kept.iter().map(Held::get).collect())
 }
-extern "C" fn c_said(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_said(_: Id, _: Sel) -> Id {
     all(|c| c.said.iter().map(|s| s.1.clone()).collect())
 }
-extern "C" fn c_waiting(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_waiting(_: Id, _: Sel) -> Id {
     all(|c| c.waiting.iter().map(|s| s.1.clone()).collect())
 }
-extern "C" fn c_say(_: Id, _: Sel, n: Id) {
+extern "C-unwind" fn c_say(_: Id, _: Sel, n: Id) {
     if !n.is_null() {
         say(Held::new(n));
     }
 }
-extern "C" fn c_schedule(_: Id, _: Sel, n: Id) {
+extern "C-unwind" fn c_schedule(_: Id, _: Sel, n: Id) {
     if n.is_null() {
         return;
     }
@@ -85,7 +85,7 @@ extern "C" fn c_schedule(_: Id, _: Sel, n: Id) {
     let wait = ((when - now).max(0.0) * 1e9).min(9e18) as i64;
     sync::dispatch_after_f(sync::dispatch_time(0, wait), sync::dispatch_get_main_queue(), number as *mut c_void, due);
 }
-extern "C" fn c_unschedule(_: Id, _: Sel, n: Id) {
+extern "C-unwind" fn c_unschedule(_: Id, _: Sel, n: Id) {
     let gone: Vec<(usize, Held)> = {
         let mut c = center();
         let (gone, stay) = std::mem::take(&mut c.waiting).into_iter().partition(|w| is_same(w.1.get(), n));
@@ -94,11 +94,11 @@ extern "C" fn c_unschedule(_: Id, _: Sel, n: Id) {
     };
     drop(gone);
 }
-extern "C" fn c_take_back(_: Id, _: Sel, n: Id) {
+extern "C-unwind" fn c_take_back(_: Id, _: Sel, n: Id) {
     let n = Held::new(n);
     posts::later(move || take_back(|s| is_same(s, n.get())));
 }
-extern "C" fn c_take_all_back(_: Id, _: Sel) {
+extern "C-unwind" fn c_take_all_back(_: Id, _: Sel) {
     posts::later(|| take_back(|_| true));
 }
 fn take_back(which: impl Fn(Id) -> bool) {
@@ -203,27 +203,27 @@ fn answered(n: Held, e: Event) {
 
 const COPIED: &[&str] = &["title", "subtitle", "informativeText", "actionButtonTitle", "otherButtonTitle", "userInfo", "deliveryDate", "deliveryTimeZone", "deliveryRepeatInterval", "soundName", "identifier", "contentImage", "responsePlaceholder", "response", "additionalActions"];
 const NUMBERS: &[&str] = &["hasActionButton", "hasReplyButton", "activationType"];
-extern "C" fn n_init(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn n_init(o: Id, _: Sel) -> Id {
     store(o, "hasActionButton", Kind::Int, 1);
     o
 }
-extern "C" fn n_copy(o: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn n_copy(o: Id, _: Sel, _: usize) -> Id {
     let c = send(class("NSUserNotification"), "new", &[]);
     COPIED.iter().for_each(|k| store(c, k, Kind::Copy, load(o, k)));
     NUMBERS.iter().for_each(|k| store(c, k, Kind::Int, load(o, k)));
     c
 }
-extern "C" fn n_no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn n_no(_: Id, _: Sel) -> bool {
     // None comes from elsewhere.
     false
 }
-extern "C" fn a_new(_: Id, _: Sel, id: Id, title: Id) -> Id {
+extern "C-unwind" fn a_new(_: Id, _: Sel, id: Id, title: Id) -> Id {
     let a = objc_autorelease(send(class("NSUserNotificationAction"), "new", &[]));
     store(a, "identifier", Kind::Copy, id as u64);
     store(a, "title", Kind::Copy, title as u64);
     a
 }
-extern "C" fn a_copy(o: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn a_copy(o: Id, _: Sel, _: usize) -> Id {
     objc_retain(o)
 }
 

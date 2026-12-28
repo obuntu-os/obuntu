@@ -144,22 +144,22 @@ pub fn base64_decode(s: &[u8], ignore_unknown: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
-extern "C" fn data_b64_string(obj: *mut c_void, _: *const c_char, opts: usize) -> *mut c_void {
+extern "C-unwind" fn data_b64_string(obj: *mut c_void, _: *const c_char, opts: usize) -> *mut c_void {
     let bytes = nsdata_to_vec(obj).unwrap_or_default();
     objc_autorelease(nsstring_from_str(&base64_encode(&bytes, opts)))
 }
 
-extern "C" fn data_b64_data(obj: *mut c_void, _: *const c_char, opts: usize) -> *mut c_void {
+extern "C-unwind" fn data_b64_data(obj: *mut c_void, _: *const c_char, opts: usize) -> *mut c_void {
     let bytes = nsdata_to_vec(obj).unwrap_or_default();
     objc_autorelease(nsdata_from_bytes(base64_encode(&bytes, opts).as_bytes()))
 }
 
-extern "C" fn data_init_b64_string(obj: *mut c_void, _: *const c_char, s: *mut c_void, opts: usize) -> *mut c_void {
+extern "C-unwind" fn data_init_b64_string(obj: *mut c_void, _: *const c_char, s: *mut c_void, opts: usize) -> *mut c_void {
     let text = nsstring_to_string(s).unwrap_or_default();
     init_data_from_b64(obj, text.as_bytes(), opts)
 }
 
-extern "C" fn data_init_b64_data(obj: *mut c_void, _: *const c_char, d: *mut c_void, opts: usize) -> *mut c_void {
+extern "C-unwind" fn data_init_b64_data(obj: *mut c_void, _: *const c_char, d: *mut c_void, opts: usize) -> *mut c_void {
     let raw = nsdata_to_vec(d).unwrap_or_default();
     init_data_from_b64(obj, &raw, opts)
 }
@@ -199,7 +199,7 @@ fn percent_encode(s: &str, set: *mut c_void) -> String {
     out
 }
 
-extern "C" fn str_add_percent(obj: *mut c_void, _: *const c_char, set: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn str_add_percent(obj: *mut c_void, _: *const c_char, set: *mut c_void) -> *mut c_void {
     let Some(s) = nsstring_to_string(obj) else { return std::ptr::null_mut() };
     if set.is_null() {
         return std::ptr::null_mut();
@@ -226,7 +226,7 @@ pub fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-extern "C" fn str_remove_percent(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_remove_percent(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let Some(s) = nsstring_to_string(obj) else { return std::ptr::null_mut() };
     match percent_decode(&s) {
         Some(d) => objc_autorelease(nsstring_from_str(&d)),
@@ -236,7 +236,7 @@ extern "C" fn str_remove_percent(obj: *mut c_void, _: *const c_char) -> *mut c_v
 
 // --- Arrays ---
 
-extern "C" fn arr_init_with_array(obj: *mut c_void, _: *const c_char, other: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn arr_init_with_array(obj: *mut c_void, _: *const c_char, other: *mut c_void) -> *mut c_void {
     let obj = send(obj, "init", 0, 0);
     let items = nsarray_to_vec(other).unwrap_or_default();
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
@@ -246,7 +246,7 @@ extern "C" fn arr_init_with_array(obj: *mut c_void, _: *const c_char, other: *mu
     obj
 }
 
-extern "C" fn arr_init_with_array_copy(obj: *mut c_void, _: *const c_char, other: *mut c_void, copy: bool) -> *mut c_void {
+extern "C-unwind" fn arr_init_with_array_copy(obj: *mut c_void, _: *const c_char, other: *mut c_void, copy: bool) -> *mut c_void {
     let obj = send(obj, "init", 0, 0);
     let items = nsarray_to_vec(other).unwrap_or_default();
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
@@ -263,7 +263,7 @@ extern "C" fn arr_init_with_array_copy(obj: *mut c_void, _: *const c_char, other
 
 /// `-replaceBytesInRange:withBytes:length:`: replaces `range` with `len` bytes, growing
 /// or shrinking the data.
-extern "C" fn mdata_replace_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize, bytes: *const u8, len: usize) {
+extern "C-unwind" fn mdata_replace_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize, bytes: *const u8, len: usize) {
     let Some(d) = (unsafe { payload_ref::<DataPayload>(obj) }) else { return };
     let mut g = d.0.lock().unwrap();
     let start = loc.min(g.len());
@@ -275,11 +275,11 @@ extern "C" fn mdata_replace_bytes(obj: *mut c_void, _: *const c_char, loc: usize
     g.splice(start..end, new);
 }
 
-extern "C" fn mdata_replace_bytes_short(obj: *mut c_void, sel: *const c_char, loc: usize, rlen: usize, bytes: *const u8) {
+extern "C-unwind" fn mdata_replace_bytes_short(obj: *mut c_void, sel: *const c_char, loc: usize, rlen: usize, bytes: *const u8) {
     mdata_replace_bytes(obj, sel, loc, rlen, bytes, rlen);
 }
 
-extern "C" fn mdata_reset_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize) {
+extern "C-unwind" fn mdata_reset_bytes(obj: *mut c_void, _: *const c_char, loc: usize, rlen: usize) {
     let Some(d) = (unsafe { payload_ref::<DataPayload>(obj) }) else { return };
     let mut g = d.0.lock().unwrap();
     let end = loc.saturating_add(rlen);
@@ -293,7 +293,7 @@ extern "C" fn mdata_reset_bytes(obj: *mut c_void, _: *const c_char, loc: usize, 
 
 /// `-subpathsOfDirectoryAtPath:error:`: every path below the directory, relative to it,
 /// without following symbolic links.
-extern "C" fn fm_subpaths(_: *mut c_void, _: *const c_char, path: *mut c_void, err: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn fm_subpaths(_: *mut c_void, _: *const c_char, path: *mut c_void, err: *mut *mut c_void) -> *mut c_void {
     let root = nsstring_to_string(path).unwrap_or_default();
     fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
@@ -322,7 +322,7 @@ extern "C" fn fm_subpaths(_: *mut c_void, _: *const c_char, path: *mut c_void, e
     objc_autorelease(arr)
 }
 
-extern "C" fn fm_subpaths_noerr(obj: *mut c_void, sel: *const c_char, path: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn fm_subpaths_noerr(obj: *mut c_void, sel: *const c_char, path: *mut c_void) -> *mut c_void {
     fm_subpaths(obj, sel, path, std::ptr::null_mut())
 }
 
@@ -371,15 +371,15 @@ fn init_string_from_path(obj: *mut c_void, path: Option<String>, enc_out: *mut u
     }
 }
 
-extern "C" fn str_init_url_used_enc(obj: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn str_init_url_used_enc(obj: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
     init_string_from_path(obj, nsurl_to_path(url), enc, err)
 }
 
-extern "C" fn str_init_file_used_enc(obj: *mut c_void, _: *const c_char, path: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn str_init_file_used_enc(obj: *mut c_void, _: *const c_char, path: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
     init_string_from_path(obj, nsstring_to_string(path), enc, err)
 }
 
-extern "C" fn str_cls_url_used_enc(cls: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn str_cls_url_used_enc(cls: *mut c_void, _: *const c_char, url: *mut c_void, enc: *mut usize, err: *mut *mut c_void) -> *mut c_void {
     let obj = send(cls, "alloc", 0, 0);
     let r = init_string_from_path(obj, nsurl_to_path(url), enc, err);
     if r.is_null() { r } else { objc_autorelease(r) }
@@ -398,19 +398,19 @@ fn error_info_value(err: *mut c_void, key: &str) -> *mut c_void {
     v
 }
 
-extern "C" fn err_failure_reason(err: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_failure_reason(err: *mut c_void, _: *const c_char) -> *mut c_void {
     error_info_value(err, "NSLocalizedFailureReason")
 }
-extern "C" fn err_recovery_suggestion(err: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_recovery_suggestion(err: *mut c_void, _: *const c_char) -> *mut c_void {
     error_info_value(err, "NSLocalizedRecoverySuggestion")
 }
-extern "C" fn err_recovery_options(err: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_recovery_options(err: *mut c_void, _: *const c_char) -> *mut c_void {
     error_info_value(err, "NSLocalizedRecoveryOptions")
 }
-extern "C" fn err_recovery_attempter(err: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_recovery_attempter(err: *mut c_void, _: *const c_char) -> *mut c_void {
     error_info_value(err, "NSRecoveryAttempter")
 }
-extern "C" fn err_help_anchor(err: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_help_anchor(err: *mut c_void, _: *const c_char) -> *mut c_void {
     error_info_value(err, "NSHelpAnchor")
 }
 
@@ -438,7 +438,7 @@ fn return_addresses() -> Vec<usize> {
     out
 }
 
-extern "C" fn thread_return_addresses(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn thread_return_addresses(_: *mut c_void, _: *const c_char) -> *mut c_void {
     let nums: Vec<*mut c_void> = return_addresses().into_iter().map(|a| crate::values::nsnumber_int(a as i64)).collect();
     let arr = nsarray_from_vec(nums.clone());
     for n in nums {
@@ -447,7 +447,7 @@ extern "C" fn thread_return_addresses(_: *mut c_void, _: *const c_char) -> *mut 
     objc_autorelease(arr)
 }
 
-extern "C" fn thread_call_stack_symbols(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn thread_call_stack_symbols(_: *mut c_void, _: *const c_char) -> *mut c_void {
     let lines: Vec<*mut c_void> = return_addresses()
         .into_iter()
         .enumerate()
@@ -467,19 +467,19 @@ extern "C" fn thread_call_stack_symbols(_: *mut c_void, _: *const c_char) -> *mu
 static AUTO_TERMINATION_DISABLED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static SUDDEN_TERMINATION_DISABLED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-extern "C" fn pi_disable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
+extern "C-unwind" fn pi_disable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
     AUTO_TERMINATION_DISABLED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
-extern "C" fn pi_enable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
+extern "C-unwind" fn pi_enable_auto_termination(_: *mut c_void, _: *const c_char, _reason: *mut c_void) {
     AUTO_TERMINATION_DISABLED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
 }
-extern "C" fn pi_disable_sudden_termination(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn pi_disable_sudden_termination(_: *mut c_void, _: *const c_char) {
     SUDDEN_TERMINATION_DISABLED.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
-extern "C" fn pi_enable_sudden_termination(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn pi_enable_sudden_termination(_: *mut c_void, _: *const c_char) {
     SUDDEN_TERMINATION_DISABLED.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
 }
-extern "C" fn pi_automatic_termination_support(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn pi_automatic_termination_support(_: *mut c_void, _: *const c_char) -> bool {
     false
 }
 
@@ -511,7 +511,7 @@ fn activity_class() -> *const ObjcClass {
     define_class::<ActivityData>("_NSActivityAssertion", get_class("NSObject"))
 }
 
-extern "C" fn pi_begin_activity(_: *mut c_void, _: *const c_char, opts: u64, reason: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn pi_begin_activity(_: *mut c_void, _: *const c_char, opts: u64, reason: *mut c_void) -> *mut c_void {
     let token = obuntu_abi_objc::runtime::objc_alloc_init(activity_class());
     let what = match (opts & NS_ACTIVITY_IDLE_SYSTEM_SLEEP_DISABLED != 0, opts & NS_ACTIVITY_IDLE_DISPLAY_SLEEP_DISABLED != 0) {
         (true, true) => Some("idle:sleep"),
@@ -526,13 +526,13 @@ extern "C" fn pi_begin_activity(_: *mut c_void, _: *const c_char, opts: u64, rea
     objc_autorelease(token)
 }
 
-extern "C" fn pi_end_activity(_: *mut c_void, _: *const c_char, token: *mut c_void) {
+extern "C-unwind" fn pi_end_activity(_: *mut c_void, _: *const c_char, token: *mut c_void) {
     if let Some(d) = unsafe { payload_ref::<ActivityData>(token) } {
         end_inhibit(d);
     }
 }
 
-extern "C" fn pi_perform_activity(obj: *mut c_void, sel: *const c_char, opts: u64, reason: *mut c_void, block: *mut c_void) {
+extern "C-unwind" fn pi_perform_activity(obj: *mut c_void, sel: *const c_char, opts: u64, reason: *mut c_void, block: *mut c_void) {
     let token = objc_retain(pi_begin_activity(obj, sel, opts, reason));
     if (block as usize) >= 0x1000 {
         let invoke = unsafe { *((block as *const usize).add(2)) };
@@ -575,7 +575,7 @@ pub fn macho_cpu_types(path: &str) -> Vec<i64> {
     }
 }
 
-extern "C" fn bundle_exec_archs(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_exec_archs(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let path = nsstring_to_string(send(obj, "executablePath", 0, 0)).unwrap_or_default();
     let types = macho_cpu_types(&path);
     if types.is_empty() {
@@ -616,11 +616,11 @@ pub fn character_direction(lang: &str) -> usize {
     }
 }
 
-extern "C" fn locale_char_direction(_: *mut c_void, _: *const c_char, lang: *mut c_void) -> usize {
+extern "C-unwind" fn locale_char_direction(_: *mut c_void, _: *const c_char, lang: *mut c_void) -> usize {
     character_direction(&nsstring_to_string(lang).unwrap_or_default())
 }
 
-extern "C" fn locale_line_direction(_: *mut c_void, _: *const c_char, lang: *mut c_void) -> usize {
+extern "C-unwind" fn locale_line_direction(_: *mut c_void, _: *const c_char, lang: *mut c_void) -> usize {
     // Every script Foundation knows lays lines out top to bottom.
     if nsstring_to_string(lang).is_some_and(|l| !l.is_empty()) {
         3
@@ -638,7 +638,7 @@ pub fn calendar_for_locale(id: &str) -> String {
         .unwrap_or_else(|| "gregorian".into())
 }
 
-extern "C" fn locale_calendar_id(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_calendar_id(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let id = nsstring_to_string(send(obj, "localeIdentifier", 0, 0)).unwrap_or_default();
     objc_autorelease(nsstring_from_str(&calendar_for_locale(&id)))
 }
@@ -662,16 +662,16 @@ pub(crate) fn signature_for(cls: *const c_void, sel: *const c_char, instance: bo
     send(get_class("NSMethodSignature") as *mut c_void, "signatureWithObjCTypes:", types as usize, 0)
 }
 
-extern "C" fn obj_method_signature(obj: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn obj_method_signature(obj: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
     let cls = obuntu_abi_objc::runtime::object_getClass(obj) as *const c_void;
     signature_for(cls, sel, true)
 }
 
-extern "C" fn cls_method_signature(cls: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn cls_method_signature(cls: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
     signature_for(cls, sel, false)
 }
 
-extern "C" fn cls_instance_method_signature(cls: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn cls_instance_method_signature(cls: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
     signature_for(cls, sel, true)
 }
 

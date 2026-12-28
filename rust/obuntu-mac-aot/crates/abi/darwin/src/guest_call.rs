@@ -36,11 +36,11 @@ pub fn call_c(fn_addr: usize, args: &[u64]) -> u64 {
     let a = |i: usize| args.get(i).copied().unwrap_or(0);
     if args.len() > 6 {
         fits(args, 10);
-        type F = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
+        type F = extern "C-unwind" fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
         let f: F = unsafe { std::mem::transmute(fn_addr) };
         return f(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9));
     }
-    let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4), a(5))
 }
 
@@ -90,7 +90,7 @@ pub fn call_c_with_rect(fn_addr: usize, ints: &[u64], rect: GuestRect) -> u64 {
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
     fits(ints, 6);
     // The rectangle is on the stack wherever it stands, and the rest are in registers.
-    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, u64, u64, u64, u64, u64, GuestRect) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4), a(5), rect)
 }
 
@@ -134,7 +134,7 @@ extern "C" fn obuntu_try_personality(version: i32, actions: i32, class: u64, ue:
     if p == 0 {
         return 8; // _URC_CONTINUE_UNWIND: nothing here can handle it
     }
-    let f: extern "C" fn(i32, i32, u64, *mut c_void, *mut c_void) -> i32 = unsafe { std::mem::transmute(p) };
+    let f: extern "C-unwind" fn(i32, i32, u64, *mut c_void, *mut c_void) -> i32 = unsafe { std::mem::transmute(p) };
     f(version, actions, class, ue, ctx)
 }
 
@@ -202,6 +202,17 @@ std::arch::global_asm!(
 /// if an exception was caught.
 #[cfg(target_arch = "x86_64")]
 pub fn call_catching(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_void) -> bool {
+    call_catching_with(f, ctx, &mut |thrown, tinfo| {
+        let h = CAUGHT_HANDLER.load(Ordering::Acquire);
+        if h != 0 {
+            let h: CaughtExceptionHandler = unsafe { std::mem::transmute(h) };
+            h(thrown, tinfo);
+        }
+    })
+}
+/// The same, with what is to be done with the exception while it is being handled.
+#[cfg(target_arch = "x86_64")]
+pub fn call_catching_with(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_void, caught: &mut dyn FnMut(*mut c_void, *const c_void)) -> bool {
     extern "C-unwind" {
         fn obuntu_try_call(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_void) -> *mut c_void;
     }
@@ -213,8 +224,8 @@ pub fn call_catching(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_vo
     if begin == 0 || end == 0 {
         return false;
     }
-    let begin: extern "C" fn(*mut c_void) -> *mut c_void = unsafe { std::mem::transmute(begin) };
-    let end: extern "C" fn() = unsafe { std::mem::transmute(end) };
+    let begin: extern "C-unwind" fn(*mut c_void) -> *mut c_void = unsafe { std::mem::transmute(begin) };
+    let end: extern "C-unwind" fn() = unsafe { std::mem::transmute(end) };
     let thrown = begin(exc);
     let tinfo = if ty != 0 {
         let ty: extern "C" fn() -> *const c_void = unsafe { std::mem::transmute(ty) };
@@ -222,11 +233,7 @@ pub fn call_catching(f: unsafe extern "C-unwind" fn(*mut c_void), ctx: *mut c_vo
     } else {
         std::ptr::null()
     };
-    let h = CAUGHT_HANDLER.load(Ordering::Acquire);
-    if h != 0 {
-        let h: CaughtExceptionHandler = unsafe { std::mem::transmute(h) };
-        h(thrown, tinfo);
-    }
+    caught(thrown, tinfo);
     end();
     false
 }
@@ -242,7 +249,7 @@ mod catch_tests {
     }
 
     unsafe extern "C-unwind" fn throws(_: *mut c_void) {
-        let alloc: extern "C" fn(usize) -> *mut c_void = unsafe { std::mem::transmute(cxx_abi(c"__cxa_allocate_exception")) };
+        let alloc: extern "C-unwind" fn(usize) -> *mut c_void = unsafe { std::mem::transmute(cxx_abi(c"__cxa_allocate_exception")) };
         let throw: extern "C-unwind" fn(*mut c_void, *const c_void, *const c_void) -> ! =
             unsafe { std::mem::transmute(cxx_abi(c"__cxa_throw")) };
         let e = alloc(4) as *mut i32;
@@ -287,7 +294,7 @@ pub fn call_c_fp(fn_addr: usize, ints: &[u64], fps: &[f64]) -> u64 {
     // unused trailing slots of either kind are ignored by the callee.
     fits(ints, 8);
     fits(fps, 8);
-    type F = extern "C" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64, f64, f64, u64, u64) -> u64;
+    type F = extern "C-unwind" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64, f64, f64, u64, u64) -> u64;
     let f: F = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4), a(5), d(0), d(1), d(2), d(3), d(4), d(5), d(6), d(7), a(6), a(7))
 }
@@ -307,7 +314,7 @@ pub fn call_c_for_pair(fn_addr: usize, ints: &[u64], fps: &[f64]) -> (f64, f64) 
     let d = |i: usize| fps.get(i).copied().unwrap_or(0.0);
     fits(ints, 6);
     fits(fps, 4);
-    let f: extern "C" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> Pair = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> Pair = unsafe { std::mem::transmute(fn_addr) };
     let p = f(a(0), a(1), a(2), a(3), a(4), a(5), d(0), d(1), d(2), d(3));
     (p.0, p.1)
 }
@@ -325,7 +332,7 @@ pub fn call_c_for_four(fn_addr: usize, ints: &[u64]) -> [f64; 4] {
     struct Four([f64; 4]);
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
     fits(ints, 5);
-    let f: extern "C" fn(u64, u64, u64, u64, u64) -> Four = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, u64, u64, u64, u64) -> Four = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4)).0
 }
 
@@ -340,7 +347,7 @@ pub fn call_c_rect_for_rect(fn_addr: usize, ints: &[u64], r: GuestRect) -> Guest
     }
     let a = |i: usize| ints.get(i).copied().unwrap_or(0);
     fits(ints, 5);
-    let f: extern "C" fn(u64, u64, u64, u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, u64, u64, u64, u64, GuestRect) -> GuestRect = unsafe { std::mem::transmute(fn_addr) };
     f(a(0), a(1), a(2), a(3), a(4), r)
 }
 
@@ -354,7 +361,7 @@ pub fn call_c_with_two_rects(fn_addr: usize, before: u64, rects: [GuestRect; 2],
             return r.0;
         }
     }
-    let f: extern "C" fn(u64, GuestRect, GuestRect, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
+    let f: extern "C-unwind" fn(u64, GuestRect, GuestRect, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(fn_addr) };
     f(before, rects[0], rects[1], after[0], after[1], after[2], after[3])
 }
 

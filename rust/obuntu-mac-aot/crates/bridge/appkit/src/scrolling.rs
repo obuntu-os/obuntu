@@ -125,10 +125,10 @@ fn scroll_to(clip: Id, at: CGPoint) {
 pub(crate) fn scroll_clip_to(clip: Id, at: CGPoint) {
     scroll_to(clip, at);
 }
-extern "C" fn cl_document(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cl_document(this: Id, _: Sel) -> Id {
     document(this)
 }
-extern "C" fn cl_set_document(this: Id, _: Sel, d: Id) {
+extern "C-unwind" fn cl_set_document(this: Id, _: Sel, d: Id) {
     let old = document(this);
     if old == d {
         return;
@@ -165,25 +165,25 @@ fn retile(clip: Id) {
         send(s, "reflectScrolledClipView:", &[clip as usize]);
     }
 }
-extern "C" fn cl_document_changed(this: Id, _: Sel, _: Id) {
+extern "C-unwind" fn cl_document_changed(this: Id, _: Sel, _: Id) {
     let b = view_bounds_rect(this as usize);
     scroll_to(this, b.origin);
     retile(this);
 }
-extern "C" fn cl_flipped(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn cl_flipped(this: Id, _: Sel) -> bool {
     let d = document(this);
     !d.is_null() && view_is_flipped(d as usize)
 }
-extern "C" fn cl_constrain(this: Id, _: Sel, b: CGRect) -> CGRect {
+extern "C-unwind" fn cl_constrain(this: Id, _: Sel, b: CGRect) -> CGRect {
     constrained(this, b)
 }
-extern "C" fn cl_scroll_to(this: Id, _: Sel, at: CGPoint) {
+extern "C-unwind" fn cl_scroll_to(this: Id, _: Sel, at: CGPoint) {
     move_to(this, at);
 }
-extern "C" fn cl_set_origin(this: Id, _: Sel, at: CGPoint) {
+extern "C-unwind" fn cl_set_origin(this: Id, _: Sel, at: CGPoint) {
     move_to(this, at);
 }
-extern "C" fn cl_document_rect(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn cl_document_rect(this: Id, _: Sel) -> CGRect {
     let (d, b) = (frame(document(this)), view_bounds_rect(this as usize));
     CGRect::new(d.origin.x, d.origin.y, d.size.width.max(b.size.width), d.size.height.max(b.size.height))
 }
@@ -191,10 +191,10 @@ fn seen(clip: Id) -> CGRect {
     let d = document(clip);
     if d.is_null() { CGRect::default() } else { convert_rect(view_bounds_rect(clip as usize), clip as usize, d as usize) }
 }
-extern "C" fn cl_seen(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn cl_seen(this: Id, _: Sel) -> CGRect {
     seen(this)
 }
-extern "C" fn set_edges(this: Id, _: Sel, v: Insets) {
+extern "C-unwind" fn set_edges(this: Id, _: Sel, v: Insets) {
     set_insets(this, v);
     if is_a(this, "NSScrollView") {
         set_insets(clip(this), v);
@@ -202,10 +202,10 @@ extern "C" fn set_edges(this: Id, _: Sel, v: Insets) {
         scroll_to(c, view_bounds_rect(c as usize).origin);
     }
 }
-extern "C" fn edges(this: Id, _: Sel) -> Insets {
+extern "C-unwind" fn edges(this: Id, _: Sel) -> Insets {
     Insets(insets(this))
 }
-extern "C" fn cl_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn cl_draw(this: Id, _: Sel, _: CGRect) {
     let color = part(this, "backgroundColor");
     if let Some(c) = context().filter(|_| yes(this, "drawsBackground")) {
         c.gstate.fill_color = if color.is_null() { semantic("controlBackgroundColor") } else { colour(color) };
@@ -230,18 +230,18 @@ fn knob(s: Id) -> (f64, f64) {
     let size = (long * real(s, "knobProportion", 1.0).clamp(0.0, 1.0)).max(SHORTEST).min(long.max(0.0));
     (2.0 + (long - size) * real(s, "doubleValue", 0.0).clamp(0.0, 1.0), size)
 }
-extern "C" fn sr_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn sr_draw(this: Id, _: Sel, _: CGRect) {
     let f = frame(this).size;
     let slot = CGRect::new(0.0, 0.0, f.width, f.height);
-    // SAFETY: the method's own signature; an app may have one of its own.
-    unsafe {
-        let draw: extern "C-unwind" fn(Id, Sel, CGRect, bool) = std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ());
-        draw(this, obuntu_abi_objc::selector::intern_sel("drawKnobSlotInRect:highlight:"), slot, false);
-    }
+    // An app may have a method of its own for this.
+    let sel = obuntu_abi_objc::selector::intern_sel("drawKnobSlotInRect:highlight:");
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(this), sel);
+    let rect = [slot.origin.x, slot.origin.y, slot.size.width, slot.size.height].iter().flat_map(|v| v.to_le_bytes()).collect();
+    obuntu_abi_foundation::invocation::call_typed(this, sel, imp, b"v@:{CGRect={CGPoint=dd}{CGSize=dd}}B", &[rect, vec![0]]);
     send(this, "drawKnob", &[]);
 }
 /// Scrollers that float show no slot; the others have a faint one.
-extern "C" fn sr_draw_slot(this: Id, _: Sel, slot: CGRect, _highlight: bool) {
+extern "C-unwind" fn sr_draw_slot(this: Id, _: Sel, slot: CGRect, _highlight: bool) {
     let Some(c) = context().filter(|_| props::load(this, "scrollerStyle") as usize != OVERLAY) else { return };
     let mut color = semantic("labelColor");
     color[3] = 0.06;
@@ -254,7 +254,7 @@ const BEFORE: usize = 1;
 const KNOB: usize = 2;
 const AFTER: usize = 3;
 const SLOT: usize = 6;
-extern "C" fn sr_rect(this: Id, _: Sel, part: usize) -> CGRect {
+extern "C-unwind" fn sr_rect(this: Id, _: Sel, part: usize) -> CGRect {
     let f = frame(this).size;
     let all = if upright(this) { f.height } else { f.width };
     let (at, long) = knob(this);
@@ -269,7 +269,7 @@ extern "C" fn sr_rect(this: Id, _: Sel, part: usize) -> CGRect {
     if upright(this) { CGRect::new(0.0, from, f.width, to - from) } else { CGRect::new(from, 0.0, to - from, f.height) }
 }
 /// Which part is under a point of the window.
-extern "C" fn sr_part(this: Id, s: Sel, p: CGPoint) -> usize {
+extern "C-unwind" fn sr_part(this: Id, s: Sel, p: CGPoint) -> usize {
     let p = crate::views::convert_point(p, 0, this as usize);
     [KNOB, BEFORE, AFTER, SLOT]
         .into_iter()
@@ -280,10 +280,10 @@ extern "C" fn sr_part(this: Id, s: Sel, p: CGPoint) -> usize {
         .unwrap_or(NO_PART)
 }
 /// `NSUsableScrollerParts`: with something to scroll there is all of it.
-extern "C" fn sr_usable(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn sr_usable(this: Id, _: Sel) -> usize {
     if real(this, "knobProportion", 1.0) < 1.0 { 2 } else { 0 }
 }
-extern "C" fn sr_draw_knob(this: Id, _: Sel) {
+extern "C-unwind" fn sr_draw_knob(this: Id, _: Sel) {
     let Some(c) = context().filter(|_| real(this, "knobProportion", 1.0) < 1.0) else { return };
     let f = frame(this).size;
     let (at, long) = knob(this);
@@ -335,32 +335,32 @@ extern "C-unwind" fn sr_up(this: Id, _: Sel, _: Id) {
     notify("NSScrollViewDidEndLiveScrollNotification", scroll_view(this), NIL);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sr_value(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn sr_value(this: Id, _: Sel) -> f64 {
     real(this, "doubleValue", 0.0)
 }
-extern "C" fn sr_float(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn sr_float(this: Id, _: Sel) -> f32 {
     real(this, "doubleValue", 0.0) as f32
 }
-extern "C" fn sr_set_value(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn sr_set_value(this: Id, _: Sel, v: f64) {
     props::store(this, "doubleValue", Kind::Real, v.clamp(0.0, 1.0).to_bits());
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sr_set_float(this: Id, s: Sel, v: f32) {
+extern "C-unwind" fn sr_set_float(this: Id, s: Sel, v: f32) {
     sr_set_value(this, s, v as f64);
 }
-extern "C" fn sr_width(_: Id, _: Sel) -> f64 {
+extern "C-unwind" fn sr_width(_: Id, _: Sel) -> f64 {
     WIDTH
 }
-extern "C" fn sr_width_for(_: Id, _: Sel, _size: usize, _style: isize) -> f64 {
+extern "C-unwind" fn sr_width_for(_: Id, _: Sel, _size: usize, _style: isize) -> f64 {
     WIDTH
 }
 /// Scrollers float over what is scrolled.
 const OVERLAY: usize = 1;
-extern "C" fn sr_preferred(_: Id, _: Sel) -> usize {
+extern "C-unwind" fn sr_preferred(_: Id, _: Sel) -> usize {
     OVERLAY
 }
 /// What is not on the knob is for what is under the scroller.
-extern "C" fn flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn flipped(_: Id, _: Sel) -> bool {
     true
 }
 
@@ -410,7 +410,7 @@ fn scroller(this: Id, vertical: bool) -> Id {
     new
 }
 /// The pieces fill the scroll view: what is scrolled has all of it, less a border.
-extern "C" fn sv_tile(this: Id, _: Sel) {
+extern "C-unwind" fn sv_tile(this: Id, _: Sel) {
     let c = clip(this);
     let s = frame(this).size;
     let line = if number(this, "borderType") == 0 { 0.0 } else { 1.0 };
@@ -475,7 +475,7 @@ fn follow(this: Id, vertical: bool, v: f64) {
     scroll_to(c, at);
 }
 /// Shows on the scrollers where the document is.
-extern "C" fn sv_reflect(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn sv_reflect(this: Id, _: Sel, c: Id) {
     if c != part(this, "contentView") {
         return;
     }
@@ -533,19 +533,19 @@ extern "C-unwind" fn sv_wheel(this: Id, _: Sel, event: Id) {
     notify("NSScrollViewDidLiveScrollNotification", this, NIL);
     notify("NSScrollViewDidEndLiveScrollNotification", this, NIL);
 }
-extern "C" fn sv_clip(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sv_clip(this: Id, _: Sel) -> Id {
     clip(this)
 }
-extern "C" fn sv_set_clip(this: Id, s: Sel, c: Id) {
+extern "C-unwind" fn sv_set_clip(this: Id, s: Sel, c: Id) {
     if !c.is_null() {
         adopt_clip(this, c);
         sv_tile(this, s);
     }
 }
-extern "C" fn sv_document(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sv_document(this: Id, _: Sel) -> Id {
     document(clip(this))
 }
-extern "C" fn sv_set_document(this: Id, s: Sel, d: Id) {
+extern "C-unwind" fn sv_set_document(this: Id, s: Sel, d: Id) {
     sv_tile(this, s);
     send(clip(this), "setDocumentView:", &[d as usize]);
 }
@@ -560,16 +560,16 @@ fn set_has(this: Id, vertical: bool, on: bool) {
     sv_tile(this, std::ptr::null());
     sv_reflect(this, std::ptr::null(), clip(this));
 }
-extern "C" fn sv_set_has_v(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn sv_set_has_v(this: Id, _: Sel, on: bool) {
     set_has(this, true, on);
 }
-extern "C" fn sv_set_has_h(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn sv_set_has_h(this: Id, _: Sel, on: bool) {
     set_has(this, false, on);
 }
-extern "C" fn sv_vertical(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sv_vertical(this: Id, _: Sel) -> Id {
     scroller(this, true)
 }
-extern "C" fn sv_horizontal(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sv_horizontal(this: Id, _: Sel) -> Id {
     scroller(this, false)
 }
 fn set_scroller(this: Id, key: &'static str, s: Id) {
@@ -586,34 +586,34 @@ fn set_scroller(this: Id, key: &'static str, s: Id) {
     }
     sv_tile(this, std::ptr::null());
 }
-extern "C" fn sv_set_vertical(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn sv_set_vertical(this: Id, _: Sel, s: Id) {
     set_scroller(this, "verticalScroller", s);
 }
-extern "C" fn sv_set_horizontal(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn sv_set_horizontal(this: Id, _: Sel, s: Id) {
     set_scroller(this, "horizontalScroller", s);
 }
-extern "C" fn sv_content_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn sv_content_size(this: Id, _: Sel) -> CGSize {
     frame(clip(this)).size
 }
-extern "C" fn sv_seen(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn sv_seen(this: Id, _: Sel) -> CGRect {
     seen(clip(this))
 }
-extern "C" fn sv_draws(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn sv_draws(this: Id, _: Sel) -> bool {
     yes(clip(this), "drawsBackground")
 }
-extern "C" fn sv_set_draws(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn sv_set_draws(this: Id, _: Sel, on: bool) {
     props::store(clip(this), "drawsBackground", Kind::Int, on as u64);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sv_color(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sv_color(this: Id, _: Sel) -> Id {
     let c = part(clip(this), "backgroundColor");
     if c.is_null() { send(class("NSColor"), "controlBackgroundColor", &[]) } else { c }
 }
-extern "C" fn sv_set_color(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn sv_set_color(this: Id, _: Sel, c: Id) {
     props::store(clip(this), "backgroundColor", Kind::Strong, c as u64);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn sv_draw(this: Id, _: Sel, _: CGRect) {
     if number(this, "borderType") == 0 {
         return;
     }
@@ -625,16 +625,16 @@ extern "C" fn sv_draw(this: Id, _: Sel, _: CGRect) {
         }
     }
 }
-extern "C" fn sv_layout(this: Id, s: Sel) {
+extern "C-unwind" fn sv_layout(this: Id, s: Sel) {
     sv_tile(this, s);
     sv_reflect(this, s, clip(this));
 }
-extern "C" fn sv_flash(this: Id, _: Sel) {
+extern "C-unwind" fn sv_flash(this: Id, _: Sel) {
     // They are always to be seen while there is more to see.
     mark_window_of_view_dirty(this as usize);
 }
 /// `magnification`: how many points of the clip view one of the document takes.
-extern "C" fn sv_magnification(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn sv_magnification(this: Id, _: Sel) -> f64 {
     let c = clip(this);
     let (f, b) = (frame(c).size, view_bounds_rect(c as usize).size);
     if b.width > 0.0 && f.width > 0.0 { f.width / b.width } else { 1.0 }
@@ -655,10 +655,10 @@ fn magnify(this: Id, to: f64, about: Option<CGPoint>) {
     scroll_to(c, r.origin);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sv_magnify(this: Id, _: Sel, to: f64) {
+extern "C-unwind" fn sv_magnify(this: Id, _: Sel, to: f64) {
     magnify(this, to, None);
 }
-extern "C" fn sv_magnify_at(this: Id, _: Sel, to: f64, about: CGPoint) {
+extern "C-unwind" fn sv_magnify_at(this: Id, _: Sel, to: f64, about: CGPoint) {
     magnify(this, to, Some(about));
 }
 
@@ -672,16 +672,16 @@ fn clip_of(o: Id) -> Id {
     }
     v as Id
 }
-extern "C" fn v_enclosing(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_enclosing(this: Id, _: Sel) -> Id {
     scroll_view(this)
 }
-extern "C" fn v_scroll_point(this: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn v_scroll_point(this: Id, _: Sel, p: CGPoint) {
     let c = clip_of(this);
     if !c.is_null() {
         scroll_to(c, crate::views::convert_point(p, this as usize, c as usize));
     }
 }
-extern "C" fn v_scroll_rect(this: Id, _: Sel, r: CGRect) -> bool {
+extern "C-unwind" fn v_scroll_rect(this: Id, _: Sel, r: CGRect) -> bool {
     let c = clip_of(this);
     if c.is_null() {
         return false;
@@ -698,7 +698,7 @@ pub(crate) fn visible(v: Id) -> CGRect {
     v_visible(v, std::ptr::null())
 }
 /// The part of a view that nothing it is in cuts off.
-extern "C" fn v_visible(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn v_visible(this: Id, _: Sel) -> CGRect {
     let mut r = view_bounds_rect(this as usize);
     let mut up = view(this).map_or(0, |v| v.superview);
     while up != 0 {
@@ -713,7 +713,7 @@ extern "C" fn v_visible(this: Id, _: Sel) -> CGRect {
     }
     if r.size.width <= 0.0 || r.size.height <= 0.0 { CGRect::default() } else { r }
 }
-extern "C" fn v_autoscroll(this: Id, _: Sel, event: Id) -> bool {
+extern "C-unwind" fn v_autoscroll(this: Id, _: Sel, event: Id) -> bool {
     let p = crate::indicators::pointer(this, event);
     let seen = v_visible(this, std::ptr::null());
     let inside = p.x >= seen.origin.x && p.y >= seen.origin.y && p.x < seen.origin.x + seen.size.width && p.y < seen.origin.y + seen.size.height;

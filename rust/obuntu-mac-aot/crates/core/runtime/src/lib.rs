@@ -17,6 +17,7 @@ pub mod diag;
 mod exports;
 pub mod linker;
 mod prelinked;
+mod terminal;
 pub mod unwind_mac;
 
 pub use linker::{load_macho_program, LinkedProgram};

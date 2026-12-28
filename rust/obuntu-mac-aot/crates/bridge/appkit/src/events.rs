@@ -138,7 +138,7 @@ pub fn event_type(ev: *mut c_void) -> usize {
 // --- Class methods ---
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn ev_other_event(
+extern "C-unwind" fn ev_other_event(
     _: *mut c_void,
     _: *const c_char,
     ty: usize,
@@ -170,7 +170,7 @@ fn text_argument(s: *const c_void) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn ev_key_event(
+extern "C-unwind" fn ev_key_event(
     _: *mut c_void,
     _: *const c_char,
     ty: usize,
@@ -200,7 +200,7 @@ extern "C" fn ev_key_event(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn ev_mouse_event(
+extern "C-unwind" fn ev_mouse_event(
     _: *mut c_void,
     _: *const c_char,
     ty: usize,
@@ -252,7 +252,7 @@ fn is_key(ty: usize) -> bool {
 }
 
 /// `-CGEvent`: the same event as Quartz describes it.
-extern "C" fn ev_cg_event(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ev_cg_event(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     let made = load(ev, "cgEvent");
     if made != 0 {
         return made as *mut c_void;
@@ -294,7 +294,7 @@ extern "C" fn ev_cg_event(ev: *mut c_void, _: *const c_char) -> *mut c_void {
 }
 
 /// `+eventWithCGEvent:`: for the key window, whose coordinates it is given in.
-extern "C" fn ev_from_cg_event(_: *mut c_void, _: *const c_char, cg: *const obuntu_bridge_cg::cg_extra::CGEvent) -> *mut c_void {
+extern "C-unwind" fn ev_from_cg_event(_: *mut c_void, _: *const c_char, cg: *const obuntu_bridge_cg::cg_extra::CGEvent) -> *mut c_void {
     let Some(e) = (unsafe { cg.as_ref() }) else { return std::ptr::null_mut() };
     let win = objc_msgSend(crate::app::shared_application(), intern_sel("keyWindow"), 0, 0, 0, 0);
     let (ox, oy) = window_origin(win as usize);
@@ -410,28 +410,28 @@ pub fn double_click_interval() -> f64 {
     timing().double_click
 }
 
-extern "C" fn ev_double_click_interval(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn ev_double_click_interval(_: *mut c_void, _: *const c_char) -> f64 {
     timing().double_click
 }
-extern "C" fn ev_key_repeat_delay(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn ev_key_repeat_delay(_: *mut c_void, _: *const c_char) -> f64 {
     timing().repeat_delay
 }
-extern "C" fn ev_key_repeat_interval(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn ev_key_repeat_interval(_: *mut c_void, _: *const c_char) -> f64 {
     timing().repeat_interval
 }
 
 // --- Instance accessors that are not plain properties ---
 
-extern "C" fn ev_location_in_window(ev: *mut c_void, _: *const c_char) -> CGPoint {
+extern "C-unwind" fn ev_location_in_window(ev: *mut c_void, _: *const c_char) -> CGPoint {
     CGPoint { x: f64::from_bits(load(ev, "locationX")), y: f64::from_bits(load(ev, "locationY")) }
 }
 
-extern "C" fn ev_context(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ev_context(_: *mut c_void, _: *const c_char) -> *mut c_void {
     std::ptr::null_mut()
 }
 
 /// `-[NSEvent window]`: returns nil once the window has been closed or freed, never a dangling pointer.
-extern "C" fn ev_window(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ev_window(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     let w = load(ev, "window") as usize;
     if w == 0 {
         return std::ptr::null_mut();
@@ -448,7 +448,7 @@ extern "C" fn ev_window(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     }
 }
 
-extern "C" fn ev_characters(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ev_characters(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     let s = load(ev, "characters") as *mut c_void;
     if s.is_null() {
         obuntu_abi_foundation::strings::nsstring_from_str("")
@@ -457,7 +457,7 @@ extern "C" fn ev_characters(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     }
 }
 
-extern "C" fn ev_characters_ignoring(ev: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ev_characters_ignoring(ev: *mut c_void, _: *const c_char) -> *mut c_void {
     let s = load(ev, "charactersIgnoringModifiers") as *mut c_void;
     if s.is_null() {
         ev_characters(ev, std::ptr::null())
@@ -486,7 +486,7 @@ fn monitor_token_class() -> *const ObjcClass {
     }) as *const ObjcClass
 }
 
-extern "C" fn ev_add_local_monitor(_: *mut c_void, _: *const c_char, mask: u64, handler: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn ev_add_local_monitor(_: *mut c_void, _: *const c_char, mask: u64, handler: *mut c_void) -> *mut c_void {
     if handler.is_null() {
         return std::ptr::null_mut();
     }
@@ -498,7 +498,7 @@ extern "C" fn ev_add_local_monitor(_: *mut c_void, _: *const c_char, mask: u64, 
 
 /// Global monitors observe events delivered to other applications. A Wayland compositor
 /// never shares another client's input, so the handler is retained but never called.
-extern "C" fn ev_add_global_monitor(_: *mut c_void, _: *const c_char, _mask: u64, handler: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn ev_add_global_monitor(_: *mut c_void, _: *const c_char, _mask: u64, handler: *mut c_void) -> *mut c_void {
     if handler.is_null() {
         return std::ptr::null_mut();
     }
@@ -507,7 +507,7 @@ extern "C" fn ev_add_global_monitor(_: *mut c_void, _: *const c_char, _mask: u64
     objc_autorelease(token)
 }
 
-extern "C" fn ev_remove_monitor(_: *mut c_void, _: *const c_char, token: *mut c_void) {
+extern "C-unwind" fn ev_remove_monitor(_: *mut c_void, _: *const c_char, token: *mut c_void) {
     let removed: Vec<Monitor> = {
         let mut m = monitors().lock().unwrap();
         let (gone, keep): (Vec<Monitor>, Vec<Monitor>) = m.drain(..).partition(|x| x.token == token as usize);
@@ -537,7 +537,7 @@ pub fn run_local_monitors(mut ev: *mut c_void) -> *mut c_void {
 // --- Application event queue ---
 
 /// `-[NSApplication postEvent:atStart:]`.
-pub extern "C" fn app_post_event(_: *mut c_void, _: *const c_char, ev: *mut c_void, at_start: bool) {
+pub extern "C-unwind" fn app_post_event(_: *mut c_void, _: *const c_char, ev: *mut c_void, at_start: bool) {
     if ev.is_null() {
         return;
     }
@@ -570,7 +570,7 @@ pub extern "C" fn app_post_event(_: *mut c_void, _: *const c_char, ev: *mut c_vo
 }
 
 /// `-[NSApplication discardEventsMatchingMask:beforeEvent:]`.
-pub extern "C" fn app_discard_events(_: *mut c_void, _: *const c_char, mask: u64, before: *mut c_void) {
+pub extern "C-unwind" fn app_discard_events(_: *mut c_void, _: *const c_char, mask: u64, before: *mut c_void) {
     let gone: Vec<usize> = {
         let mut q = queue().lock().unwrap();
         let mut keep = VecDeque::new();
@@ -607,15 +607,15 @@ pub fn set_current_event(ev: *mut c_void) {
     }
 }
 
-pub extern "C" fn app_current_event(_: *mut c_void, _: *const c_char) -> *mut c_void {
+pub extern "C-unwind" fn app_current_event(_: *mut c_void, _: *const c_char) -> *mut c_void {
     CURRENT_EVENT.load(Ordering::Acquire) as *mut c_void
 }
 
-extern "C" fn ev_set_mouse_coalescing(_: *mut c_void, _: *const c_char, on: bool) {
+extern "C-unwind" fn ev_set_mouse_coalescing(_: *mut c_void, _: *const c_char, on: bool) {
     MOUSE_COALESCING.store(on, Ordering::Relaxed);
 }
 
-extern "C" fn ev_mouse_coalescing(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn ev_mouse_coalescing(_: *mut c_void, _: *const c_char) -> bool {
     MOUSE_COALESCING.load(Ordering::Relaxed)
 }
 
@@ -640,7 +640,7 @@ pub fn has_queued_events() -> bool {
 }
 
 /// `-[NSApplication sendEvent:]`: local monitors, then the event's window.
-pub extern "C" fn app_send_event(_app: *mut c_void, _: *const c_char, ev: *mut c_void) {
+pub extern "C-unwind" fn app_send_event(_app: *mut c_void, _: *const c_char, ev: *mut c_void) {
     if ev.is_null() {
         return;
     }

@@ -33,13 +33,13 @@ fn add_class_method(cls: *mut ObjcClass, sel: &str, imp: *const c_void) {
 /// Key for `-[NSResponder setNextResponder:]` (an unretained property in AppKit).
 static NEXT_RESPONDER_KEY: u8 = 0;
 
-extern "C" fn responder_set_next(obj: *mut c_void, _sel: *const c_char, next: *mut c_void) {
+extern "C-unwind" fn responder_set_next(obj: *mut c_void, _sel: *const c_char, next: *mut c_void) {
     const OBJC_ASSOCIATION_ASSIGN: usize = 0;
     obuntu_abi_objc::assoc::objc_setAssociatedObject(obj, &NEXT_RESPONDER_KEY as *const u8 as *const c_void, next, OBJC_ASSOCIATION_ASSIGN);
 }
 
 /// `-nextResponder`: the one set explicitly, else a view's superview (AppKit's default).
-extern "C" fn responder_next(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn responder_next(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let set = obuntu_abi_objc::assoc::objc_getAssociatedObject(obj, &NEXT_RESPONDER_KEY as *const u8 as *const c_void);
     if !set.is_null() {
         return set;
@@ -74,7 +74,7 @@ pub fn make_font(family: &str, size: f64) -> *mut c_void {
 
 // --- NSMenu & NSMenuItem ---
 
-extern "C" fn menu_init_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_init_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let title_str = extract_string(title as *const c_void);
     store().lock().unwrap().menus.insert(obj as usize, MenuState {
         title: title_str,
@@ -85,7 +85,7 @@ extern "C" fn menu_init_title(obj: *mut c_void, _: *const c_char, title: usize, 
     obj
 }
 
-extern "C" fn menu_add_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_add_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if item == 0 {
         return std::ptr::null_mut();
     }
@@ -96,7 +96,7 @@ extern "C" fn menu_add_item(obj: *mut c_void, _: *const c_char, item: usize, _: 
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_insert_item_at_index(obj: *mut c_void, _: *const c_char, item: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_insert_item_at_index(obj: *mut c_void, _: *const c_char, item: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if item == 0 {
         return std::ptr::null_mut();
     }
@@ -109,7 +109,7 @@ extern "C" fn menu_insert_item_at_index(obj: *mut c_void, _: *const c_char, item
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_insert_item_with_title_at_index(
+extern "C-unwind" fn menu_insert_item_with_title_at_index(
     obj: *mut c_void,
     _: *const c_char,
     title: usize,
@@ -135,7 +135,7 @@ extern "C" fn menu_insert_item_with_title_at_index(
     item
 }
 
-extern "C" fn menu_add_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, action: usize, key: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_add_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, action: usize, key: usize, _: usize) -> *mut c_void {
     let title_str = extract_string(title as *const c_void);
     let key_str = extract_string(key as *const c_void);
     let cls = objc_getClass(b"NSMenuItem\0".as_ptr() as *const c_char);
@@ -152,7 +152,7 @@ extern "C" fn menu_add_item_with_title(obj: *mut c_void, _: *const c_char, title
     item
 }
 
-extern "C" fn menu_remove_all_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_remove_all_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let removed = {
         let mut st = store().lock().unwrap();
         let removed = st
@@ -175,7 +175,7 @@ extern "C" fn menu_remove_all_items(obj: *mut c_void, _: *const c_char, _: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_remove_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_remove_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let removed_count = {
         let mut st = store().lock().unwrap();
         let mut count = 0usize;
@@ -197,7 +197,7 @@ extern "C" fn menu_remove_item(obj: *mut c_void, _: *const c_char, item: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_remove_item_at_index(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_remove_item_at_index(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let removed = {
         let mut st = store().lock().unwrap();
         let removed = st.menus.get_mut(&(obj as usize)).and_then(|m| {
@@ -218,7 +218,7 @@ extern "C" fn menu_remove_item_at_index(obj: *mut c_void, _: *const c_char, idx:
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_index_of_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_index_of_item(obj: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
         if let Some(pos) = m.items.iter().position(|&it| it == item) {
@@ -228,7 +228,7 @@ extern "C" fn menu_index_of_item(obj: *mut c_void, _: *const c_char, item: usize
     (-1isize) as usize as *mut c_void
 }
 
-extern "C" fn menu_index_of_item_with_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_index_of_item_with_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
         for (i, &it) in m.items.iter().enumerate() {
@@ -240,7 +240,7 @@ extern "C" fn menu_index_of_item_with_tag(obj: *mut c_void, _: *const c_char, ta
     (-1isize) as usize as *mut c_void
 }
 
-extern "C" fn menu_index_of_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_index_of_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let want = extract_string(title as *const c_void);
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
@@ -263,7 +263,7 @@ fn selectors_equal(a: usize, b: usize) -> bool {
     unsafe { std::ffi::CStr::from_ptr(a as *const c_char) == std::ffi::CStr::from_ptr(b as *const c_char) }
 }
 
-extern "C" fn menu_index_of_item_with_target_and_action(
+extern "C-unwind" fn menu_index_of_item_with_target_and_action(
     obj: *mut c_void,
     _: *const c_char,
     target: usize,
@@ -284,7 +284,7 @@ extern "C" fn menu_index_of_item_with_target_and_action(
     (-1isize) as usize as *mut c_void
 }
 
-extern "C" fn menu_index_of_item_with_submenu(obj: *mut c_void, _: *const c_char, submenu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_index_of_item_with_submenu(obj: *mut c_void, _: *const c_char, submenu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
         for (i, &it) in m.items.iter().enumerate() {
@@ -296,25 +296,25 @@ extern "C" fn menu_index_of_item_with_submenu(obj: *mut c_void, _: *const c_char
     (-1isize) as usize as *mut c_void
 }
 
-extern "C" fn menu_supermenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_supermenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menus.get(&(obj as usize)).map(|m| m.supermenu).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn menu_set_supermenu(obj: *mut c_void, _: *const c_char, sup: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_set_supermenu(obj: *mut c_void, _: *const c_char, sup: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menus.entry(obj as usize).or_default().supermenu = sup;
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_set_delegate(obj: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_set_delegate(obj: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menus.entry(obj as usize).or_default().delegate = del;
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menus.get(&(obj as usize)).map(|m| m.delegate).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn menu_item_array(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_array(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let items: Vec<*mut c_void> = store()
         .lock()
         .unwrap()
@@ -326,11 +326,11 @@ extern "C" fn menu_item_array(obj: *mut c_void, _: *const c_char, _: usize, _: u
     nsarray_from_vec(items)
 }
 
-extern "C" fn menu_number_of_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_number_of_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menus.get(&(obj as usize)).map(|m| m.items.len()).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn menu_item_at_index(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_at_index(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store()
         .lock()
         .unwrap()
@@ -340,7 +340,7 @@ extern "C" fn menu_item_at_index(obj: *mut c_void, _: *const c_char, idx: usize,
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn menu_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_with_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let want = extract_string(title as *const c_void);
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
@@ -353,7 +353,7 @@ extern "C" fn menu_item_with_title(obj: *mut c_void, _: *const c_char, title: us
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_item_with_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_with_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = store().lock().unwrap();
     if let Some(m) = st.menus.get(&(obj as usize)) {
         for &it in &m.items {
@@ -365,19 +365,19 @@ extern "C" fn menu_item_with_tag(obj: *mut c_void, _: *const c_char, tag: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap().menus.get(&(obj as usize)).map(|m| m.title.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&s)
 }
 
-extern "C" fn menu_set_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_set_title(obj: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = extract_string(title as *const c_void);
     store().lock().unwrap().menus.entry(obj as usize).or_default().title = s;
     std::ptr::null_mut()
 }
 
-extern "C" fn menu_item_init_with_title(obj: *mut c_void, _: *const c_char, title: usize, action: usize, key: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_init_with_title(obj: *mut c_void, _: *const c_char, title: usize, action: usize, key: usize, _: usize) -> *mut c_void {
     let title_str = extract_string(title as *const c_void);
     let key_str = extract_string(key as *const c_void);
     store().lock().unwrap().menu_items.insert(obj as usize, MenuItemState {
@@ -389,7 +389,7 @@ extern "C" fn menu_item_init_with_title(obj: *mut c_void, _: *const c_char, titl
     obj
 }
 
-extern "C" fn menu_item_separator(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_separator(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     store().lock().unwrap().menu_items.insert(inst as usize, MenuItemState {
         enabled: false,
@@ -399,7 +399,7 @@ extern "C" fn menu_item_separator(cls: *mut c_void, _: *const c_char, _: usize, 
     inst
 }
 
-extern "C" fn menu_item_section_header(cls: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_section_header(cls: *mut c_void, _: *const c_char, title: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let title_str = extract_string(title as *const c_void);
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     store().lock().unwrap().menu_items.insert(inst as usize, MenuItemState {
@@ -410,56 +410,56 @@ extern "C" fn menu_item_section_header(cls: *mut c_void, _: *const c_char, title
     inst
 }
 
-extern "C" fn menu_item_set_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let title_str = extract_string(t as *const c_void);
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().title = title_str;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.title.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&s)
 }
-extern "C" fn menu_item_set_action(obj: *mut c_void, _: *const c_char, a: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_action(obj: *mut c_void, _: *const c_char, a: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().action_sel = a;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_action(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_action(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.action_sel).unwrap_or(0) as *mut c_void
 }
-extern "C" fn menu_item_set_key(obj: *mut c_void, _: *const c_char, k: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_key(obj: *mut c_void, _: *const c_char, k: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let key_str = extract_string(k as *const c_void);
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().key_equivalent = key_str;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_key(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_key(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.key_equivalent.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&s)
 }
-extern "C" fn menu_item_set_target(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_target(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().target = t;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_target(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_target(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.target).unwrap_or(0) as *mut c_void
 }
-extern "C" fn menu_item_set_enabled(obj: *mut c_void, _: *const c_char, e: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_enabled(obj: *mut c_void, _: *const c_char, e: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().enabled = e & 0xff != 0;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_is_enabled(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_is_enabled(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let e = store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.enabled).unwrap_or(true);
     usize::from(e) as *mut c_void
 }
-extern "C" fn menu_item_set_state(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_state(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().state = s as isize;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.state).unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn menu_item_set_submenu(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_submenu(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(sub);
     let old_sub = {
         let mut st = store().lock().unwrap();
@@ -477,48 +477,48 @@ extern "C" fn menu_item_set_submenu(obj: *mut c_void, _: *const c_char, sub: usi
     release_objc(old_sub);
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_submenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_submenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.submenu).unwrap_or(0) as *mut c_void
 }
-extern "C" fn menu_item_has_submenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_has_submenu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let has = store().lock().unwrap().menu_items.get(&(obj as usize)).is_some_and(|m| m.submenu != 0);
     usize::from(has) as *mut c_void
 }
-extern "C" fn menu_item_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.parent_menu).unwrap_or(0) as *mut c_void
 }
-extern "C" fn menu_item_set_menu(obj: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_menu(obj: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().parent_menu = menu;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let h = store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.hidden).unwrap_or(false);
     usize::from(h) as *mut c_void
 }
-extern "C" fn menu_item_set_hidden(obj: *mut c_void, _: *const c_char, h: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_hidden(obj: *mut c_void, _: *const c_char, h: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().hidden = h != 0;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_set_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_tag(obj: *mut c_void, _: *const c_char, tag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().tag = tag as isize;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_tag(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_tag(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.tag).unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn menu_item_set_rep_obj(obj: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_rep_obj(obj: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(rep);
     let old = std::mem::replace(&mut store().lock().unwrap().menu_items.entry(obj as usize).or_default().represented_object, rep);
     release_objc(old);
     std::ptr::null_mut()
 }
 /// An item is gone, and with it what it held.
-extern "C" fn menu_item_destruct(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn menu_item_destruct(obj: *mut c_void, _: *const c_char) {
     let Some(i) = store().lock().unwrap().menu_items.remove(&(obj as usize)) else { return };
     release_objc(i.submenu);
     release_objc(i.represented_object);
 }
-extern "C" fn menu_destruct(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn menu_destruct(obj: *mut c_void, _: *const c_char) {
     let items = {
         let mut st = store().lock().unwrap();
         let Some(m) = st.menus.remove(&(obj as usize)) else { return };
@@ -531,17 +531,17 @@ extern "C" fn menu_destruct(obj: *mut c_void, _: *const c_char) {
     };
     items.into_iter().for_each(release_objc);
 }
-extern "C" fn menu_item_rep_obj(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_rep_obj(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.represented_object).unwrap_or(0) as *mut c_void
 }
-extern "C" fn menu_item_set_mod_mask(obj: *mut c_void, _: *const c_char, mask: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_set_mod_mask(obj: *mut c_void, _: *const c_char, mask: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.entry(obj as usize).or_default().key_equivalent_modifier_mask = mask;
     std::ptr::null_mut()
 }
-extern "C" fn menu_item_mod_mask(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_mod_mask(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.key_equivalent_modifier_mask).unwrap_or(1 << 20) as *mut c_void
 }
-extern "C" fn menu_item_is_separator(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn menu_item_is_separator(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let sep = store().lock().unwrap().menu_items.get(&(obj as usize)).map(|m| m.is_separator).unwrap_or(false);
     usize::from(sep) as *mut c_void
 }
@@ -725,7 +725,7 @@ fn change_view_origin_and_size(view: *mut c_void, frame: CGRect) {
     }
 }
 
-extern "C" fn view_set_frame_origin_imp(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
+extern "C-unwind" fn view_set_frame_origin_imp(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
     if !(x.is_finite() && y.is_finite()) {
         return;
     }
@@ -747,7 +747,7 @@ fn autoresize(start: f64, length: f64, change: f64, before: bool, own: bool, aft
 }
 
 /// `-resizeSubviewsWithOldSize:`.
-extern "C" fn view_resize_subviews(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
+extern "C-unwind" fn view_resize_subviews(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
     let subviews = {
         let st = store().lock().unwrap();
         match st.views.get(&(obj as usize)) {
@@ -763,7 +763,7 @@ extern "C" fn view_resize_subviews(obj: *mut c_void, _: *const c_char, old_w: f6
 }
 
 /// `-resizeWithOldSuperviewSize:`: follows the superview as `autoresizingMask` says.
-extern "C" fn view_resize_with_old(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
+extern "C-unwind" fn view_resize_with_old(obj: *mut c_void, _: *const c_char, old_w: f64, old_h: f64) {
     let Some((frame, mask, now)) = ({
         let st = store().lock().unwrap();
         st.views.get(&(obj as usize)).and_then(|v| Some((v.frame, v.autoresizing_mask, st.views.get(&v.superview)?.frame.size)))
@@ -781,10 +781,10 @@ extern "C" fn view_resize_with_old(obj: *mut c_void, _: *const c_char, old_w: f6
     }
 }
 
-extern "C" fn view_autoresizes_subviews(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn view_autoresizes_subviews(obj: *mut c_void, _: *const c_char) -> bool {
     store().lock().unwrap().views.get(&(obj as usize)).is_none_or(|v| v.autoresizes_subviews)
 }
-extern "C" fn view_set_autoresizes_subviews(obj: *mut c_void, _: *const c_char, on: bool) {
+extern "C-unwind" fn view_set_autoresizes_subviews(obj: *mut c_void, _: *const c_char, on: bool) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.autoresizes_subviews = on;
     }
@@ -1022,11 +1022,11 @@ fn read_rect_arg_or_default(default: CGRect) -> CGRect {
     }
 }
 
-extern "C" fn responder_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn responder_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obj
 }
 
-extern "C" fn view_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let kind = kind_for_objc_view(obj);
     store()
         .lock()
@@ -1038,7 +1038,7 @@ extern "C" fn view_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize,
     obj
 }
 
-extern "C" fn view_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let kind = kind_for_objc_view(obj);
     let rect = read_rect_arg_or_default(CGRect::new(0.0, 0.0, 200.0, 40.0));
     store().lock().unwrap().views.entry(obj as usize).or_insert_with(|| ViewState::new(kind, rect));
@@ -1159,7 +1159,7 @@ fn backing_scale_for_view(obj: *mut c_void) -> f64 {
             let sel = intern_sel("backingScaleFactor");
             let imp = class_getMethodImplementation(cls, sel);
             if !imp.is_null() {
-                let f: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
+                let f: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
                 let s = f(win, sel);
                 if s.is_finite() && s > 0.0 {
                     return s;
@@ -1170,23 +1170,23 @@ fn backing_scale_for_view(obj: *mut c_void) -> f64 {
     1.0
 }
 
-extern "C" fn view_convert_rect_to_view(obj: *mut c_void, _: *const c_char, rect: CGRect, to_view: *mut c_void) -> CGRect {
+extern "C-unwind" fn view_convert_rect_to_view(obj: *mut c_void, _: *const c_char, rect: CGRect, to_view: *mut c_void) -> CGRect {
     convert_rect(rect, obj as usize, to_view as usize)
 }
 
-extern "C" fn view_convert_rect_from_view(obj: *mut c_void, _: *const c_char, rect: CGRect, from_view: *mut c_void) -> CGRect {
+extern "C-unwind" fn view_convert_rect_from_view(obj: *mut c_void, _: *const c_char, rect: CGRect, from_view: *mut c_void) -> CGRect {
     convert_rect(rect, from_view as usize, obj as usize)
 }
 
-extern "C" fn view_convert_point_to_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, to_view: *mut c_void) -> CGPoint {
+extern "C-unwind" fn view_convert_point_to_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, to_view: *mut c_void) -> CGPoint {
     convert_point(pt, obj as usize, to_view as usize)
 }
 
-extern "C" fn view_convert_point_from_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, from_view: *mut c_void) -> CGPoint {
+extern "C-unwind" fn view_convert_point_from_view(obj: *mut c_void, _: *const c_char, pt: CGPoint, from_view: *mut c_void) -> CGPoint {
     convert_point(pt, from_view as usize, obj as usize)
 }
 
-extern "C" fn view_convert_rect_to_backing(
+extern "C-unwind" fn view_convert_rect_to_backing(
     obj: *mut c_void,
     _: *const c_char,
     rect: CGRect,
@@ -1196,7 +1196,7 @@ extern "C" fn view_convert_rect_to_backing(
     CGRect::new(r.origin.x * scale, r.origin.y * scale, r.size.width * scale, r.size.height * scale)
 }
 
-extern "C" fn view_convert_rect_from_backing(
+extern "C-unwind" fn view_convert_rect_from_backing(
     obj: *mut c_void,
     _: *const c_char,
     rect: CGRect,
@@ -1206,7 +1206,7 @@ extern "C" fn view_convert_rect_from_backing(
     CGRect::new(r.origin.x / scale, r.origin.y / scale, r.size.width / scale, r.size.height / scale)
 }
 
-extern "C" fn view_convert_size_to_backing(
+extern "C-unwind" fn view_convert_size_to_backing(
     obj: *mut c_void,
     _: *const c_char,
     w: f64,
@@ -1222,7 +1222,7 @@ extern "C" fn view_convert_size_to_backing(
     CGSize { width: fw * scale, height: fh * scale }
 }
 
-extern "C" fn view_convert_size_from_backing(
+extern "C-unwind" fn view_convert_size_from_backing(
     obj: *mut c_void,
     _: *const c_char,
     w: f64,
@@ -1238,7 +1238,7 @@ extern "C" fn view_convert_size_from_backing(
     CGSize { width: fw / scale, height: fh / scale }
 }
 
-extern "C" fn view_sort_subviews(
+extern "C-unwind" fn view_sort_subviews(
     obj: *mut c_void,
     _: *const c_char,
     compare_fn: *const c_void,
@@ -1275,28 +1275,28 @@ extern "C" fn view_sort_subviews(
     }
 }
 
-extern "C" fn view_set_autoresizing_mask(obj: *mut c_void, _: *const c_char, mask: usize) {
+extern "C-unwind" fn view_set_autoresizing_mask(obj: *mut c_void, _: *const c_char, mask: usize) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.autoresizing_mask = mask;
     }
 }
 
-extern "C" fn view_autoresizing_mask(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn view_autoresizing_mask(obj: *mut c_void, _: *const c_char) -> usize {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.autoresizing_mask).unwrap_or(0)
 }
 
-extern "C" fn view_set_clips_to_bounds(obj: *mut c_void, _: *const c_char, flag: usize) {
+extern "C-unwind" fn view_set_clips_to_bounds(obj: *mut c_void, _: *const c_char, flag: usize) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.clips_to_bounds = flag != 0;
     }
 }
 
-extern "C" fn view_clips_to_bounds(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn view_clips_to_bounds(obj: *mut c_void, _: *const c_char) -> usize {
     usize::from(store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.clips_to_bounds).unwrap_or(false))
 }
 
 /// A view is no more: what is known of it goes, and what it held is let go of.
-extern "C" fn view_destruct(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn view_destruct(obj: *mut c_void, _: *const c_char) {
     crate::gestures::view_gone(obj as usize);
     let Some(v) = store().lock().unwrap().views.remove(&(obj as usize)) else { return };
     for &sub in &v.subviews {
@@ -1323,7 +1323,7 @@ extern "C" fn view_destruct(obj: *mut c_void, _: *const c_char) {
         release_objc(v.objc_layer);
     }
 }
-extern "C" fn view_add_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
+extern "C-unwind" fn view_add_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
     if ta == 0 { return; }
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
@@ -1333,7 +1333,7 @@ extern "C" fn view_add_tracking_area(obj: *mut c_void, _: *const c_char, ta: usi
     }
 }
 
-extern "C" fn view_remove_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
+extern "C-unwind" fn view_remove_tracking_area(obj: *mut c_void, _: *const c_char, ta: usize) {
     let gone = store().lock().unwrap().views.get_mut(&(obj as usize)).map_or(0, |v| {
         let before = v.tracking_areas.len();
         v.tracking_areas.retain(|&x| x != ta);
@@ -1344,7 +1344,7 @@ extern "C" fn view_remove_tracking_area(obj: *mut c_void, _: *const c_char, ta: 
     }
 }
 
-extern "C" fn view_tracking_areas(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn view_tracking_areas(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let areas: Vec<*mut c_void> = store()
         .lock()
         .unwrap()
@@ -1395,45 +1395,45 @@ pub fn send_to_subtree(root: usize, sel: &str) {
     }
 }
 
-extern "C" fn view_in_live_resize(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn view_in_live_resize(obj: *mut c_void, _: *const c_char) -> bool {
     let win = objc_msgSend(obj, intern_sel("window"), 0, 0, 0, 0);
     crate::window::window_in_live_resize(win as usize)
 }
 
-extern "C" fn view_register_dragged_types(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
+extern "C-unwind" fn view_register_dragged_types(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
     let types = string_array(arr);
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
     v.dragged_types = types;
 }
 
-extern "C" fn view_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn view_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.dragged_types.clear();
     }
 }
 
-extern "C" fn view_set_next_key_view(obj: *mut c_void, _: *const c_char, next: usize) {
+extern "C-unwind" fn view_set_next_key_view(obj: *mut c_void, _: *const c_char, next: usize) {
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
     v.next_key_view = next;
 }
 
-extern "C" fn view_next_key_view(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn view_next_key_view(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.next_key_view).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn view_set_allowed_touch_types(obj: *mut c_void, _: *const c_char, mask: usize) {
+extern "C-unwind" fn view_set_allowed_touch_types(obj: *mut c_void, _: *const c_char, mask: usize) {
     let mut st = store().lock().unwrap();
     let v = st.views.entry(obj as usize).or_insert_with(|| ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 200.0, 40.0)));
     v.allowed_touch_types = mask;
 }
 
-extern "C" fn view_allowed_touch_types(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn view_allowed_touch_types(obj: *mut c_void, _: *const c_char) -> usize {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.allowed_touch_types).unwrap_or(0)
 }
 
-extern "C" fn view_set_frame_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_frame_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cur = store()
         .lock()
         .unwrap()
@@ -1446,7 +1446,7 @@ extern "C" fn view_set_frame_imp(obj: *mut c_void, _: *const c_char, _: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn view_set_frame_size_imp(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn view_set_frame_size_imp(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
     if obj.is_null() || !w.is_finite() || !h.is_finite() {
         return;
     }
@@ -1460,7 +1460,7 @@ extern "C" fn view_set_frame_size_imp(obj: *mut c_void, _: *const c_char, w: f64
     set_view_frame(obj, CGRect::new(origin.x, origin.y, w.max(0.0), h.max(0.0)));
 }
 
-extern "C" fn view_set_bounds_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_bounds_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -1477,22 +1477,22 @@ extern "C" fn view_set_bounds_imp(obj: *mut c_void, _: *const c_char, _: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn view_add_subview_imp(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_add_subview_imp(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     view_add_subview(obj, sub as *mut c_void);
     std::ptr::null_mut()
 }
 
-extern "C" fn view_add_subview_pos_imp(obj: *mut c_void, _: *const c_char, sub: usize, pos: usize, rel: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_add_subview_pos_imp(obj: *mut c_void, _: *const c_char, sub: usize, pos: usize, rel: usize, _: usize) -> *mut c_void {
     view_add_subview_positioned(obj, sub as *mut c_void, pos as isize, rel as *mut c_void);
     std::ptr::null_mut()
 }
 
-extern "C" fn view_remove_from_superview_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_remove_from_superview_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     view_remove_from_superview_impl(obj);
     std::ptr::null_mut()
 }
 
-extern "C" fn view_subviews_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_subviews_imp(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let subs: Vec<*mut c_void> = store()
         .lock()
         .unwrap()
@@ -1505,18 +1505,18 @@ extern "C" fn view_subviews_imp(obj: *mut c_void, _: *const c_char, _: usize, _:
 }
 
 /// `-mouse:inRect:`: the top edge counts as inside in a flipped view, the bottom one otherwise.
-extern "C" fn view_mouse_in_rect(obj: *mut c_void, _: *const c_char, p: CGPoint, r: CGRect) -> bool {
+extern "C-unwind" fn view_mouse_in_rect(obj: *mut c_void, _: *const c_char, p: CGPoint, r: CGRect) -> bool {
     let (top, bottom) = (r.origin.y, r.origin.y + r.size.height);
     let y_inside = if crate::state::view_is_flipped(obj as usize) { p.y >= top && p.y < bottom } else { p.y > top && p.y <= bottom };
     p.x >= r.origin.x && p.x < r.origin.x + r.size.width && y_inside
 }
 
-extern "C" fn view_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let h = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.hidden).unwrap_or(false);
     usize::from(h) as *mut c_void
 }
 
-extern "C" fn view_is_hidden_or_has_hidden_ancestor(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_is_hidden_or_has_hidden_ancestor(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = store().lock().unwrap();
     let mut cur = obj as usize;
     for _ in 0..64 {
@@ -1532,7 +1532,7 @@ extern "C" fn view_is_hidden_or_has_hidden_ancestor(obj: *mut c_void, _: *const 
     std::ptr::null_mut()
 }
 
-extern "C" fn view_posts_frame_changed(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn view_posts_frame_changed(obj: *mut c_void, _: *const c_char) -> usize {
     usize::from(
         store()
             .lock()
@@ -1544,13 +1544,13 @@ extern "C" fn view_posts_frame_changed(obj: *mut c_void, _: *const c_char) -> us
     )
 }
 
-extern "C" fn view_set_posts_frame_changed(obj: *mut c_void, _: *const c_char, flag: usize) {
+extern "C-unwind" fn view_set_posts_frame_changed(obj: *mut c_void, _: *const c_char, flag: usize) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.posts_frame_changed_notifications = flag != 0;
     }
 }
 
-extern "C" fn view_posts_bounds_changed(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn view_posts_bounds_changed(obj: *mut c_void, _: *const c_char) -> usize {
     usize::from(
         store()
             .lock()
@@ -1562,20 +1562,20 @@ extern "C" fn view_posts_bounds_changed(obj: *mut c_void, _: *const c_char) -> u
     )
 }
 
-extern "C" fn view_set_posts_bounds_changed(obj: *mut c_void, _: *const c_char, flag: usize) {
+extern "C-unwind" fn view_set_posts_bounds_changed(obj: *mut c_void, _: *const c_char, flag: usize) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.posts_bounds_changed_notifications = flag != 0;
     }
 }
 
-extern "C" fn view_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
 
-extern "C" fn view_wants_update_layer(_: *mut c_void, _: *const c_char) -> usize { 0 }
+extern "C-unwind" fn view_wants_update_layer(_: *mut c_void, _: *const c_char) -> usize { 0 }
 
-extern "C" fn view_set_needs_display(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_needs_display(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.needs_display = flag & 0xff != 0; }
     if flag & 0xff != 0 {
         mark_window_of_view_dirty(obj as usize);
@@ -1605,24 +1605,24 @@ pub fn mark_window_of_view_dirty(view: usize) {
     }
 }
 
-extern "C" fn view_set_hidden(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_hidden(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { v.hidden = flag != 0; }
     crate::autolayout::may_have_changed();
     mark_window_of_view_dirty(obj as usize);
     std::ptr::null_mut()
 }
 
-extern "C" fn view_alpha(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn view_alpha(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().views.get(&(obj as usize)).map_or(1.0, |v| v.alpha)
 }
-extern "C" fn view_set_alpha(obj: *mut c_void, _: *const c_char, to: f64) {
+extern "C-unwind" fn view_set_alpha(obj: *mut c_void, _: *const c_char, to: f64) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) {
         v.alpha = to.clamp(0.0, 1.0);
     }
     mark_window_of_view_dirty(obj as usize);
 }
 
-extern "C" fn view_set_wants_layer(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_wants_layer(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let want = flag != 0;
     let need_backing = {
         let mut st = store().lock().unwrap();
@@ -1654,17 +1654,17 @@ extern "C" fn view_set_wants_layer(obj: *mut c_void, _: *const c_char, flag: usi
     std::ptr::null_mut()
 }
 /// Changes to a view's own layer are seen at once, unless the app animates them.
-extern "C" fn view_action_for_layer(_: *mut c_void, _: *const c_char, _layer: *mut c_void, _key: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn view_action_for_layer(_: *mut c_void, _: *const c_char, _layer: *mut c_void, _key: *mut c_void) -> *mut c_void {
     let c = objc_getClass(c"NSNull".as_ptr()) as *mut c_void;
     objc_msgSend(c, intern_sel("null"), 0, 0, 0, 0)
 }
 
-extern "C" fn view_wants_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_wants_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let want = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.wants_layer).unwrap_or(false);
     usize::from(want) as *mut c_void
 }
 
-extern "C" fn view_set_layer(obj: *mut c_void, _: *const c_char, layer: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_layer(obj: *mut c_void, _: *const c_char, layer: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(layer);
     let old_layer = {
         let mut st = store().lock().unwrap();
@@ -1675,7 +1675,7 @@ extern "C" fn view_set_layer(obj: *mut c_void, _: *const c_char, layer: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn view_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let Some((layer, frame, bounds)) = store().lock().unwrap().views.get(&(obj as usize)).filter(|v| v.objc_layer != 0).map(|v| (v.objc_layer, v.frame, v.bounds)) else { return std::ptr::null_mut() };
     // It is as large as the view when it is asked for, not only once it is painted.
     let b = bounds.filter(|b| b.size.width > 0.0 && b.size.height > 0.0).unwrap_or(CGRect::new(0.0, 0.0, frame.size.width, frame.size.height));
@@ -1684,7 +1684,7 @@ extern "C" fn view_layer(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
     layer as *mut c_void
 }
 
-extern "C" fn view_make_backing_layer(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_make_backing_layer(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"CALayer\0".as_ptr() as *const c_char);
     if !cls.is_null() {
         obuntu_abi_objc::dispatch::objc_autorelease(obuntu_abi_objc::runtime::objc_alloc_init(cls))
@@ -1693,15 +1693,15 @@ extern "C" fn view_make_backing_layer(_: *mut c_void, _: *const c_char, _: usize
     }
 }
 
-extern "C" fn view_superview(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_superview(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.superview).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn view_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     resolve_window_for_view(obj as usize)
 }
 
-extern "C" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let text = extract_string(s as *const c_void);
     // Plain text has none of the looks there were.
     use obuntu_abi_foundation::props;
@@ -1719,13 +1719,13 @@ extern "C" fn view_set_string_or_title(obj: *mut c_void, _: *const c_char, s: us
     std::ptr::null_mut()
 }
 
-extern "C" fn view_string_or_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_string_or_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.text.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&s)
 }
 
-extern "C" fn control_set_enabled(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_set_enabled(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1736,12 +1736,12 @@ extern "C" fn control_set_enabled(obj: *mut c_void, _: *const c_char, flag: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn control_is_enabled(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_is_enabled(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let en = store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.enabled).unwrap_or(true);
     usize::from(en) as *mut c_void
 }
 
-extern "C" fn control_set_target(obj: *mut c_void, _: *const c_char, target: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_set_target(obj: *mut c_void, _: *const c_char, target: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1750,11 +1750,11 @@ extern "C" fn control_set_target(obj: *mut c_void, _: *const c_char, target: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn control_target(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_target(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.target).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn control_set_action(obj: *mut c_void, _: *const c_char, action: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_set_action(obj: *mut c_void, _: *const c_char, action: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1763,11 +1763,11 @@ extern "C" fn control_set_action(obj: *mut c_void, _: *const c_char, action: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn control_action(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn control_action(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.action_sel).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn button_set_state(obj: *mut c_void, _: *const c_char, state: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_set_state(obj: *mut c_void, _: *const c_char, state: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1776,11 +1776,11 @@ extern "C" fn button_set_state(obj: *mut c_void, _: *const c_char, state: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn button_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.control_state).unwrap_or(0) as usize as *mut c_void
 }
 
-extern "C" fn button_set_type(obj: *mut c_void, _: *const c_char, btype: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_set_type(obj: *mut c_void, _: *const c_char, btype: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1789,7 +1789,7 @@ extern "C" fn button_set_type(obj: *mut c_void, _: *const c_char, btype: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn button_set_bezel_style(obj: *mut c_void, _: *const c_char, style: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_set_bezel_style(obj: *mut c_void, _: *const c_char, style: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = store().lock().unwrap();
     st.views
         .entry(obj as usize)
@@ -1798,7 +1798,7 @@ extern "C" fn button_set_bezel_style(obj: *mut c_void, _: *const c_char, style: 
     std::ptr::null_mut()
 }
 
-extern "C" fn button_bezel_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_bezel_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().views.get(&(obj as usize)).map(|v| v.bezel_style).unwrap_or(1) as *mut c_void
 }
 
@@ -1808,7 +1808,7 @@ pub(crate) fn font_object(view: *mut c_void, v: &ViewState) -> *mut c_void {
     if own.is_null() { font_make_font(&v.font_family, v.font_size) } else { own }
 }
 
-extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_foundation::props::store(obj, "font", obuntu_abi_foundation::props::Kind::Strong, font_ptr as u64);
     let mut st = store().lock().unwrap();
     if let Some(f) = st.fonts.get(&font_ptr).cloned() {
@@ -1824,7 +1824,7 @@ extern "C" fn view_set_font(obj: *mut c_void, _: *const c_char, font_ptr: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn view_set_text_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_text_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(c) = crate::color::rgba(col_ptr) {
         let from = crate::color::source_of(col_ptr);
         if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { (v.text_color, v.text_from) = (c, from); }
@@ -1832,7 +1832,7 @@ extern "C" fn view_set_text_color(obj: *mut c_void, _: *const c_char, col_ptr: u
     std::ptr::null_mut()
 }
 
-extern "C" fn view_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn view_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(c) = crate::color::rgba(col_ptr) {
         let from = crate::color::source_of(col_ptr);
         if let Some(v) = store().lock().unwrap().views.get_mut(&(obj as usize)) { (v.bg_color, v.bg_from, v.draws_background) = (c, from, true); }
@@ -1840,7 +1840,7 @@ extern "C" fn view_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn textfield_label_with_string(_cls: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn textfield_label_with_string(_cls: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let text = extract_string(s as *const c_void);
     let field = make_text_field(&text, CGRect::new(0.0, 0.0, 260.0, 28.0));
     // Labels are neither editable nor selectable.
@@ -1849,7 +1849,7 @@ extern "C" fn textfield_label_with_string(_cls: *mut c_void, _: *const c_char, s
     field
 }
 
-extern "C" fn button_with_title(_cls: *mut c_void, _: *const c_char, title: usize, target: usize, action: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_with_title(_cls: *mut c_void, _: *const c_char, title: usize, target: usize, action: usize, _: usize) -> *mut c_void {
     let text = extract_string(title as *const c_void);
     let btn = make_button(&text, CGRect::new(0.0, 0.0, 120.0, 34.0));
     if let Some(v) = store().lock().unwrap().views.get_mut(&(btn as usize)) {
@@ -1859,7 +1859,7 @@ extern "C" fn button_with_title(_cls: *mut c_void, _: *const c_char, title: usiz
     btn
 }
 
-extern "C" fn button_perform_click(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn button_perform_click(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let pair = store().lock().unwrap().views.get(&(obj as usize)).map(|v| (v.target, v.action_sel));
     if let Some((target, sel)) = pair {
         if target != 0 && sel != 0 {
@@ -2153,7 +2153,7 @@ mod resize_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         static DID_MOVE_ALIVE: AtomicBool = AtomicBool::new(false);
-        extern "C" fn did_move(this: *mut c_void, _: *const c_char) {
+        extern "C-unwind" fn did_move(this: *mut c_void, _: *const c_char) {
             DID_MOVE_ALIVE.store(is_objc_object(this as *const c_void), Ordering::SeqCst);
         }
         let cls = objc_allocateClassPair(objc_getClass(c"NSView".as_ptr()), c"ObuntuRetainDuringRemoveView".as_ptr(), 0);

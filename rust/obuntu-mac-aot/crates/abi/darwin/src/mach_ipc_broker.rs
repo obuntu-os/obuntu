@@ -2339,6 +2339,11 @@ fn spawn_broker_listener(listen_fd: c_int) {
     });
 }
 
+/// The folder where the programs of this person find each other.
+pub fn meeting_place() -> PathBuf {
+    default_runtime_dir()
+}
+
 pub(crate) fn default_runtime_dir() -> PathBuf {
     if let Ok(d) = std::env::var("OBUNTU_MAC_IPC_RUNTIME_DIR") {
         if !d.is_empty() {

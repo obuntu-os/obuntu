@@ -1384,10 +1384,10 @@ extern "C-unwind" fn d_run_on_main(_: Id, _: Sel, block: Id) {
 
 // ---------------------------------------------------------------- What a class of documents says
 
-extern "C" fn c_no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn c_no(_: Id, _: Sel) -> bool {
     false
 }
-extern "C" fn c_no_for(_: Id, _: Sel, _: Id) -> bool {
+extern "C-unwind" fn c_no_for(_: Id, _: Sel, _: Id) -> bool {
     false
 }
 extern "C-unwind" fn c_as_autosaves(c: Id, _: Sel) -> bool {

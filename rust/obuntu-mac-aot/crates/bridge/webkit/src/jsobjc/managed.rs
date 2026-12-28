@@ -211,7 +211,7 @@ impl Drop for Managed {
     }
 }
 
-extern "C" fn init_with_value(this: Id, _: Sel, value: Id) -> Id {
+extern "C-unwind" fn init_with_value(this: Id, _: Sel, value: Id) -> Id {
     let c = super::context::ctx_of(if value.is_null() { NIL } else { send(value, "context", &[]) });
     let Some(r) = value_ref(value) else { return this };
     unsafe {
@@ -225,10 +225,10 @@ extern "C" fn init_with_value(this: Id, _: Sel, value: Id) -> Id {
     }
     this
 }
-extern "C" fn with_value(class: Id, s: Sel, value: Id) -> Id {
+extern "C-unwind" fn with_value(class: Id, s: Sel, value: Id) -> Id {
     auto(init_with_value(class_createInstance(class as *const _, 0), s, value))
 }
-extern "C" fn with_value_and_owner(class: Id, s: Sel, value: Id, owner: Id) -> Id {
+extern "C-unwind" fn with_value_and_owner(class: Id, s: Sel, value: Id, owner: Id) -> Id {
     let m = with_value(class, s, value);
     if let Some(p) = unsafe { payload_ref::<Managed>(m) } {
         unsafe { add_reference(p.group, m, owner) };
@@ -260,7 +260,7 @@ pub fn ref_of(o: Id) -> Option<Ref> {
     unsafe { current(o) }.map(|(_, r)| r)
 }
 
-extern "C" fn managed_value(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn managed_value(this: Id, _: Sel) -> Id {
     match unsafe { current(this) } {
         Some((c, r)) => new_value(unsafe { context_object(c) }, r),
         None => NIL,

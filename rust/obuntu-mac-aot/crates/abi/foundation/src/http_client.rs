@@ -25,7 +25,7 @@ struct Curl {
     easy_getinfo: unsafe extern "C" fn(Easy, c_int, ...) -> c_int,
     easy_cleanup: extern "C" fn(Easy),
     easy_strerror: extern "C" fn(c_int) -> *const c_char,
-    slist_append: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    slist_append: extern "C-unwind" fn(*mut c_void, *const c_char) -> *mut c_void,
     slist_free_all: extern "C" fn(*mut c_void),
     easy_send: extern "C" fn(Easy, *const u8, usize, *mut usize) -> c_int,
     easy_recv: extern "C" fn(Easy, *mut u8, usize, *mut usize) -> c_int,

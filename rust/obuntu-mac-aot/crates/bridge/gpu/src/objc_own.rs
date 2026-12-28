@@ -90,11 +90,11 @@ impl ObjcMetalStore {
 }
 
 /// `-dealloc` of every Metal object.
-pub extern "C" fn dealloc(o: *mut c_void, sel: *const c_char) {
+pub extern "C-unwind" fn dealloc(o: *mut c_void, sel: *const c_char) {
     let gone = metal_store().lock().unwrap_or_else(|e| e.into_inner()).forget(o as usize);
     drop(gone);
     let root = class_getMethodImplementation(objc_getClass(c"NSObject".as_ptr()), intern_sel("dealloc"));
-    let root: extern "C" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(root) };
+    let root: extern "C-unwind" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(root) };
     root(o, sel);
     let_go();
 }
@@ -208,8 +208,8 @@ mod tests {
         let to = tell(dev, "newBufferWithLength:options:", [64, 0, 0, 0]);
         let command = tell(queue, "commandBuffer", [0; 4]);
         let encoder = tell(command, "blitCommandEncoder", [0; 4]);
-        let copy_buf: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
-            unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
+        let copy_buf: unsafe extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
+            unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
         unsafe {
             copy_buf(
                 encoder,
