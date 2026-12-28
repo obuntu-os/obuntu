@@ -17,6 +17,11 @@ pub fn read_shape_style(ptr: usize, meta: usize) -> Paint {
             2 => Paint::Semantic(Semantic::Tertiary),
             _ => Paint::Semantic(Semantic::Quaternary),
         },
+        // These are empty: which one it is says it all.
+        Some("7SwiftUI26WindowBackgroundShapeStyleV" | "7SwiftUI15BackgroundStyleV") => Paint::Semantic(Semantic::Background),
+        Some("7SwiftUI19SeparatorShapeStyleV") => Paint::Semantic(Semantic::Separator),
+        Some("7SwiftUI14TintShapeStyleV") => Paint::Semantic(Semantic::Accent),
+        Some("7SwiftUI14FillShapeStyleV") => Paint::Opacity(Box::new(Paint::Semantic(Semantic::Primary)), 0.1),
         Some("7SwiftUI25PlaceholderTextShapeStyleV") => Paint::Semantic(Semantic::Placeholder),
         Some("7SwiftUI13AnyShapeStyleV") | Some(crate::misc::MATERIAL) => {
             crate::boxes::get::<Paint>(unsafe { *(ptr as *const usize) }).cloned().unwrap_or(Paint::Foreground)
@@ -46,4 +51,21 @@ pub fn read_shape_style(ptr: usize, meta: usize) -> Paint {
 /// The colour stops of a gradient word (see `misc::gradient_word`).
 fn stops_of(word: f64) -> Vec<(Paint, f64)> {
     crate::boxes::get::<Vec<(Paint, f64)>>(word.to_bits() as usize).cloned().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_style_is_known_by_its_type() {
+        crate::init_for_tests();
+        let of = |n: &str| {
+            let t = crate::types::meta(n);
+            read_shape_style(&[0u64; 2] as *const _ as usize, t)
+        };
+        assert!(matches!(of("7SwiftUI26WindowBackgroundShapeStyleV"), Paint::Semantic(Semantic::Background)));
+        assert!(matches!(of("7SwiftUI19SeparatorShapeStyleV"), Paint::Semantic(Semantic::Separator)));
+        assert!(matches!(of("7SwiftUI15ForegroundStyleV"), Paint::Foreground));
+    }
 }
