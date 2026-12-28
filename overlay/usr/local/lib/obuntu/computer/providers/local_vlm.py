@@ -58,16 +58,6 @@ def click_instruction(say: str, goal: str, first: bool) -> str:
     return f"{say} (step towards: {goal})" if say and goal and say != goal else say or goal
 
 
-def enlarge_crop(im: Any) -> Any:
-    """Enlarge a zoomed crop to what the actor reads best (about 1040 picture tokens of 32x32 pixels). llama-server does
-    this for every picture; obuntu-inferd leaves pictures at their own size so that the full screenshot reads faster."""
-    from PIL import Image  # type: ignore
-    k = math.sqrt(1040 * 1024 / max(1, im.width * im.height))
-    if k <= 1:
-        return im
-    return im.resize((max(1, round(im.width * k / 32)) * 32, max(1, round(im.height * k / 32)) * 32), Image.Resampling.BICUBIC)
-
-
 def _crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h: int) -> tuple[int, int, int, int]:
     cw, ch = min(w, crop_w), min(h, crop_h)
     x0 = max(0, min(w - cw, int(round(pt[0] - cw / 2.0))))
@@ -369,9 +359,8 @@ class LocalVisionPilot(PilotProvider):
 
         try:
             cx0, cy0, cx1, cy1 = _crop_box_around(p1, w, h, crop_w, int(crop_w * 0.65))
-            grow = enlarge_crop if self._asks_for_point() else (lambda c: c)
             buf = io.BytesIO()
-            grow(im.crop((cx0, cy0, cx1, cy1))).save(buf, format="PNG", compress_level=1)
+            im.crop((cx0, cy0, cx1, cy1)).save(buf, format="PNG")
             pt2 = _parse_crop_point(
                 self._query_crop(url, base64.b64encode(buf.getvalue()).decode(), instr, usage_out=res.usage),
                 cx1 - cx0, cy1 - cy0,
@@ -383,7 +372,7 @@ class LocalVisionPilot(PilotProvider):
             if _needs_tight_refinement(p1, p2, (cx0, cy0, cx1, cy1), w, h):
                 tx0, ty0, tx1, ty1 = _crop_box_around(p2, w, h, tight_w, int(tight_w * 0.65))
                 buf3 = io.BytesIO()
-                grow(im.crop((tx0, ty0, tx1, ty1))).save(buf3, format="PNG", compress_level=1)
+                im.crop((tx0, ty0, tx1, ty1)).save(buf3, format="PNG")
                 pt3 = _parse_crop_point(
                     self._query_crop(url, base64.b64encode(buf3.getvalue()).decode(), instr, usage_out=res.usage),
                     tx1 - tx0, ty1 - ty0,

@@ -157,7 +157,7 @@ class PilotEngineTests(unittest.TestCase):
         argv = PE.inferd_argv(self.server, "/x/obuntu-inferd")
         assert argv is not None
         for flag, want in (("-m", "a.gguf"), ("--mmproj", "m.gguf"), ("--port", str(self.port)), ("--ngl", "99"), ("--threads", "4"),
-                           ("--ctx", "8192"), ("--guess", "10"), ("--image-min-tokens", "640"), ("--image-max-tokens", "2116")):
+                           ("--ctx", "8192"), ("--guess", "10"), ("--image-min-tokens", "1024"), ("--image-max-tokens", "2116")):
             self.assertEqual(argv[argv.index(flag) + 1], want, flag)
         self.assertNotIn("--idle-evict", argv)
 
@@ -172,11 +172,6 @@ class PilotEngineTests(unittest.TestCase):
         argv2 = PE.inferd_argv(self.server, str(bin_plain), idle_timeout=180)
         assert argv2 is not None
         self.assertNotIn("--idle-evict", argv2)
-
-    def test_smaller_picture_budgets_are_kept(self) -> None:
-        argv = PE.inferd_argv([a if a != "1024" else "512" for a in self.server])
-        assert argv is not None
-        self.assertEqual(argv[argv.index("--image-min-tokens") + 1], "512")
 
     def test_own_folder_with_newer_libraries_comes_first(self) -> None:
         old = self.script("obuntu-inferd", "")

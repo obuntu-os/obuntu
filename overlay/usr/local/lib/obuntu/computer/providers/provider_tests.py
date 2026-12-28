@@ -408,15 +408,6 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(act.say, "Clicking View")
         self.assertGreater(act.x, 1300)  # near the click answer (800 of 1000), not the plan's own point
 
-    def test_crops_are_enlarged_for_obuntu_actors_only(self):
-        from PIL import Image
-        for size, want in (((1024, 665), (1280, 832)), ((512, 332), (1280, 832)), ((1920, 1080), (1920, 1080))):
-            self.assertEqual(local_vlm.enlarge_crop(Image.new("RGB", size)).size, want)
-        _, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(500, 500)", model="qwen3-vl-8b")
-        url = calls[1]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
-        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
-            self.assertEqual(crop.size, (1024, 665))
-
     def test_later_clicks_look_for_the_step_and_the_request(self):
         f = local_vlm.click_instruction
         self.assertEqual(f("Clicking View", "go", False), "Clicking View (step towards: go)")
@@ -454,7 +445,7 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         url = calls[2]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
         with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
-            self.assertEqual(crop.size, (1280, 832))  # the 1024x665 crop at the size the actor reads best
+            self.assertEqual(crop.size, (1024, 665))
         self.assertEqual((act.x, act.y), (970, 540))
 
     def test_cascade_is_skipped_on_slow_machines(self):

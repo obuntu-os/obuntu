@@ -41,9 +41,6 @@ from . import local_models
 ENGINES = ("llama-server", "inferd")
 DEFAULT_ENGINE = "llama-server"
 DEFAULT_IDLE_TIMEOUT_S = 180
-# The screenshot is read at its own size instead of being enlarged to 1024 tokens. Zoomed crops still get the full
-# detail: the client enlarges those itself (local_vlm.enlarge_crop).
-INFERD_IMAGE_MIN_TOKENS = 640
 START_TIMEOUT_S = 120.0  # a cold disk can take a minute to read the model
 
 _HOP_BY_HOP = frozenset({
@@ -189,11 +186,10 @@ def inferd_argv(server_argv: list[str], binary: str = "obuntu-inferd", *,
             # Check wording repeated from earlier answers several tokens at a time: about 0.2 s less per click,
             # same accuracy (741 screens, 2 answers better and 2 worse).
             "--guess", "10"]
-    for flag in ("--image-max-tokens", "--alias"):
+    # The picture budget stays the same: with a lighter screenshot the actor misread small menus when planning.
+    for flag in ("--image-min-tokens", "--image-max-tokens", "--alias"):
         if val(flag):
             argv += [flag, val(flag)]
-    if val("--image-min-tokens"):
-        argv += ["--image-min-tokens", str(min(INFERD_IMAGE_MIN_TOKENS, int(val("--image-min-tokens"))))]
     if idle_timeout > 0 and inferd_supports_idle_evict(binary):
         argv += ["--idle-evict", str(int(idle_timeout))]
     return argv
