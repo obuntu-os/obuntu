@@ -142,30 +142,18 @@ extern "C-unwind" fn req_add_value(obj: *mut c_void, _: *const c_char, value: *m
 fn copy_request(obj: *mut c_void, cls: &str) -> *mut c_void {
     let c = new_obj(cls);
     for key in ["URL", "HTTPMethod", "HTTPBody", "allHTTPHeaderFields", "mainDocumentURL", "HTTPBodyStream"] {
-        store(c, key_static(key), Kind::Strong, load(obj, key_static(key)));
+        store(c, key, Kind::Strong, load(obj, key));
     }
-    for key in ["cachePolicy", "networkServiceType", "HTTPShouldHandleCookies", "HTTPShouldUsePipelining", "allowsCellularAccess"] {
-        store(c, key_static(key), Kind::Int, load(obj, key_static(key)));
+    for key in ["cachePolicy", "networkServiceType", "HTTPShouldUsePipelining", "attribution"] {
+        store(c, key, Kind::Int, load(obj, key));
+    }
+    // These are so until an app says otherwise.
+    for key in ["HTTPShouldHandleCookies", "allowsCellularAccess", "allowsExpensiveNetworkAccess", "allowsConstrainedNetworkAccess"] {
+        store(c, key, Kind::Int, props::load_or(obj, key, 1));
     }
     let t = load(obj, "timeoutInterval");
     store(c, "timeoutInterval", Kind::Real, if t == 0 { DEFAULT_TIMEOUT.to_bits() } else { t });
     c
-}
-
-fn key_static(k: &str) -> &'static str {
-    match k {
-        "URL" => "URL",
-        "HTTPMethod" => "HTTPMethod",
-        "HTTPBody" => "HTTPBody",
-        "allHTTPHeaderFields" => "allHTTPHeaderFields",
-        "mainDocumentURL" => "mainDocumentURL",
-        "HTTPBodyStream" => "HTTPBodyStream",
-        "cachePolicy" => "cachePolicy",
-        "networkServiceType" => "networkServiceType",
-        "HTTPShouldHandleCookies" => "HTTPShouldHandleCookies",
-        "HTTPShouldUsePipelining" => "HTTPShouldUsePipelining",
-        _ => "allowsCellularAccess",
-    }
 }
 
 extern "C-unwind" fn req_copy(obj: *mut c_void, _: *const c_char) -> *mut c_void {
@@ -196,7 +184,16 @@ fn request_from(req: *mut c_void, config: *mut c_void, body_override: Option<Vec
             timeout = t;
         }
     }
-    Request { url: str_of(send(url, "absoluteString", 0, 0)), method: str_of(req_method(req, std::ptr::null())), headers, body, timeout }
+    // A cookie that the app names itself is the one that goes, and one session's are not another's.
+    let own = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
+    let wants = load_or_yes(req, "HTTPShouldHandleCookies") && (config.is_null() || load(config, "HTTPShouldSetCookies") != 0 && load(config, "HTTPCookieAcceptPolicy") != NO_COOKIES);
+    let storage = if config.is_null() { crate::cookies::shared() } else { load(config, "HTTPCookieStorage") as *mut c_void };
+    let jar = if wants && !own { crate::cookies::jar_of(storage) } else { None };
+    Request { url: str_of(send(url, "absoluteString", 0, 0)), method: str_of(req_method(req, std::ptr::null())), headers, body, timeout, jar, ..Default::default() }
+}
+const NO_COOKIES: u64 = 1;
+fn load_or_yes(o: *mut c_void, k: &'static str) -> bool {
+    props::load_or(o, k, 1) != 0
 }
 
 // --- Responses and errors ---
@@ -440,7 +437,7 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
     let session = session_u as *mut c_void;
     let (delegate, queue, config) = session_parts(session);
     let req_obj = load(task, "currentRequest") as *mut c_void;
-    let req = request_from(req_obj, config, body);
+    let mut req = request_from(req_obj, config, body);
     let completion = tasks().lock().unwrap().get(&task_u).map(|c| c.completion).unwrap_or(0);
     let delegate_u = delegate as usize;
     let queue_u = queue as usize;
@@ -452,8 +449,20 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
     let streams = completion == 0 && delegate_u != 0 && kind != TaskKind::Download && responds(delegate, "URLSession:dataTask:didReceiveData:");
     let received = Arc::new(AtomicUsize::new(0));
 
+    let config = config as usize;
+    let mut asks = Asks::new(task_u, session_u, delegate, queue, config as *mut c_void);
+    req.stays = asks.is_asked(MAY_GO);
+    let next = std::cell::Cell::new(None);
     let mut on_response = |r: &Response| -> bool {
         let resp = response_object(r);
+        match crate::support::pooled(|| asks.about(r, resp, &cancel)) {
+            Then::Goes => {}
+            other => {
+                next.set(Some(other));
+                objc_release(resp);
+                return false;
+            }
+        }
         store(task, "response", Kind::Strong, resp as u64);
         let expected = r.header("content-length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX);
         store(task, "countOfBytesExpectedToReceive", Kind::Int, expected);
@@ -517,13 +526,179 @@ fn run_task(task_u: usize, session_u: usize, kind: TaskKind, cancel: CancelToken
         finish(task_u, session_u, kind, completion, Err(TransferError { code: http_client::NSURL_ERROR_CANCELLED, message: "cancelled".into() }), Vec::new(), None, &req.url, queue_u, delegate_u);
         return;
     }
-    let result = http_client::perform(&req, &cancel, &mut on_response, &mut on_data);
+    let result = loop {
+        let result = http_client::perform(&req, &cancel, &mut on_response, &mut on_data);
+        match next.take() {
+            Some(Then::Again(login)) => req.login = Some(login),
+            Some(Then::Elsewhere(new)) => {
+                let new = new.0 as *mut c_void;
+                store(task, "currentRequest", Kind::Copy, new as u64);
+                let (login, before) = (req.login.take(), std::mem::take(&mut req.url));
+                req = request_from(new, config as *mut c_void, None);
+                req.stays = true;
+                // Who the app is, is for the server that asked.
+                req.login = login.filter(|_| origin(&before) == origin(&req.url));
+                objc_release(new);
+            }
+            Some(Then::Ends) => break Err(TransferError { code: http_client::NSURL_ERROR_CANCELLED, message: "cancelled".into() }),
+            _ => break result,
+        }
+        if cancel.is_cancelled() {
+            break Err(TransferError { code: http_client::NSURL_ERROR_CANCELLED, message: "cancelled".into() });
+        }
+    };
     drop(file);
     let data = std::mem::take(&mut *collected.lock().unwrap());
     if let Some(b) = req.body.as_ref() {
         store(task, "countOfBytesSent", Kind::Int, b.len() as u64);
     }
     finish(task_u, session_u, kind, completion, result.map(|_| ()), data, download_path, &req.url, queue_u, delegate_u);
+}
+
+const MAY_GO: &str = "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:";
+const WHO: &str = "URLSession:task:didReceiveChallenge:completionHandler:";
+const WHO_OF_ALL: &str = "URLSession:didReceiveChallenge:completionHandler:";
+/// What is to be done with an answer that a server gave.
+enum Then {
+    /// It is the one that was wanted.
+    Goes,
+    /// The same is asked again, with who the app is.
+    Again(http_client::Login),
+    /// Another request goes out, which is ours to release.
+    Elsewhere(Ptr),
+    Ends,
+}
+/// The server of an address.
+fn origin(url: &str) -> String {
+    url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/").to_ascii_lowercase()
+}
+/// What a session's delegate is asked on the way to an answer.
+struct Asks {
+    task: usize,
+    session: usize,
+    delegate: usize,
+    queue: usize,
+    storage: usize,
+    failures: usize,
+    redirects: usize,
+}
+impl Asks {
+    fn new(task: usize, session: usize, delegate: *mut c_void, queue: *mut c_void, config: *mut c_void) -> Asks {
+        let storage = if config.is_null() { 0 } else { load(config, "URLCredentialStorage") as usize };
+        Asks { task, session, delegate: delegate as usize, queue: queue as usize, storage, failures: 0, redirects: 0 }
+    }
+    fn is_asked(&self, what: &str) -> bool {
+        self.delegate != 0 && self.queue != 0 && responds(self.delegate as *mut c_void, what)
+    }
+    /// Asks the delegate, and waits for what it says; none if the task was ended meanwhile. An
+    /// object that it gives is ours to release.
+    fn ask(&self, what: &'static str, args: Vec<usize>, says: usize, object: usize, cancel: &CancelToken) -> Option<Vec<u64>> {
+        let said = Arc::new((Mutex::new(None::<Vec<u64>>), Condvar::new()));
+        let theirs = Arc::clone(&said);
+        let handler = host_block(says, move |a| {
+            let mut g = theirs.0.lock().unwrap();
+            if g.is_none() {
+                objc_retain(a[object] as *mut c_void);
+                *g = Some(a[..says].to_vec());
+                theirs.1.notify_all();
+            }
+        });
+        let (delegate, session, h) = (Ptr(self.delegate), Ptr(self.session), Ptr(handler as usize));
+        for a in &args {
+            objc_retain(*a as *mut c_void);
+        }
+        on_queue(self.queue as *mut c_void, false, move || {
+            let (delegate, session, h) = (delegate, session, h);
+            let all: Vec<u64> = [delegate.0, intern_sel(what) as usize, session.0].into_iter().chain(args.iter().copied()).chain([h.0]).map(|a| a as u64).collect();
+            let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(delegate.0 as *mut c_void), intern_sel(what));
+            obuntu_abi_darwin::guest_call::call_c(imp as usize, &all);
+            args.iter().for_each(|a| objc_release(*a as *mut c_void));
+        });
+        let mut g = said.0.lock().unwrap();
+        while g.is_none() && !cancel.is_cancelled() {
+            g = said.1.wait_timeout(g, std::time::Duration::from_millis(200)).unwrap().0;
+        }
+        block_release(handler);
+        g.take()
+    }
+    fn about(&mut self, r: &Response, resp: *mut c_void, cancel: &CancelToken) -> Then {
+        match r.status {
+            301 | 302 | 303 | 307 | 308 if self.is_asked(MAY_GO) => self.may_go(r, resp, cancel),
+            401 => self.who(r, resp, false, cancel),
+            407 => self.who(r, resp, true, cancel),
+            _ => Then::Goes,
+        }
+    }
+    fn may_go(&mut self, r: &Response, resp: *mut c_void, cancel: &CancelToken) -> Then {
+        use crate::support as o;
+        const MOST: usize = 16;
+        let Some(to) = r.header("location") else { return Then::Goes };
+        self.redirects += 1;
+        if self.redirects > MOST {
+            return Then::Goes;
+        }
+        let from = o::send(o::class("NSURL"), "URLWithString:", &[o::text(&r.url) as usize]);
+        let to = o::send(o::send(o::class("NSURL"), "URLWithString:relativeToURL:", &[o::text(to) as usize, from as usize]), "absoluteURL", &[]);
+        if to.is_null() {
+            return Then::Goes;
+        }
+        let old = load(self.task as *mut c_void, "currentRequest") as *mut c_void;
+        let new = objc_autorelease(copy_request(old, "NSMutableURLRequest"));
+        o::send(new, "setURL:", &[to as usize]);
+        let method = str_of(req_method(old, std::ptr::null()));
+        // What was sent once is not sent again, unless the server says so.
+        if r.status == 303 && method != "HEAD" || matches!(r.status, 301 | 302) && method == "POST" {
+            o::send(new, "setHTTPMethod:", &[o::text("GET") as usize]);
+            o::send(new, "setHTTPBody:", &[0]);
+            o::send(new, "setHTTPBodyStream:", &[0]);
+            for k in ["Content-Type", "Content-Length"] {
+                o::send(new, "setValue:forHTTPHeaderField:", &[0, o::text(k) as usize]);
+            }
+        }
+        if origin(&r.url) != origin(&str_of(o::send(to, "absoluteString", &[]))) {
+            o::send(new, "setValue:forHTTPHeaderField:", &[0, o::text("Authorization") as usize]);
+        }
+        match self.ask(MAY_GO, vec![self.task, resp as usize, new as usize], 1, 0, cancel) {
+            None => Then::Ends,
+            // The answer that says where to go is the one the app gets.
+            Some(a) if a[0] == 0 => Then::Goes,
+            Some(a) => Then::Elsewhere(Ptr(a[0] as usize)),
+        }
+    }
+    fn who(&mut self, r: &Response, resp: *mut c_void, proxy: bool, cancel: &CancelToken) -> Then {
+        use crate::{credentials, support as o};
+        let Some(q) = credentials::question(&r.headers, proxy) else { return Then::Goes };
+        let url = o::send(o::class("NSURL"), "URLWithString:", &[o::text(&r.url) as usize]);
+        let space = credentials::space(url, &q);
+        let storage = self.storage as *mut c_void;
+        let known = if storage.is_null() { o::NIL } else { o::send(storage, "defaultCredentialForProtectionSpace:", &[space as usize]) };
+        let failures = self.failures;
+        self.failures += 1;
+        let login = |c: *mut c_void| credentials::words(c).map(|(user, password)| http_client::Login { user, password, way: q.way, proxy });
+        let usual = || if failures == 0 { login(known).map_or(Then::Goes, Then::Again) } else { Then::Goes };
+        let Some(what) = [WHO, WHO_OF_ALL].into_iter().find(|w| self.is_asked(w)) else { return usual() };
+        let question = credentials::challenge(space, known, failures, resp);
+        let args = if what == WHO { vec![self.task, question as usize] } else { vec![question as usize] };
+        const USE: u64 = 0;
+        const END: u64 = 2;
+        let Some(a) = self.ask(what, args, 2, 1, cancel) else { return Then::Ends };
+        let given = a[1] as *mut c_void;
+        let then = match a[0] {
+            USE => match login(given) {
+                Some(l) => {
+                    if !storage.is_null() {
+                        o::send(storage, "setCredential:forProtectionSpace:", &[given as usize, space as usize]);
+                    }
+                    Then::Again(l)
+                }
+                None => Then::Goes,
+            },
+            END => Then::Ends,
+            _ => usual(),
+        };
+        objc_release(given);
+        then
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,6 +932,8 @@ extern "C-unwind" fn sess_reset(s: *mut c_void, _: *const c_char, handler: *mut 
 // --- NSURLSessionConfiguration ---
 
 fn configure_defaults(c: *mut c_void) {
+    store(c, "HTTPCookieStorage", Kind::Strong, crate::cookies::shared() as u64);
+    store(c, "URLCredentialStorage", Kind::Strong, crate::support::send(crate::support::class("NSURLCredentialStorage"), "sharedCredentialStorage", &[]) as u64);
     store(c, "timeoutIntervalForRequest", Kind::Real, 60.0f64.to_bits());
     store(c, "timeoutIntervalForResource", Kind::Real, 604_800.0f64.to_bits());
     store(c, "HTTPMaximumConnectionsPerHost", Kind::Int, 6);
@@ -771,6 +948,16 @@ extern "C-unwind" fn cfg_default(cls: *mut c_void, _: *const c_char) -> *mut c_v
     let c = send(send(cls, "alloc", 0, 0), "init", 0, 0);
     configure_defaults(c);
     objc_autorelease(c)
+}
+
+/// What a session of this kind gets is gone with it.
+extern "C-unwind" fn cfg_passing(cls: *mut c_void, sel: *const c_char) -> *mut c_void {
+    let c = cfg_default(cls, sel);
+    store(c, "HTTPCookieStorage", Kind::Strong, crate::cookies::passing() as u64);
+    let own = new_obj("NSURLCredentialStorage");
+    store(c, "URLCredentialStorage", Kind::Strong, own as u64);
+    objc_release(own);
+    c
 }
 
 extern "C-unwind" fn cfg_background(cls: *mut c_void, sel: *const c_char, ident: *mut c_void) -> *mut c_void {
@@ -879,7 +1066,7 @@ pub fn register() {
     property(req, "timeoutInterval", Kind::Real, None, DEFAULT_TIMEOUT.to_bits());
     properties(req, Kind::Int, &["cachePolicy", "networkServiceType", "attribution"]);
     for k in ["HTTPShouldHandleCookies", "allowsCellularAccess", "allowsExpensiveNetworkAccess", "allowsConstrainedNetworkAccess"] {
-        property(req, key_static_cfg(k), Kind::Int, None, 1);
+        property(req, k, Kind::Int, None, 1);
     }
     property(req, "HTTPShouldUsePipelining", Kind::Int, None, 0);
 
@@ -889,12 +1076,14 @@ pub fn register() {
 
     let cfg = props::define_class("NSURLSessionConfiguration", ns_obj);
     add_class_method(cfg, "defaultSessionConfiguration", cfg_default as *const c_void);
-    add_class_method(cfg, "ephemeralSessionConfiguration", cfg_default as *const c_void);
+    add_class_method(cfg, "ephemeralSessionConfiguration", cfg_passing as *const c_void);
     add_class_method(cfg, "backgroundSessionConfigurationWithIdentifier:", cfg_background as *const c_void);
     add_class_method(cfg, "backgroundSessionConfiguration:", cfg_background as *const c_void);
     add_method(cfg, "copyWithZone:", cfg_copy as *const c_void);
     for &k in CONFIG_OBJ_KEYS {
-        property(cfg, k, Kind::Copy, None, 0);
+        // The places things are kept at are one, however many sessions have them.
+        let kind = if matches!(k, "HTTPCookieStorage" | "URLCache" | "URLCredentialStorage") { Kind::Strong } else { Kind::Copy };
+        property(cfg, k, kind, None, 0);
     }
     for &k in CONFIG_INT_KEYS {
         property(cfg, k, Kind::Int, None, 0);
@@ -1052,15 +1241,6 @@ extern "C-unwind" fn url_proto_remove_prop(_: *mut c_void, _: *const c_char, key
     }
 }
 
-fn key_static_cfg(k: &str) -> &'static str {
-    match k {
-        "HTTPShouldHandleCookies" => "HTTPShouldHandleCookies",
-        "allowsCellularAccess" => "allowsCellularAccess",
-        "allowsExpensiveNetworkAccess" => "allowsExpensiveNetworkAccess",
-        _ => "allowsConstrainedNetworkAccess",
-    }
-}
-
 extern "C-unwind" fn conn_can_handle(_: *mut c_void, _: *const c_char, req: *mut c_void) -> bool {
     let url = str_of(send(send(req, "URL", 0, 0), "scheme", 0, 0)).to_ascii_lowercase();
     matches!(url.as_str(), "http" | "https" | "ftp" | "file")
@@ -1112,5 +1292,84 @@ mod tests {
         }
         let (status, body, mime, ok) = g.take().expect("completion handler ran");
         assert_eq!((status, body.as_slice(), mime.as_str(), ok), (200, &b"{\"a\":1}"[..], "application/json", true));
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+    use crate::support::{class, methods, pooled, string, text, P};
+    use std::io::{BufRead, Write};
+    type Id = *mut c_void;
+
+    /// Answers each request by its path, and keeps what was asked.
+    fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (port, seen) = (l.local_addr().unwrap().port(), Arc::new(Mutex::new(Vec::new())));
+        let heard = seen.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().map_while(Result::ok) {
+                let heard = heard.clone();
+                std::thread::spawn(move || {
+                    let mut lines = std::io::BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok);
+                    while let Some(first) = lines.next() {
+                        let head: Vec<String> = lines.by_ref().take_while(|l| !l.is_empty()).collect();
+                        let has = |w: &str| head.iter().any(|h| h.starts_with(w));
+                        heard.lock().unwrap().push(format!("{} cookie={} login={}", first.split(' ').nth(1).unwrap_or_default(), has("Cookie: k=v"), has("Authorization: Basic bWU6cHc=")));
+                        let answer = match first.split(' ').nth(1).unwrap_or_default() {
+                            "/go" => "302 Found\r\nLocation: /there\r\nSet-Cookie: k=v; Path=/\r\nContent-Length: 0",
+                            "/shut" if !has("Authorization: Basic bWU6cHc=") => "401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0",
+                            _ => "200 OK\r\nContent-Length: 0",
+                        };
+                        let _ = (&s).write_all(format!("HTTP/1.1 {answer}\r\n\r\n").as_bytes());
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+    extern "C-unwind" fn may_go(_: Id, _: *const c_char, _s: Id, _t: Id, r: Id, new: Id, block: Id) {
+        assert_eq!(send(r, "statusCode", 0, 0) as usize, 302);
+        let stays = str_of(send(send(new, "URL", 0, 0), "path", 0, 0)) != "/there";
+        crate::support::call(block, &[if stays { 0 } else { new as u64 }]);
+    }
+    extern "C-unwind" fn who(_: Id, _: *const c_char, _s: Id, _t: Id, q: Id, block: Id) {
+        assert_eq!(string(send(send(q, "protectionSpace", 0, 0), "realm", 0, 0)).as_deref(), Some("x"));
+        let failed = send(q, "previousFailureCount", 0, 0) as usize;
+        // It is wrong the first time.
+        let password = text(if failed == 0 { "no" } else { "pw" });
+        let c = crate::support::send(class("NSURLCredential"), "credentialWithUser:password:persistence:", &[text("me") as usize, password as usize, 1]);
+        crate::support::call(block, &[0, c as u64]);
+    }
+    #[test]
+    fn a_delegate_is_asked_on_the_way() {
+        if !http_client::available() {
+            return;
+        }
+        crate::init_foundation_classes();
+        let (port, seen) = server();
+        let c = crate::payload::subclass("TestSessionDelegate", "NSObject") as Id;
+        methods(c, &[(MAY_GO, may_go as P), (WHO, who as P)]);
+        pooled(|| {
+            let config = send(class("NSURLSessionConfiguration"), "ephemeralSessionConfiguration", 0, 0);
+            let s = crate::support::send(class("NSURLSession"), "sessionWithConfiguration:delegate:delegateQueue:", &[config as usize, send(c, "new", 0, 0) as usize, 0]);
+            let get = |path: &str| {
+                let url = send(class("NSURL"), "URLWithString:", text(&format!("http://127.0.0.1:{port}{path}")) as usize, 0);
+                let (tell, hear) = std::sync::mpsc::channel();
+                let tell = Mutex::new(tell);
+                let done = host_block(3, move |a| {
+                    let _ = tell.lock().unwrap().send(if a[1] == 0 { 0 } else { send(a[1] as Id, "statusCode", 0, 0) as usize });
+                });
+                send(send(s, "dataTaskWithURL:completionHandler:", url as usize, done as usize), "resume", 0, 0);
+                block_release(done);
+                hear.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
+            };
+            assert_eq!((get("/go"), get("/shut")), (200, 200));
+            let jar = send(send(s, "configuration", 0, 0), "HTTPCookieStorage", 0, 0);
+            assert_eq!(crate::support::list(send(jar, "cookies", 0, 0)).len(), 1);
+            assert!(crate::support::list(send(crate::cookies::shared(), "cookies", 0, 0)).is_empty(), "a private session's cookies are its own");
+        });
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen, ["/go cookie=false login=false", "/there cookie=true login=false", "/shut cookie=true login=false", "/shut cookie=true login=false", "/shut cookie=true login=true"]);
     }
 }
