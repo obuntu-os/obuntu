@@ -1,10 +1,11 @@
 //! `.app` bundle inspector and `.nib` / `.storyboardc` / `Assets.car` (BOM) pre-indexer.
 
-use crate::fat::{parse_slices, FatSlice};
+use crate::fat::{parse_head, FatSlice};
 use crate::plist::{parse_plist, PlistValue};
 use crate::{read_u32_be, read_u32_le, MachoError, Result};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -102,8 +103,7 @@ pub fn inspect_app_bundle(bundle_path: &Path) -> Result<BundleInspection> {
     }
 
     let main_executable = contents.join("MacOS").join(&executable_name);
-    let main_bytes = fs::read(&main_executable)?;
-    let main_slices = parse_slices(&main_bytes)?;
+    let main_slices = slices_of(&main_executable)?;
 
     let mut frameworks_and_dylibs = Vec::new();
     let fw_dir = contents.join("Frameworks");
@@ -164,11 +164,18 @@ fn scan_frameworks_dir(root: &Path, dir: &Path, out: &mut Vec<BundleBinary>) {
     }
 }
 
+/// The first 4 KiB say which architectures a file holds.
+fn slices_of(path: &Path) -> Result<Vec<FatSlice>> {
+    let file = fs::File::open(path)?;
+    let whole = file.metadata()?.len();
+    let mut head = Vec::with_capacity(4096);
+    file.take(4096).read_to_end(&mut head)?;
+    parse_head(&head, whole as usize)
+}
+
 fn probe_macho_file(root: &Path, path: &Path) -> Option<BundleBinary> {
     let meta = fs::metadata(path).ok()?;
-    // Read header up to 4 KiB to identify Fat or Mach-O without loading huge dylibs twice.
-    let data = fs::read(path).ok()?;
-    let slices = parse_slices(&data).ok()?;
+    let slices = slices_of(path).ok()?;
     let rel = path
         .strip_prefix(root)
         .unwrap_or(path)

@@ -461,6 +461,7 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
     let dh = (y1 - y0) as usize;
     let one_to_one = dw == src_w as usize && dh == src_h as usize;
 
+    let mut row = vec![0u8; dw * 4];
     for dy in 0..dh {
         let sy = if one_to_one {
             dy
@@ -468,21 +469,16 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
             ((dy as u64 * src_h as u64) / dh as u64).min(src_h as u64 - 1) as usize
         };
         let row_off = sy * stride;
-        for dx in 0..dw {
+        for (dx, to) in row.chunks_exact_mut(4).enumerate() {
             let sx = if one_to_one {
                 dx
             } else {
                 ((dx as u64 * src_w as u64) / dw as u64).min(src_w as u64 - 1) as usize
             };
             let sp = row_off + sx * 4;
-            let c = [
-                bgra[sp + 2] as f32 / 255.0, // R
-                bgra[sp + 1] as f32 / 255.0, // G
-                bgra[sp] as f32 / 255.0,     // B
-                bgra[sp + 3] as f32 / 255.0, // A
-            ];
-            dst.blend_pixel(x0 + dx as i32, y0 + dy as i32, c, 1.0);
+            to.copy_from_slice(&[bgra[sp + 2], bgra[sp + 1], bgra[sp], bgra[sp + 3]]);
         }
+        dst.blend_row(x0, y0 + dy as i32, &row);
     }
     true
 }

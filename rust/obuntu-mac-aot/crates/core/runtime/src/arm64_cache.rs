@@ -212,7 +212,7 @@ fn engine_fingerprint() -> (u64, u64, u32) {
     })
 }
 
-fn cache_dir() -> Option<PathBuf> {
+pub(crate) fn cache_dir() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("OBUNTU_MAC_AOT_CACHE") {
         let low = v.trim().to_ascii_lowercase();
         if matches!(low.as_str(), "0" | "off" | "false" | "no" | "none") {

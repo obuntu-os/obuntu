@@ -298,32 +298,12 @@ impl ContentsPixelOrder {
     }
 
     #[inline]
-    fn to_rgba_f32(self, px: &[u8]) -> [f32; 4] {
+    fn to_rgba(self, px: &[u8]) -> [u8; 4] {
         match self {
-            Self::Bgra => [
-                px[2] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-            ],
-            Self::Rgba => [
-                px[0] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-            ],
-            Self::Argb => [
-                px[1] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-            ],
-            Self::Abgr => [
-                px[3] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-            ],
+            Self::Bgra => [px[2], px[1], px[0], px[3]],
+            Self::Rgba => [px[0], px[1], px[2], px[3]],
+            Self::Argb => [px[1], px[2], px[3], px[0]],
+            Self::Abgr => [px[3], px[2], px[1], px[0]],
         }
     }
 }
@@ -558,7 +538,7 @@ pub(crate) fn contents_picture(contents: usize, ctx: &mut CGContext, dst_rect: C
         let src = unsafe { std::slice::from_raw_parts(ptr, bpr * ch as usize) };
         let mut rgba = Vec::with_capacity(cw as usize * ch as usize * 4);
         for y in 0..ch as usize {
-            rgba.extend(src[y * bpr..y * bpr + cw as usize * 4].chunks_exact(4).flat_map(|p| order.to_rgba_f32(p).map(|c| (c * 255.0).round() as u8)));
+            rgba.extend(src[y * bpr..y * bpr + cw as usize * 4].chunks_exact(4).flat_map(|p| order.to_rgba(p)));
         }
         let img = crate::types::CGImage { width: cw, height: ch, rgba };
         let cut = crate::ca_show::crop(&img, part);
@@ -586,14 +566,15 @@ pub(crate) fn contents_picture(contents: usize, ctx: &mut CGContext, dst_rect: C
         ((origin + t * extent) * count as f64).clamp(0.0, count as f64 - 1.0) as usize
     };
     let columns: Vec<usize> = (0..dw).map(|dx| sample(x0 + dx as i32, left, full_w, flip_x, part.origin.x, part.size.width, cw)).collect();
+    let mut row = vec![0u8; dw * 4];
     for dy in 0..dh {
         let sy = sample(y0 + dy as i32, top, full_h, p1y < p0y, part.origin.y, part.size.height, ch);
         let row_off = sy * bpr;
-        for (dx, &sx) in columns.iter().enumerate() {
+        for (to, &sx) in row.chunks_exact_mut(4).zip(&columns) {
             let sp = row_off + sx * 4;
-            let col = order.to_rgba_f32(&src_slice[sp..sp + 4]);
-            ctx.blend_pixel(x0 + dx as i32, y0 + dy as i32, col, 1.0);
+            to.copy_from_slice(&order.to_rgba(&src_slice[sp..sp + 4]));
         }
+        ctx.blend_row(x0, y0 + dy as i32, &row);
     }
 }
 pub(crate) fn center_of(id: usize) -> CGRect {

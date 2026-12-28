@@ -536,7 +536,11 @@ fn listen() {
     }
     let mut b = vec![0u8; 8192];
     loop {
-        if unsafe { recv(fd, b.as_mut_ptr().cast(), b.len(), 0) } <= 0 {
+        let n = unsafe { recv(fd, b.as_mut_ptr().cast(), b.len(), 0) };
+        if n > 0 && b.get(..n as usize).is_some_and(is_only_a_reading) {
+            continue;
+        }
+        if n <= 0 {
             // Too much at once for its place is told so, and then it goes on.
             std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
@@ -546,6 +550,11 @@ fn listen() {
         while unsafe { crate::devices::poll(&mut [fd, 1], 1, QUIET) } > 0 && unsafe { recv(fd, b.as_mut_ptr().cast(), b.len(), 0) } > 0 {}
         changed();
     }
+}
+/// Whether the kernel tells of a new value (battery, heat, light), not of a device that is looked at here.
+fn is_only_a_reading(message: &[u8]) -> bool {
+    const OF: [&[u8]; 6] = [b"SUBSYSTEM=power_supply", b"SUBSYSTEM=thermal", b"SUBSYSTEM=backlight", b"SUBSYSTEM=leds", b"SUBSYSTEM=cpu", b"SUBSYSTEM=drm"];
+    message.split(|b| *b == 0).any(|w| OF.contains(&w))
 }
 fn changed() {
     let mut r = registry();
