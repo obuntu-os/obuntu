@@ -100,6 +100,57 @@ extern "C-unwind" fn is_emphasized(this: Id, _: Sel) -> bool {
     load(this, "emphasized") != 0
 }
 
+// ---------------------------------------------------------------- NSGlassEffectView
+
+/// What is behind glass is not blurred here, so it has the colour that a Mac gives it when it is
+/// not to be seen through. The clear kind lets half of what is behind it through.
+extern "C-unwind" fn glass_draw(this: Id, _: Sel, _dirty: CGRect) {
+    const PANEL: u64 = 17;
+    const CLEAR: u64 = 1;
+    let Some(c) = context() else { return };
+    let s = shade(PANEL)[crate::color::is_dark_appearance() as usize];
+    let tint = load(this, "tintColor") as Id;
+    let mut color = [s, s, s, 1.0];
+    if !tint.is_null() {
+        let t = crate::drawing::colour(tint);
+        color = std::array::from_fn(|i| if i < 3 { color[i] + (t[i] - color[i]) * t[3] } else { 1.0 });
+    }
+    if load(this, "style") == CLEAR {
+        color[3] = 0.5;
+    }
+    c.save_gstate();
+    c.set_rgb_fill_color(color[0], color[1], color[2], color[3]);
+    c.fill_rounded_rect(rect_of(this, "bounds"), f64::from_bits(load(this, "cornerRadius")).max(0.0));
+    c.restore_gstate();
+}
+/// Glass, and the group of several, keep one view that is as large as they are.
+extern "C-unwind" fn glass_set_content(this: Id, _: Sel, new: Id) {
+    let old = load(this, "contentView") as Id;
+    if old == new {
+        return;
+    }
+    if !old.is_null() {
+        send(old, "removeFromSuperview", &[]);
+    }
+    store(this, "contentView", Kind::Strong, new as u64);
+    if new.is_null() {
+        return;
+    }
+    let all = rect_of(this, "bounds");
+    send_real(new, "setFrame:", &[all.origin.x, all.origin.y, all.size.width, all.size.height]);
+    const WITH_ITS_SIZE: usize = 2 | 16;
+    send(new, "setAutoresizingMask:", &[WITH_ITS_SIZE]);
+    send(this, "addSubview:", &[new as usize]);
+}
+seen! {
+    glass_set_style "style" Kind::Int;
+    glass_set_tint "tintColor" Kind::Strong;
+}
+extern "C-unwind" fn glass_set_radius(this: Id, _: Sel, r: f64) {
+    store(this, "cornerRadius", Kind::Real, r.to_bits());
+    mark_window_of_view_dirty(this as usize);
+}
+
 // ---------------------------------------------------------------- Windows
 
 extern "C-unwind" fn w_center(this: Id, _: Sel) {
@@ -238,6 +289,14 @@ pub fn register() {
         ("drawRect:", ve_draw as P),
     ] {
         override_method(v, s, f);
+    }
+    let group = obuntu_abi_foundation::payload::subclass("NSGlassEffectContainerView", "NSView");
+    properties(group as *mut _, Kind::Strong, &["contentView"]);
+    properties(group as *mut _, Kind::Real, &["spacing"]);
+    override_method(group as *mut _, "setContentView:", glass_set_content as P);
+    let g = class("NSGlassEffectView") as *mut _;
+    for (s, f) in [("setContentView:", glass_set_content as P), ("setTintColor:", glass_set_tint as P), ("setStyle:", glass_set_style as P), ("setCornerRadius:", glass_set_radius as P), ("drawRect:", glass_draw as P)] {
+        override_method(g, s, f);
     }
     let w = class("NSWindow") as *mut _;
     for (s, f) in [("center", w_center as P), ("hasShadow", w_shadow as P), ("setHasShadow:", w_set_shadow as P)] {

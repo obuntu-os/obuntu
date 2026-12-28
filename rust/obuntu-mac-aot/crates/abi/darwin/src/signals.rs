@@ -580,7 +580,7 @@ pub fn end(code: c_int) -> ! {
         // Another ends it already.
         std::thread::park();
     }
-    crate::gs_tls::mark_process_exiting();
+    // Threads that end meanwhile do so as ever: a handler may wait for what they do last.
     // A handler may ask for another.
     const ROUNDS: usize = 16;
     for _ in 0..ROUNDS {
@@ -590,6 +590,7 @@ pub fn end(code: c_int) -> ! {
         darwin_cxa_finalize(0);
     }
     end_ours();
+    crate::gs_tls::mark_process_exiting();
     let _ = std::io::Write::flush(&mut std::io::stdout());
     // SAFETY: writes out what waits, and ends.
     unsafe {

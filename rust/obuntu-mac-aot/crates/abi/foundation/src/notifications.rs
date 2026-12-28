@@ -123,6 +123,13 @@ pub fn set_carrier(carry: Carrier, wanted: fn(&str)) {
     let _ = CARRIER.set((carry, wanted));
 }
 
+static WANTED: OnceLock<fn(&str)> = OnceLock::new();
+/// Names who is told of the names that this app listens to within itself: what brings news from
+/// elsewhere starts only when somebody wants it.
+pub fn set_wanted(f: fn(&str)) {
+    let _ = WANTED.set(f);
+}
+
 fn center(which: Reach) -> Id {
     static ALL: OnceLock<[usize; 3]> = OnceLock::new();
     let all = ALL.get_or_init(|| {
@@ -153,6 +160,11 @@ fn add(this: Id, observer: Id, how: How, name: Option<String>, object: Id, behav
     let new = Observer { observer: observer as usize, alive, how, name: name.clone(), from, behavior };
     with::<Center, _>(this, |c| c.observers.push(new));
     match (reach, name) {
+        (Reach::App, Some(n)) => {
+            if let Some(f) = WANTED.get() {
+                f(&n);
+            }
+        }
         (Reach::Session, Some(n)) => {
             if let Some(c) = CARRIER.get() {
                 c.1(&n);

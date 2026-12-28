@@ -16,6 +16,7 @@ pub mod fast;
 pub mod fenv;
 pub mod threads;
 pub mod tidy;
+pub mod disks;
 pub mod message_port;
 pub mod oslog;
 pub mod pcsc;

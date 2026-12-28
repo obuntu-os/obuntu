@@ -107,7 +107,7 @@ fn resolve_url_resource_value(url: *const c_void, key_str: &str) -> Option<(*mut
         "NSURLIsApplicationKey" => {
             nsnumber_bool(crate::uttypes::of_file(std::path::Path::new(&path)).is_some_and(|t| crate::uttypes::conforms(&t, "com.apple.application")))
         }
-        _ => return None,
+        _ => objc_retain(crate::volumes::value(&path, norm)?),
     };
     Some((computed, true))
 }

@@ -412,6 +412,9 @@ fn press(n: u32, right: bool, at: (f64, f64)) {
         let mask = load_or(item, "mask", 1 << LEFT_UP | 1 << 1);
         let action = get(b, "action");
         if action.is_null() || mask & (1 << kind | 1 << (kind - 1)) == 0 {
+            if std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some() {
+                eprintln!("[input] the item on the bar has no use for a press: action {action:p}, kinds {mask:#x}, title {:?}", string(get(b, "title")));
+            }
             return;
         }
         send(send(class("NSApplication"), "sharedApplication", &[]), "sendAction:to:from:", &[action as usize, get(b, "target") as usize, b as usize]);
@@ -681,6 +684,17 @@ fn mark(words: &str) {
 pub fn register(syms: &mut HashMap<&'static str, usize>) {
     obuntu_bridge_appkit::init_appkit_classes();
     obuntu_bridge_appkit::effects::set_marker(mark);
+    obuntu_bridge_appkit::input::set_press_item(|| {
+        let mut known: Vec<(u32, Held)> = all().iter().filter(|o| o.1.shown.visible).map(|(&n, o)| (n, o.item.held())).collect();
+        known.sort_unstable_by_key(|k| k.0);
+        // An app may have one that it does not use.
+        let used = |i: Id| !i.is_null() && (!get(button(i), "action").is_null() || load(i, "menu") != 0);
+        eprintln!("[input] {} items on the bar, {} in use", known.len(), known.iter().filter(|k| used(k.1.get())).count());
+        match known.iter().find(|k| used(k.1.get())).map(|k| k.0) {
+            Some(n) => press(n, false, (1000.0, 12.0)),
+            None => eprintln!("[input] the app has nothing on the bar"),
+        }
+    });
     let bar = class("NSStatusBar") as *mut _;
     for (s, f) in [("statusItemWithLength:", new_item as P), ("removeStatusItem:", remove as P), ("thickness", thickness as P), ("isVertical", no as P)] {
         override_method(bar, s, f);

@@ -68,13 +68,19 @@ extern "C" fn proc_listchildpids(parent: u32, to: *mut u32, bytes: c_int) -> c_i
 
 // ----- file systems -----
 
-struct Mount {
-    at: String,
-    kind: String,
-    from: String,
-    read_only: bool,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mount {
+    pub at: String,
+    pub kind: String,
+    pub from: String,
+    pub read_only: bool,
+    /// The kernel's numbers of the disk it is on, as `8:1`.
+    pub device: String,
 }
-fn mounts() -> Vec<Mount> {
+pub fn mounts() -> Vec<Mount> {
+    mounts_in(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+}
+pub(crate) fn mounts_in(list: &str) -> Vec<Mount> {
     // Spaces and the like are written as `\040`.
     let plain = |s: &str| {
         let b = s.as_bytes();
@@ -96,11 +102,24 @@ fn mounts() -> Vec<Mount> {
     let one = |l: &str| {
         let (first, second) = l.split_once(" - ")?;
         let (f, s): (Vec<_>, Vec<_>) = (first.split(' ').collect(), second.split(' ').collect());
-        Some(Mount { at: plain(f.get(4)?), kind: s.first()?.to_string(), from: plain(s.get(1)?), read_only: f.get(5)?.split(',').any(|o| o == "ro") })
+        Some(Mount { at: plain(f.get(4)?), kind: s.first()?.to_string(), from: plain(s.get(1)?), read_only: f.get(5)?.split(',').any(|o| o == "ro"), device: f.get(2)?.to_string() })
     };
-    std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default().lines().filter_map(one).collect()
+    list.lines().filter_map(one).collect()
 }
-const NETWORK: [&str; 6] = ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "9p"];
+/// What a Mac calls a file system. A disk of this computer is what an app expects of a Mac's.
+pub fn kind_of(kind: &str) -> &str {
+    match kind {
+        "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "zfs" | "f2fs" | "overlay" | "bcachefs" => "apfs",
+        "vfat" => "msdos",
+        "ntfs3" | "fuseblk" | "ntfs" => "ntfs",
+        "nfs4" => "nfs",
+        "cifs" | "smb3" => "smbfs",
+        "iso9660" => "cd9660",
+        "hfsplus" => "hfs",
+        other => other,
+    }
+}
+pub(crate) const NETWORK: [&str; 6] = ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "9p"];
 /// Fills in what `statvfs` does not tell: which file system it is, and where.
 pub(crate) fn name_file_system(out: &mut DarwinStatFs, path: &std::path::Path) {
     let all = mounts();
@@ -117,18 +136,7 @@ fn describe(out: &mut DarwinStatFs, m: &Mount) {
     const READ_ONLY: u32 = 1;
     const LOCAL: u32 = 0x1000;
     const ROOT: u32 = 0x4000;
-    // A disk of this computer is what an app expects of a Mac's; the others have the same names.
-    let kind = match m.kind.as_str() {
-        "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "zfs" | "f2fs" | "overlay" | "bcachefs" => "apfs",
-        "vfat" => "msdos",
-        "ntfs3" | "fuseblk" | "ntfs" => "ntfs",
-        "nfs4" => "nfs",
-        "cifs" | "smb3" => "smbfs",
-        "iso9660" => "cd9660",
-        "hfsplus" => "hfs",
-        other => other,
-    };
-    put(&mut out.f_fstypename, kind);
+    put(&mut out.f_fstypename, kind_of(&m.kind));
     put(&mut out.f_mntonname, &m.at);
     put(&mut out.f_mntfromname, &m.from);
     let is = |yes: bool, flag: u32| if yes { flag } else { 0 };

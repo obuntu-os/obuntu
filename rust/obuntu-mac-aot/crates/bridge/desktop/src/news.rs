@@ -130,7 +130,7 @@ fn is_dark() -> Option<bool> {
 }
 
 /// The computer's own bus, not the desktop's.
-fn system() -> Option<Arc<Bus>> {
+pub fn system() -> Option<Arc<Bus>> {
     let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or("unix:path=/run/dbus/system_bus_socket".into());
     Bus::connect(&address).ok()
 }

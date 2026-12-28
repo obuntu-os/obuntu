@@ -70,6 +70,7 @@ pub mod url_components;
 pub mod url;
 pub mod files;
 mod folders;
+pub mod volumes;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
@@ -141,6 +142,7 @@ pub fn init_foundation_classes() {
         files::register();
         common_calls::register();
         folders::register();
+        volumes::register();
         file_wrapper::register();
         apple_descriptor::register();
         archiver::register();
@@ -446,6 +448,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     cf_api::register(syms);
     text_converter::register(syms);
     cf_more::register(syms);
+    volumes::register_symbols(syms);
     cf_strings::symbols(syms);
     login_items::symbols(syms);
     defaults::symbols(syms);

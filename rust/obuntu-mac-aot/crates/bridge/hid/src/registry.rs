@@ -661,6 +661,19 @@ extern "C" fn on_interest(port: *mut c_void, service: u32, _kind: *const c_char,
 fn words_at(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
+/// The kernel's name of a disk that an app holds.
+pub fn disk_name(entry: u32) -> Option<String> {
+    match registry().node(entry)?.get("BSD Name")? {
+        Text(n) => Some(n.clone()),
+        _ => None,
+    }
+}
+/// A disk's entry here, which the caller has to give back; 0 if there is none.
+pub fn media(name: &str) -> u32 {
+    let mut r = registry();
+    let one = r.devices().iter().find(|n| n.classes == DISK && matches!(n.get("BSD Name"), Some(Text(t)) if t == name)).cloned();
+    one.map_or(0, |n| r.hold(Thing::Node(n)))
+}
 /// Puts words where an app has room for them.
 fn put(out: *mut c_char, room: usize, s: &str) -> i32 {
     if out.is_null() || s.len() >= room {
