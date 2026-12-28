@@ -940,6 +940,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
         target.to_path_buf()
     };
     if !link_only {
+        obuntu_abi_darwin::tidy::begin();
         identity::adopt(&macho_path);
     }
     // On a Mac an app is told of the files and links it is to open; they are not arguments.

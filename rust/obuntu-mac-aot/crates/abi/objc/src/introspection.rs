@@ -77,7 +77,9 @@ pub extern "C" fn objc_copy_protocol_list(out_count: *mut c_uint) -> *mut *const
 struct ImageClasses {
     lo: usize,
     path: Option<CString>,
-    names: Vec<CString>,
+    names: std::collections::HashSet<CString>,
+    /// The same in the order of the image: what a string holds stays where it is.
+    order: Vec<usize>,
 }
 
 fn images() -> &'static Mutex<Vec<ImageClasses>> {
@@ -89,7 +91,7 @@ fn image_entry(v: &mut Vec<ImageClasses>, lo: usize) -> &mut ImageClasses {
     let i = match v.iter().position(|e| e.lo == lo) {
         Some(i) => i,
         None => {
-            v.push(ImageClasses { lo, path: None, names: Vec::new() });
+            v.push(ImageClasses { lo, path: None, names: Default::default(), order: Vec::new() });
             v.len() - 1
         }
     };
@@ -101,8 +103,9 @@ pub fn record_image_class(lo: usize, _hi: usize, name: &str) {
     let mut v = images().lock().unwrap();
     let e = image_entry(&mut v, lo);
     if let Ok(c) = CString::new(name) {
-        if !e.names.contains(&c) {
-            e.names.push(c);
+        let at = c.as_ptr() as usize;
+        if e.names.insert(c) {
+            e.order.push(at);
         }
     }
 }
@@ -116,9 +119,16 @@ pub fn register_image_path(lo: usize, _hi: usize, path: &str) {
 /// The file of the image that defines a class.
 pub(crate) fn image_of_class(name: &str) -> *const c_char {
     let v = images().lock().unwrap_or_else(|e| e.into_inner());
-    let has = |e: &&ImageClasses| e.names.iter().any(|n| n.as_bytes() == name.as_bytes());
+    let Ok(name) = CString::new(name) else { return std::ptr::null() };
+    let has = |e: &&ImageClasses| e.names.contains(&name);
     // Paths live as long as the image record, for the life of the process.
     v.iter().find(has).and_then(|e| e.path.as_ref()).map_or(std::ptr::null(), |p| p.as_ptr())
+}
+
+/// Whether a class came with an app or one of its libraries.
+pub(crate) fn is_of_an_image(name: &str) -> bool {
+    let Ok(name) = CString::new(name) else { return false };
+    images().lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.names.contains(&name))
 }
 
 /// `objc_copyClassNamesForImage(image, outCount)`: names of the classes an image defines.
@@ -133,7 +143,7 @@ pub extern "C" fn objc_copy_class_names_for_image(image: *const c_char, out_coun
     let names: Vec<*const c_char> = v
         .iter()
         .find(|e| e.path.as_deref().is_some_and(|p| p == want || (want_canon.is_some() && canon(p) == want_canon)))
-        .map(|e| e.names.iter().map(|n| n.as_ptr()).collect())
+        .map(|e| e.order.iter().map(|&n| n as *const c_char).collect())
         .unwrap_or_default();
     // Names live as long as the image record, i.e. for the life of the process.
     malloc_list(&names, out_count)
