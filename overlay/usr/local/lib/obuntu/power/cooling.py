@@ -48,6 +48,13 @@ THERMAL = "/sys/class/thermal"
 HWMON = "/sys/class/hwmon"
 INTEL_MAX_PERF = "/sys/devices/system/cpu/intel_pstate/max_perf_pct"
 PCI = "/sys/bus/pci/devices"
+RAPL_DOMAINS = (
+    "/sys/class/powercap/intel-rapl:0",
+    "/sys/class/powercap/intel-rapl-mmio:0",
+)
+RAPL_TDP_MIN_UW = 10_000_000    # 10 W
+RAPL_TDP_MAX_UW = 150_000_000   # 150 W
+RAPL_PL1_RATIO = 0.82           # sustained cap vs rated TDP when BIOS locks TCC offset
 LIMIT_C = 90                 # what people are promised, in every mode
 HW_LIMIT_C = 88              # where the CPU itself starts slowing down: a little room below the promise
 DEFAULT_MODE = "cool"        # until someone chooses, on a laptop that has a Cool profile
@@ -356,18 +363,86 @@ def hw_limit(env: Env) -> int | None:
         return None
 
 
+def _rapl_tdp_uw(dom: pathlib.Path) -> int | None:
+    """Rated sustained TDP (µW) for an Intel RAPL package domain, or None when unknown/out of range."""
+    try:
+        tdp = int(_read(dom / "constraint_0_max_power_uw"))
+    except ValueError:
+        return None
+    return tdp if RAPL_TDP_MIN_UW <= tdp <= RAPL_TDP_MAX_UW else None
+
+
+def rapl_capped(env: Env) -> bool:
+    """True when Intel RAPL package power is capped within the safe TDP envelope (BIOS-locked TCC fallback)."""
+    found = False
+    for rel in RAPL_DOMAINS:
+        dom = env.path(rel)
+        tdp = _rapl_tdp_uw(dom)
+        if tdp is None:
+            continue
+        found = True
+        pl1_cap = int(tdp * RAPL_PL1_RATIO)
+        try:
+            pl1 = int(_read(dom / "constraint_0_power_limit_uw"))
+        except ValueError:
+            return False
+        if pl1 > pl1_cap:
+            return False
+        pl2_raw = _read(dom / "constraint_1_power_limit_uw")
+        if pl2_raw:
+            try:
+                if int(pl2_raw) > tdp:
+                    return False
+            except ValueError:
+                return False
+    return found
+
+
+def keep_rapl_limit(env: Env) -> bool:
+    """Root fallback when BIOS locks TCC offset: cap RAPL PL1/PL2 to rated TDP so bursts never spike to 100 °C.
+    Never raises an already-lower limit (e.g. battery or vendor Quiet mode). True when any limit was lowered."""
+    changed = False
+    logged_w: tuple[int, int] | None = None
+    for rel in RAPL_DOMAINS:
+        dom = env.path(rel)
+        tdp = _rapl_tdp_uw(dom)
+        if tdp is None:
+            continue
+        pl1_cap = int(tdp * RAPL_PL1_RATIO)
+        pl1_path = dom / "constraint_0_power_limit_uw"
+        pl2_path = dom / "constraint_1_power_limit_uw"
+        try:
+            cur_pl1 = int(_read(pl1_path))
+        except ValueError:
+            cur_pl1 = 0
+        if cur_pl1 > pl1_cap and _write(pl1_path, str(pl1_cap)):
+            changed = True
+            logged_w = (round(pl1_cap / 1_000_000), round(tdp / 1_000_000))
+        try:
+            cur_pl2 = int(_read(pl2_path))
+        except ValueError:
+            cur_pl2 = 0
+        if cur_pl2 > tdp and _write(pl2_path, str(tdp)):
+            changed = True
+            logged_w = (round(pl1_cap / 1_000_000), round(tdp / 1_000_000))
+    if changed and logged_w:
+        _log("CPU temperature limit is locked by BIOS; capped package power to %d W sustained / %d W burst" % logged_w)
+    return changed
+
+
 def keep_limit(env: Env) -> bool:
-    """Root: hold the CPU's own limit at HW_LIMIT_C or lower (sleep and a restart reset it). True when it was changed."""
+    """Root: hold the CPU's own limit at HW_LIMIT_C or lower (sleep and a restart reset it).
+    Falls back to capping Intel RAPL package power when BIOS locks the TCC offset. True when changed."""
     cur, tj = hw_limit(env), tjmax(env)
-    if cur is None or cur <= HW_LIMIT_C:
-        return False
-    if not _write(tcc_offset(env), str(tj - HW_LIMIT_C)):
-        return False
-    now = hw_limit(env)
-    if now is not None and now <= HW_LIMIT_C:
-        _log("the CPU now slows itself down at %d °C (was %d °C)" % (now, cur))
-        return True
-    return False
+    if cur is not None:
+        if cur <= HW_LIMIT_C:
+            return False
+        if _write(tcc_offset(env), str(tj - HW_LIMIT_C)):
+            now = hw_limit(env)
+            if now is not None and now <= HW_LIMIT_C:
+                _log("the CPU now slows itself down at %d °C (was %d °C)" % (now, cur))
+                return True
+    return keep_rapl_limit(env)
 
 
 def thermal_step(env: Env, mode: str, raise_ok: bool = True) -> str:
@@ -385,7 +460,9 @@ def thermal_step(env: Env, mode: str, raise_ok: bool = True) -> str:
     else:
         cpu = temps(env).get("cpu")
         if cpu is not None:
-            if cpu >= tgt["hot"]:
+            if cpu >= HW_LIMIT_C:
+                new = min(cur, max(floor, cur - 20))
+            elif cpu >= tgt["hot"]:
                 new = min(cur, max(floor, cur - 10))
             elif raise_ok and cpu <= tgt["cool"] and cur < cap:
                 new = min(cap, cur + 5)
@@ -416,7 +493,8 @@ def status(env: Env) -> dict:
         bool(fw.get("pending_flag")) or (bool(st.get("bios_changed")) and st.get("boot_id") == boot_id(env)))
     return {"supported": bool(choices) or bool(ppd), "mode": mode, "chosen": chosen, "platform": plat,
             "ppd": ppd, "options": options, "bios": bios, "restart": pending,
-            "separate": bool(choices) and not tied(env), "limit": LIMIT_C if (hw_limit(env) or 999) <= HW_LIMIT_C else None,
+            "separate": bool(choices) and not tied(env),
+            "limit": LIMIT_C if ((hw_limit(env) or 999) <= HW_LIMIT_C or rapl_capped(env)) else None,
             "temps": temps(env), "fans": fans(env), "cpu_perf_pct": cpu_perf_pct(env),
             "changed": _changed_note(st, mode), "held_by": _held_note(env, st, ppd, chosen)}
 
@@ -599,7 +677,12 @@ def daemon(
                 next_bios = time.monotonic() + 600
                 sync_bios(env)
             cpu = temps(env).get("cpu")
-            wait_s = max(0.0, min(interval, 2.0) if cpu is not None and cpu >= 70 else interval)
+            if cpu is not None and cpu >= 80:
+                wait_s = max(0.0, min(interval, 1.0))
+            elif (cpu is not None and cpu >= 70) or (hw_limit(env) or 999) > HW_LIMIT_C:
+                wait_s = max(0.0, min(interval, 2.0))
+            else:
+                wait_s = interval
             if stop_event is not None:
                 if stop_event.wait(wait_s):
                     break

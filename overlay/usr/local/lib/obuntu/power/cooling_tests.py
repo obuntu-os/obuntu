@@ -380,6 +380,46 @@ class Daemon(unittest.TestCase):
         self.assertEqual(tcc.read_text().strip(), "0")
         f.close()
 
+    def test_rapl_fallback_when_tcc_is_bios_locked(self):
+        f = Fake()
+        tcc = self._intel(f, offset="0", crit="100000")
+        for rel, pl1, pl2 in ((c.RAPL_DOMAINS[0], "200000000", "157000000"),
+                              (c.RAPL_DOMAINS[1], "72000000", "157000000")):
+            w(f.root, rel + "/constraint_0_max_power_uw", "55000000")
+            w(f.root, rel + "/constraint_0_power_limit_uw", pl1)
+            w(f.root, rel + "/constraint_1_power_limit_uw", pl2)
+        real_write = c._write
+        c._write = lambda p, v: False if p == tcc else real_write(p, v)  # BIOS-locked TCC offset (EPERM)
+        try:
+            self.assertIsNone(c.status(f.env)["limit"])
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertTrue(c.keep_limit(f.env))
+            self.assertIn("locked by BIOS", err.getvalue())
+            self.assertEqual(c.status(f.env)["limit"], 90)
+            for rel in c.RAPL_DOMAINS:
+                self.assertEqual(int((f.root / (rel + "/constraint_0_power_limit_uw").lstrip("/")).read_text()), 45_100_000)
+                self.assertEqual(int((f.root / (rel + "/constraint_1_power_limit_uw").lstrip("/")).read_text()), 55_000_000)
+            # Never raises an already-lower limit (e.g. battery / Quiet cap at 28 W)
+            w(f.root, c.RAPL_DOMAINS[0] + "/constraint_0_power_limit_uw", "28000000")
+            self.assertFalse(c.keep_limit(f.env))
+            self.assertEqual(int((f.root / (c.RAPL_DOMAINS[0] + "/constraint_0_power_limit_uw").lstrip("/")).read_text()), 28_000_000)
+        finally:
+            c._write = real_write
+            f.close()
+
+    def test_rapl_untouched_when_tcc_limit_works(self):
+        f = Fake()
+        tcc = self._intel(f, offset="0", crit="100000")
+        w(f.root, c.RAPL_DOMAINS[0] + "/constraint_0_max_power_uw", "55000000")
+        w(f.root, c.RAPL_DOMAINS[0] + "/constraint_0_power_limit_uw", "200000000")
+        w(f.root, c.RAPL_DOMAINS[0] + "/constraint_1_power_limit_uw", "157000000")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(c.keep_limit(f.env))
+        self.assertEqual(tcc.read_text().strip(), "12")
+        self.assertEqual(int((f.root / (c.RAPL_DOMAINS[0] + "/constraint_0_power_limit_uw").lstrip("/")).read_text()), 200_000_000)
+        f.close()
+
     def test_power_mode_and_fan_mode_are_separate(self):
         f = Fake(platform="cool", ppd="balanced")
         real = f.env.runner
