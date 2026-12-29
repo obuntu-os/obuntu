@@ -36,7 +36,19 @@ HOME = pathlib.Path(os.path.expanduser("~"))
 MAX_STEPS, MAX_TRIES, KEEP_DAYS, MAX_JOBS = 3, 3, 30, 40
 MAX_EDIT = 256 * 1024
 BUSY = ("planning", "applying", "checking", "undoing")
-STALE = 900                     # a busy stage older than this was cut off (a restart, a crash)
+STALE = 1500                    # > max 1200s command timeout; a dead busy stage older than this was cut off
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 class FixError(ValueError):
@@ -178,7 +190,11 @@ def act_edit_setting(a: dict, c: "Ctx") -> dict:
     text = p.read_text("utf-8", errors="strict")
     if not find.strip() or len(find) > 400 or len(new) > 400 or text.count(find) != 1 or find == new:
         raise FixError("the line to change is not in %s exactly once" % c.tilde(p))
-    if RUNS_CODE.search(new) or any(ord(ch) < 32 and ch not in "\n\t" for ch in new):
+    idx = text.index(find)
+    end = idx + len(find)
+    if (idx > 0 and text[idx - 1] != "\n") or (not find.endswith("\n") and end < len(text) and text[end] != "\n"):
+        raise FixError("edit_setting must replace a whole line, not part of a line")
+    if RUNS_CODE.search(find) or RUNS_CODE.search(new) or any(ord(ch) < 32 and ch not in "\n\t" for ch in new):
         raise FixError("that change could start a program or point an app somewhere else")
     return {"title": "Change one setting in %s" % c.tilde(p), "cmds": [], "root": False, "edit": {"path": str(p), "find": find, "replace": new},
             "undo": {"restore": str(p)}, "note": "- %s\n+ %s" % (find.strip("\n"), new.strip("\n"))}
@@ -287,7 +303,7 @@ class Store:
             j = json.loads((self.dir(jid) / "job.json").read_text())
         except (OSError, ValueError):
             raise FixError("That fix is no longer here.") from None
-        if j["stage"] in BUSY and self.now() - j["at"] > STALE:
+        if j["stage"] in BUSY and self.now() - j["at"] > STALE and not _pid_alive(j.get("pid")):
             j.update(stage="broken" if j.get("done") else "failed", error="It was cut off (a restart?)." + (" You can put it back." if j.get("done") else " Nothing was changed."))
         return j
 
@@ -436,7 +452,7 @@ def public(j: dict[str, Any]) -> dict[str, Any]:
     steps = [{"title": s["title"], "why": s["why"], "command": command_text(s), "note": s.get("note", ""), "root": s["root"], "undo": bool(s["undo"])} for s in j.get("steps") or []]
     return {"id": j["id"], "title": j["title"], "stage": j["stage"], "cause": j.get("cause", ""), "advice": j.get("advice", ""), "steps": steps, "hash": j.get("hash", ""),
             "error": j.get("error", ""), "tries": len(j.get("tried") or []), "can_retry": len(j.get("tried") or []) < MAX_TRIES and j["stage"] in ("not_fixed", "advice", "failed"),
-            "can_undo": j["stage"] in ("fixed", "ask", "broken") and any(d.get("undo") for d in j.get("done") or []), "checked": j.get("probe", {}).get("type") != "ask",
+            "can_undo": j["stage"] in ("fixed", "ask", "broken") and any(d.get("undo") for d in j.get("done") or []), "checked": j.get("probe", {}).get("type") != "ask" and not j.get("probe", {}).get("inferred"),
             "fault": j.get("fault", "unknown"), "upstream": {k: v for k, v in (j.get("upstream") or {}).items() if k != "thread"} or None,
             "can_upstream": (j.get("fault") == "obuntu" or (j.get("fault") == "app" and bool(j.get("package")))) and j["stage"] in ("fixed", "not_fixed", "advice", "ask", "undone"), "at": int(j["at"])}
 
@@ -523,7 +539,7 @@ class Fixer:
         if steps and p["type"] == "ask":
             for s in steps:
                 if s["action"].get("type") in ("restart_service", "enable_service") and s.get("touches"):
-                    j["probe"] = p = {"type": "unit", "unit": s["touches"][0], "user": not s["root"]}
+                    j["probe"] = p = {"type": "unit", "unit": s["touches"][0], "user": not s["root"], "inferred": True}
                     break
         if steps and p["type"] == "unit" and not any(p["unit"] in (s.get("touches") or []) for s in steps):
             # a stopped service does not notice a repair by itself
@@ -609,16 +625,20 @@ class Fixer:
         bad = self._undo_all(j)
         j["tried"].append({"titles": [s["title"] for s in j["steps"]], "why": why[:300]})
         back = "Could not put back: " + "; ".join(bad) + "." if bad else "Everything was put back." if any(d.get("undone") for d in j["done"]) else ""
-        j.update(stage="not_fixed", error=" ".join(x for x in (why, back) if x))
+        j.pop("pid", None)
+        j.update(stage="broken" if bad else "not_fixed", error=" ".join(x for x in (why, back) if x))
         return self.store.save(j)
 
     def work(self, jid: str) -> dict[str, Any]:
         """The slow part of whatever stage the job is in (runs in its own unit)."""
         j = self.store.load(jid)
+        if j["stage"] in BUSY:
+            j["pid"] = os.getpid()
+            self.store.save(j)
         try:
             if j["stage"] == "planning":
                 got = self.plan(j)
-                j = self.store.move(jid, ("planning",), "plan" if got["steps"] else "advice", **got)
+                j = self.store.move(jid, ("planning",), "plan" if got["steps"] else "advice", pid=None, **got)
                 if j["stage"] == "advice":
                     j["tried"].append({"titles": [], "why": j["advice"][:300]})
                     self.store.save(j)
@@ -631,14 +651,17 @@ class Fixer:
                 r = probe_result(j["probe"], self.run, self.checks, self.sleep)
                 if r == "still":
                     return self._not_fixed(j, "The problem is still there.")
-                j["stage"] = "fixed" if r == "gone" else "ask"
+                j.pop("pid", None)
+                j["stage"] = "fixed" if (r == "gone" and not j["probe"].get("inferred")) else "ask"
                 self.store.save(j)
             elif j["stage"] == "undoing":
                 bad = self._undo_all(j)
+                j.pop("pid", None)
                 j.update(stage="undone" if not bad else "broken", error="Could not put back: " + "; ".join(bad) if bad else "")
                 self.store.save(j)
         except Exception as e:                                 # whatever happened, say so and leave a way back
             j = self.store.load(jid)
+            j.pop("pid", None)
             j.update(stage="broken" if j.get("done") else "failed", error=str(e) if isinstance(e, FixError) else "Something went wrong (%s)." % type(e).__name__)
             self.store.save(j)
         return j

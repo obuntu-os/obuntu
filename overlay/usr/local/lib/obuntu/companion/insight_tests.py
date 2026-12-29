@@ -172,6 +172,22 @@ class Phone(unittest.TestCase):
                 return
         self.fail("no live answer")
 
+    def test_started_fix_id_is_returned_with_answer(self):
+        ph = self.env.pair_phone(allow_polkit=True)
+        ask = ph.call("POST", "/api/ask", {"alert": 1})[1]["ask"]
+        self.env.app.insight._ask = lambda pack, text: {"ok": True, "response": "Fix it.", "fix": "aaaabbbbcccc"}
+        self.env.app.insight._fix_cli = lambda argv: {"id": "112233445566", "stage": "planning"}
+        ph.call("POST", "/api/ask", {"ask": ask})
+        self.run_jobs()
+        a0 = ph.call("GET", "/api/ask")[1]["answers"][0]
+        self.assertTrue(a0["can_fix"])
+        self.assertEqual(a0["fix_id"], "")
+        rc, body = ph.call("POST", "/api/ask/fix", {"op": "start", "id": ask})
+        self.assertEqual((rc, body["fix"]["id"]), (200, "112233445566"))
+        a1 = ph.call("GET", "/api/ask")[1]["answers"][0]
+        self.assertFalse(a1["can_fix"])
+        self.assertEqual(a1["fix_id"], "112233445566")
+
 
 if __name__ == "__main__":
     unittest.main()

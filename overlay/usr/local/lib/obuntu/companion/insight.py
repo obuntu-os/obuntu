@@ -207,9 +207,10 @@ class Insight:
         op, arg = str(req.get("op", "")), [str(req.get("id", ""))]
         if op not in FIX_OPS or not re.fullmatch(r"[0-9a-f]{12}", arg[0]):
             return 400, {"error": "bad request"}
+        ask_id = arg[0]
         if op == "start":
             with self._lock:
-                a = self._asks.get(arg[0])
+                a = self._asks.get(ask_id)
                 if not a or a["owner"] != owner or not a.get("fix"):
                     return 404, {"error": "That question has expired. Ask again."}
                 a["fix"], arg = "", [a["fix"]]
@@ -219,10 +220,19 @@ class Insight:
                 return 400, {"error": "bad request"}
             arg.append(v)
         r = self._fix_cli([op, *arg])
-        return (409, {"error": str(r["error"])[:400]}) if r.get("error") and "stage" not in r else (200, {"fix": r})
+        if r.get("error") and "stage" not in r:
+            return 409, {"error": str(r["error"])[:400]}
+        if op == "start" and r.get("id"):
+            with self._lock:
+                a = self._asks.get(ask_id)
+                if a:
+                    a["fix_job"] = str(r["id"])
+            self._changed()
+        return 200, {"fix": r}
 
     def answers(self, owner: str) -> list[dict[str, Any]]:
         """This phone's own questions, newest first."""
         with self._lock:
             mine = [a for a in self._asks.values() if a["owner"] == owner and a["state"] != "preview"]
-            return [{**{k: a[k] for k in ("id", "title", "state", "text")}, "can_fix": bool(a.get("fix"))} for a in sorted(mine, key=lambda a: -a["at"])]
+            return [{**{k: a[k] for k in ("id", "title", "state", "text")}, "can_fix": bool(a.get("fix")),
+                     "fix_id": str(a.get("fix_job") or "")} for a in sorted(mine, key=lambda a: -a["at"])]

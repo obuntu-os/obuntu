@@ -81,7 +81,7 @@ fun AskSheet(
                 answer != null -> {
                     SelectionContainer { MarkdownText(answer.text) }
                     Text("Written by AI. Check a step before you follow it.", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
-                    if (answer.state == "done") AiFixPanel(answer.id, answer.canFix, onFix)
+                    if (answer.state == "done") AiFixPanel(answer.id, answer.canFix, answer.fixId, onFix)
                 }
                 error != null -> Text(error!!, style = MaterialTheme.typography.bodyMedium, color = ObuntuWarn)
                 p == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)

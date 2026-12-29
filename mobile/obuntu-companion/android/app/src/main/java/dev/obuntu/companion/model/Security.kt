@@ -54,9 +54,10 @@ data class AskPreview(val id: String, val title: String, val text: String, val r
 }
 
 /** state: thinking, done, failed. */
-data class AskAnswer(val id: String, val title: String, val state: String, val text: String, val canFix: Boolean = false) {
+data class AskAnswer(val id: String, val title: String, val state: String, val text: String, val canFix: Boolean = false, val fixId: String = "") {
     companion object {
         fun listFrom(a: JSONArray?): List<AskAnswer> =
-            a.mapObjects { AskAnswer(it.optString("id"), it.optString("title"), it.optString("state"), it.optString("text"), it.optBoolean("can_fix")) }
+            a.mapObjects { AskAnswer(it.optString("id"), it.optString("title"), it.optString("state"), it.optString("text"),
+                it.optBoolean("can_fix"), it.optString("fix_id")) }
     }
 }

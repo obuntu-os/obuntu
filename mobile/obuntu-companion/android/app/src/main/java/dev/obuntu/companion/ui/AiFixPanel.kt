@@ -48,8 +48,9 @@ internal object AiFixes {
  * exactly what is on screen.
  */
 @Composable
-fun AiFixPanel(answerId: String, canFix: Boolean, onOp: suspend (String, String, String) -> Result<AiFix>) {
+fun AiFixPanel(answerId: String, canFix: Boolean, fixId: String = "", onOp: suspend (String, String, String) -> Result<AiFix>) {
     val scope = rememberCoroutineScope()
+    val savedId = AiFixes.of[answerId] ?: fixId.takeIf { it.isNotEmpty() }
     var job by remember(answerId) { mutableStateOf<AiFix?>(null) }
     var error by remember(answerId) { mutableStateOf("") }
     var busy by remember(answerId) { mutableStateOf(false) }
@@ -66,14 +67,14 @@ fun AiFixPanel(answerId: String, canFix: Boolean, onOp: suspend (String, String,
             busy = false
         }
     }
-    LaunchedEffect(answerId) { AiFixes.of[answerId]?.let { send("show", it) } }
+    LaunchedEffect(answerId, savedId) { savedId?.let { if (job == null) send("show", it) } }
     LaunchedEffect(job?.id, job?.working) {
         while (job?.working == true) {
             delay(2_000)
             if (!busy) send("show", job!!.id)
         }
     }
-    if (!canFix && job == null && AiFixes.of[answerId] == null) return
+    if (!canFix && job == null && savedId == null) return
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HorizontalDivider(color = ObuntuBorder)
@@ -81,7 +82,7 @@ fun AiFixPanel(answerId: String, canFix: Boolean, onOp: suspend (String, String,
         if (j == null) {
             Text("It shows you each step first. Nothing changes until you approve.", style = MaterialTheme.typography.bodyMedium, color = ObuntuMuted)
             if (error.isNotEmpty()) Text(error, color = ObuntuWarn)
-            if (AiFixes.of[answerId] == null) Main("Let AI fix it", !busy) { press("start") }
+            if (savedId == null) Main("Let AI fix it", !busy) { press("start") }
             return@Column
         }
         val up = j.upstream

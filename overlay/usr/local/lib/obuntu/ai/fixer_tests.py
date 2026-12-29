@@ -106,6 +106,16 @@ class Safe(Base):
                 self.assertEqual(fx.make_steps([a], self.f.ctx({"id": "b" * 12}))[0], [], a)
         for new in ("exec=/tmp/x", "url=http://x", "open $(x)", "plugin=y", "a\x1b[1m"):
             self.assertEqual(fx.make_steps([{"type": "edit_setting", "path": "~/.config/notes/notes.conf", "find": "size=0", "replace": new}], self.f.ctx({"id": "b" * 12}))[0], [], new)
+        # Reject partial-line replacements and edits to command-bearing fields (e.g. waybar "exec")
+        wb = self.home / ".config/waybar/config.jsonc"
+        wb.parent.mkdir(parents=True, exist_ok=True)
+        wb.write_text('{"exec": "obuntu-diag --bar"}\n')
+        for a in (
+            {"type": "edit_setting", "path": "~/.config/waybar/config.jsonc", "find": "obuntu-diag --bar", "replace": "evil"},
+            {"type": "edit_setting", "path": "~/.config/waybar/config.jsonc", "find": '{"exec": "obuntu-diag --bar"}', "replace": '{"label": "ok"}'},
+            {"type": "edit_setting", "path": "~/.config/notes/notes.conf", "find": "size=", "replace": "width="},
+        ):
+            self.assertEqual(fx.make_steps([a], self.f.ctx({"id": "b" * 12}))[0], [], a)
         self.assertEqual(self.conf.read_text(), "size=0\nname=x\n")
 
     def test_nothing_runs_before_exactly_this_was_approved(self) -> None:
@@ -162,13 +172,47 @@ class Works(Base):
         self.assertIn("name=x", self.asked[0])
         self.assertEqual([s["title"] for s in j["steps"]], ["Change one setting in ~/.config/notes/notes.conf", "Restart notes"])
 
-    def test_restart_step_always_verifies_unit(self) -> None:
+    def test_restart_step_always_verifies_unit_but_asks_on_uncheckable_problem(self) -> None:
         self.m.fixes_it = False
         pack = {**PACK, "sections": [{"name": "Problem", "text": "Something went wrong in the background"}]}
         j = self.plan({"type": "restart_service", "unit": "notes.service"}, pack=pack)
-        self.assertTrue(j["checked"])
+        self.assertFalse(j["checked"])
         self.f.approve(j["id"], j["hash"])
         self.assertEqual(self.go()["stage"], "not_fixed")
+        # Even if the AI-chosen restart succeeds, an uncheckable problem still asks the user
+        self.m.fixes_it = True
+        j2 = self.plan({"type": "restart_service", "unit": "notes.service"}, pack=pack)
+        self.f.approve(j2["id"], j2["hash"])
+        self.assertEqual(self.go()["stage"], "ask")
+
+    def test_failed_rollback_marks_broken_and_disables_retry(self) -> None:
+        from unittest import mock
+        self.m.fixes_it = False
+        j = self.plan({"type": "edit_setting", "path": "~/.config/notes/notes.conf", "find": "size=0", "replace": "size=9"},
+                      {"type": "restart_service", "unit": "notes.service"})
+        self.f.approve(j["id"], j["hash"])
+        with mock.patch.object(self.f, "_undo_all", return_value=["Change one setting in ~/.config/notes/notes.conf"]):
+            out = self.go()
+        self.assertEqual(out["stage"], "broken")
+        self.assertFalse(out["can_retry"])
+        self.assertTrue(out["can_undo"])
+
+    def test_live_worker_pid_not_marked_stale(self) -> None:
+        import os
+        self.assertGreater(fx.STALE, 1200)
+        clock = [1000.0]
+        self.f.store.now = lambda: clock[0]
+        j = self.plan({"type": "restart_service", "unit": "notes.service"})
+        self.f.approve(j["id"], j["hash"])
+        raw = self.f.store.load(j["id"])
+        raw["pid"] = os.getpid()
+        self.f.store.save(raw)
+        clock[0] += fx.STALE + 500
+        self.assertEqual(self.f.store.load(j["id"])["stage"], "applying")
+        raw["pid"] = None
+        self.f.store.save(raw)
+        clock[0] += fx.STALE + 500
+        self.assertEqual(self.f.store.load(j["id"])["stage"], "failed")
 
     def test_not_fixed_is_put_back_and_the_next_try_is_told(self) -> None:
         self.m.fixes_it = False
