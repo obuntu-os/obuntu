@@ -69,9 +69,10 @@ def read_failed_units():
 
 
 def read_ai_and_gpu_d3cold_safe():
-    # Scan /proc for active AI coding agents without spawning pgrep
+    # Scan /proc for active AI coding agents (and ollama) without spawning pgrep
     agent_names = {"agy", "claude", "codex", "gemini", "opencode", "cursor-agent", "kiro-cli", "copilot", "aider", "pi", "t3-code", "obuntu-computer"}
     active_agents = set()
+    ollama_running = False
     for p in pathlib.Path("/proc").iterdir():
         if not p.name.isdigit():
             continue
@@ -79,15 +80,18 @@ def read_ai_and_gpu_d3cold_safe():
             comm = (p / "comm").read_text().strip()
             if comm in agent_names:
                 active_agents.add(comm)
+            elif comm == "ollama":
+                ollama_running = True
         except Exception:
             pass
 
     loaded_models = []
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=1) as resp:
-            loaded_models = [m["name"] for m in json.loads(resp.read().decode()).get("models", [])]
-    except Exception:
-        pass
+    if ollama_running:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=1) as resp:
+                loaded_models = [m["name"] for m in json.loads(resp.read().decode()).get("models", [])]
+        except Exception:
+            pass
 
     dgpu_state = "none"
     for dev in pathlib.Path("/sys/bus/pci/devices").glob("*"):
@@ -133,7 +137,25 @@ def collect():
 
     try:
         RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        RUN_FILE.write_text(json.dumps(state, indent=2) + "\n")
+        # Skip rewriting /run/obuntu/monitor.json (which wakes Quickshell's FileView) when nothing meaningful changed.
+        def _sig(s):
+            return (
+                s.get("status"),
+                s.get("alerts"),
+                s.get("failed_units"),
+                s.get("ai"),
+                round(float((s.get("memory") or {}).get("used_pct", 0))),
+                round(float((s.get("system") or {}).get("disk_root_pct", 0))),
+                round(float((s.get("system") or {}).get("load_1m", 0)), 1),
+            )
+        prev = None
+        if RUN_FILE.is_file():
+            try:
+                prev = json.loads(RUN_FILE.read_text())
+            except Exception:
+                prev = None
+        if prev is None or _sig(prev) != _sig(state):
+            RUN_FILE.write_text(json.dumps(state, indent=2) + "\n")
     except PermissionError:
         pass
 
