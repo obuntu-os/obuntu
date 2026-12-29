@@ -240,7 +240,9 @@ class CodexSubscription(PilotProvider):
         schema["additionalProperties"] = False
         schema["required"] = list(schema["properties"])
         system = jsonplan.PIXELS_SYSTEM if mode == "pixels" else jsonplan.ELEMENTS_SYSTEM
-        prompt = system + "\n\n" + jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
+        prompt = system + "\n\n" + jsonplan.build_user_prompt(
+            session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+        )
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="obuntu-pilot-codex-"))
         os.chmod(tmp, 0o700)
         try:

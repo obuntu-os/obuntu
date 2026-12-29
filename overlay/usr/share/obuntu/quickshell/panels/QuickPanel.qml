@@ -1371,8 +1371,8 @@ Scope {
         id: coolSetProc
         stdout: StdioCollector {
             onStreamFinished: {
-                try { const r = JSON.parse(this.text.trim().split("\n").pop()); qp.coolError = r.ok ? "" : (r.error || "Could not change the cooling mode."); }
-                catch (e) { qp.coolError = "Could not change the cooling mode."; }
+                try { const r = JSON.parse(this.text.trim().split("\n").pop()); qp.coolError = r.ok ? "" : (r.error || "Could not change the fan mode."); }
+                catch (e) { qp.coolError = "Could not change the fan mode."; }
             }
         }
         onExited: { qp.coolBusy = false; coolProc.running = true; }
@@ -1639,10 +1639,11 @@ Scope {
         Rectangle {
             id: qpCard
             anchors.fill: parent
-            radius: Theme.radius
-            color: qp.theme.bg
-            border.color: qp.theme.border
+            radius: Theme.panelRadius(Theme.radius)
+            color: Theme.panelBg
+            border.color: Theme.panelBorder
             border.width: 1
+            GlassRim {}
             focus: true
             // Open: a short fade and 6 px drop-in (instant with reduced motion)
             transform: Translate { id: cardShift }
@@ -1890,7 +1891,7 @@ Scope {
                         Layout.fillWidth: true
                         spacing: 4
                         readonly property var cur: qp.cool ? qp.cool.mode : ""
-                        Label { text: "Cooling" }
+                        Label { text: "Fan mode" }
                         Repeater {
                             model: qp.cool ? qp.cool.options : []
                             delegate: Btn {
@@ -1906,12 +1907,23 @@ Scope {
                         Text {
                             Layout.fillWidth: true
                             readonly property var o: qp.cool ? qp.cool.options.find(x => x.id === coolCol.cur) : null
-                            text: qp.coolBusy ? "Changing the cooling mode…" : (o ? o.text : "")
+                            text: qp.coolBusy ? "Changing the fan mode…" : (o ? o.text : "")
                             wrapMode: Text.WordWrap
                             color: qp.theme.muted
                             font.family: Theme.font; font.pixelSize: Theme.textSm
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Cooling: " + (o ? o.label + ". " + o.text : "")
+                        }
+                        Text {
+                            visible: !!qp.cool && (!!qp.cool.limit || !!qp.cool.separate)
+                            Layout.fillWidth: true
+                            text: [qp.cool && qp.cool.limit ? "The CPU never gets hotter than " + qp.cool.limit + " °C, in any mode." : "",
+                                   qp.cool && qp.cool.separate ? "The power mode above doesn't change the fans." : ""].filter(x => x).join(" ")
+                            wrapMode: Text.WordWrap
+                            color: qp.theme.muted
+                            font.family: Theme.font; font.pixelSize: Theme.textSm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: text
                         }
                         // Why the mode is not what the person picked: an app holding it, or a power-profile change
                         ColumnLayout {
@@ -2001,7 +2013,7 @@ Scope {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Practice VMs, model training and local models run at low priority within this limit, and pause by themselves when the CPU stays above 90 °C."
+                            text: "Practice VMs, model training and local models run at low priority within this limit, and pause by themselves when the CPU stays above 86 °C."
                             wrapMode: Text.WordWrap
                             color: qp.theme.muted
                             font.family: Theme.font; font.pixelSize: Theme.textSm

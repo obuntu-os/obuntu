@@ -19,6 +19,11 @@ Obuntu is building its own native Windows-compatible runtime layer. Until that l
 - **CLI:**
   ```bash
   obuntu-winapp list
+  obuntu-winapp store list
+  obuntu-winapp store search vlc
+  obuntu-winapp store info VideoLAN.VLC
+  obuntu-winapp store install VideoLAN.VLC [--dry-run]
+  obuntu-winapp store ms-store
   obuntu-winapp install 7zip
   obuntu-winapp install --file ~/Downloads/setup.exe --name "My App"
   obuntu-winapp run 7zip
@@ -26,6 +31,12 @@ Obuntu is building its own native Windows-compatible runtime layer. Until that l
   obuntu-winapp remove 7zip
   obuntu-winapp remove-all
   ```
+
+## Optional Windows app store (winget-pkgs & VM Microsoft Store)
+
+- **Winget-backed store (works in Wine, no VM or Microsoft account needed):** `obuntu-winapp store` offers a featured list (`/usr/share/obuntu/winapp/store-featured.json`, extensible via `/etc/obuntu/winapps/store.d/*.json`) and live search across Microsoft's public `winget-pkgs` catalog. Authoritative installer URLs and SHA-256 hashes are always fetched directly from `github.com/microsoft/winget-pkgs` and verified before anything runs. MSIX/Microsoft Store-only packages are flagged clearly as requiring the optional Windows VM.
+- **Official Microsoft Store (Windows VM only):** `obuntu-winapp store ms-store` (or **Super+Space → Apps → Windows apps → Open Microsoft Store (Windows VM)**) launches `explorer.exe ms-windows-store:` inside your optional Windows VM when configured.
+- **Policy:** organisations can set `"allow_windows_store": false` under `[windows_apps]` to disable the optional store cleanly.
 
 ## Curated list and integrity
 

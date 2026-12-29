@@ -24,7 +24,8 @@ FloatingWindow {
 
     title: "Security Center"
     visible: open
-    color: Theme.c.bg
+    color: Theme.windowBg
+    surfaceFormat.opaque: !Theme.isGlass
     implicitWidth: 1000
     implicitHeight: 700
     minimumSize: Qt.size(680, 480)

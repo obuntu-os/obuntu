@@ -773,6 +773,20 @@
           "action": "obuntu-winapp gui run"
         },
         {
+          "id": "win_store",
+          "icon": "󰏓",
+          "label": "Browse Windows app store (winget)",
+          "keywords": "windows store winget apps catalog install",
+          "action": "obuntu-winapp gui store"
+        },
+        {
+          "id": "win_ms_store",
+          "icon": "󰖳",
+          "label": "Open Microsoft Store (Windows VM)",
+          "keywords": "microsoft store msstore windows vm",
+          "action": "obuntu-winapp gui ms-store"
+        },
+        {
           "id": "win_add",
           "icon": "󰏓",
           "label": "Add an app from the approved list",
@@ -820,6 +834,13 @@
       "title": "Android apps",
       "parent": "apps.menu",
       "items": [
+        {
+          "id": "and_store",
+          "icon": "󰏓",
+          "label": "Install an Android app store (optional)",
+          "keywords": "store fdroid aurora obtainium play android apps",
+          "action": "obuntu-android gui store"
+        },
         {
           "id": "and_install",
           "icon": "󰈔",
@@ -1393,6 +1414,12 @@
           "icon": "󰁨",
           "label": "Animations: on / off",
           "action": "obuntu-toggle animations"
+        },
+        {
+          "id": "transparency",
+          "icon": "󰂵",
+          "label": "Glass transparency: on / off",
+          "action": "obuntu-toggle transparency"
         },
         {
           "id": "win_pop",

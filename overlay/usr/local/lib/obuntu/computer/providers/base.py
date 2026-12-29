@@ -132,6 +132,8 @@ class Observation:
     # Confidential apps visible on the captured workspace (cloud_guard). Set by the loop; the
     # adapters re-check the active window too, so a picture can never leave with one of them on it.
     blocked_apps: list[str] = dataclasses.field(default_factory=list)
+    # Optional semantic hint retrieved from local episodic memory (episodic_memory.py); read-only.
+    memory_hint: str = ""
 
     @property
     def has_image(self) -> bool:
@@ -533,6 +535,7 @@ class PilotProvider:
         if not ok:
             raise ProviderUnavailable(why)
         obs = self.guard_observation(obs, policy)
+        session.state["_policy"] = policy
         result = self._step(session, obs)
         session.steps += 1
         session.pending = list(result.actions)

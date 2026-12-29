@@ -405,10 +405,11 @@ PanelWindow {
     Rectangle {
         id: card
         anchors.fill: parent
-        radius: Theme.radiusLg
-        color: Theme.c.bg
-        border.color: Theme.c.border
+        radius: Theme.panelRadius(Theme.radiusLg)
+        color: Theme.panelBg
+        border.color: Theme.panelBorder
         border.width: 1
+        GlassRim {}
 
         Keys.onPressed: ev => {
             if (ev.key === Qt.Key_Escape) { pp.hide(); ev.accepted = true; }

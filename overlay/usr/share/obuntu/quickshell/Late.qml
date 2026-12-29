@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
+import Quickshell.Services.UPower
 import QtQuick
 import qs.theme
 import qs.controls
@@ -25,6 +26,12 @@ Scope {
     readonly property var bar: barPanel
     readonly property var notify: notifyCenter
     readonly property var desktops: desks
+
+    // Glass themes go solid in Power saver, however it was turned on, and come back after it. For any other
+    // theme, or when it already matches, the command does nothing.
+    readonly property bool powerSaver: PowerProfiles.profile === PowerProfile.PowerSaver
+    onPowerSaverChanged: glassCheck.restart()
+    Timer { id: glassCheck; interval: 1000; running: true; onTriggered: Quickshell.execDetached(["obuntu-theme-set", "--apply-glass"]) }
 
     // Top bar settings (right-click the bar; obuntu-bar settings)
     BarPanel { id: barPanel }

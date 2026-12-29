@@ -173,6 +173,18 @@ class PilotEngineTests(unittest.TestCase):
         assert argv2 is not None
         self.assertNotIn("--idle-evict", argv2)
 
+    def test_own_folder_with_newer_libraries_comes_first(self) -> None:
+        old = self.script("obuntu-inferd", "")
+        self.assertEqual(PE.find_inferd(), str(old))
+        own = self.base / "obuntu/llm-engines/inferd"
+        own.mkdir()
+        (own / "obuntu-inferd").write_text("#!/bin/sh\n")
+        self.assertEqual(PE.find_inferd(), str(old))  # not executable
+        (own / "obuntu-inferd").chmod(0o755)
+        self.assertEqual(PE.find_inferd(), str(own / "obuntu-inferd"))
+        env = PE._inferd_env(PE.find_inferd(), {"LD_LIBRARY_PATH": "/old"})
+        self.assertEqual((env["LD_LIBRARY_PATH"], env["OBUNTU_BACKEND_DIR"]), (f"{own.resolve()}:/old", str(own.resolve())))
+
     def test_argv_refuses_what_inferd_cannot_serve(self) -> None:
         self.assertIsNone(PE.inferd_argv(["llama-server", "-hf", "org/repo:Q4", "--host", "127.0.0.1", "--port", "8080"]))
         cpu = [a if a != "99" else "0" for a in self.server]

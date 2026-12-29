@@ -644,10 +644,11 @@ PanelWindow {
         width: Math.min(720, Math.max(480, overlay.width - Theme.space5 * 2))
         height: Math.min(480, Math.max(360, overlay.height - Theme.space5 * 2))
         anchors.centerIn: parent
-        radius: Theme.radiusLg
-        color: Theme.c.bg
+        radius: Theme.panelRadius(Theme.radiusLg)
+        color: Theme.panelBg
         border.width: 1
-        border.color: Theme.c.border
+        border.color: Theme.panelBorder
+        GlassRim { shadow: true }
         clip: true
 
         Keys.onPressed: ev => overlay.handleKey(ev, false)
