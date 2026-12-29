@@ -159,6 +159,7 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-security ---
     sec_exact = {
+        "usr/share/pam-configs/obuntu-u2f",
         "etc/apparmor.d/obuntu.mpv",
         "etc/apparmor.d/obuntu.ffmpeg",
         "etc/apparmor.d/obuntu.tesseract",
