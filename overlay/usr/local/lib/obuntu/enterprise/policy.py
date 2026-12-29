@@ -229,6 +229,8 @@ SCHEMA_KEYS: dict[str, dict[str, str]] = {
     "ai": {"mode": "enum", "allow_cloud_providers": "bool", "approved_cloud_providers": "list[str]",
            "allow_subscriptions": "bool", "computer_control": "bool", "allow_mcp_control": "bool", "allow_remembered_grants": "bool", "allow_secret_requests": "bool", "allow_phone_companion": "bool",
            "allow_phone_polkit": "bool", "allow_phone_admin_commands": "bool", "allow_phone_view": "bool", "allow_phone_while_locked": "bool",
+           "phone_require_post_quantum": "bool", "phone_polkit_min_pair_hours": "int", "phone_require_webauthn_uv": "bool",
+
            "allow_cloud_screenshots": "bool", "cloud_screenshot_block_apps": "list[str]", "allow_problem_reports": "bool"},
     "voice": {"cloud_dictation": "bool"},
     # Application allow-lists (Obuntu Cloud v0.2.0 schema; also valid in any signed bundle).

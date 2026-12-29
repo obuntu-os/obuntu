@@ -1,0 +1,8 @@
+Name: FIDO2 / U2F security key authentication (Obuntu)
+Default: no
+Priority: 260
+Auth-Type: Primary
+Auth:
+	[success=end default=ignore]	pam_u2f.so cue nouserok
+Auth-Initial:
+	[success=end default=ignore]	pam_u2f.so cue nouserok

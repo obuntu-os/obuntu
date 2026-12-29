@@ -267,8 +267,10 @@ def _s(v: Any, n: int) -> str:
 class PermissionBus:
     def __init__(self, *, gate: Callable[[], tuple[bool, str]] | None = None, clock: Callable[[], float] = time.time,
                  mono: Callable[[], float] = time.monotonic, notifier: Callable[[str, str], None] | None = None,
-                 audit: Callable[[dict], None] | None = None) -> None:
+                 audit: Callable[[dict], None] | None = None,
+                 min_pair_age: Callable[[], int] | None = None) -> None:
         self.gate, self.now = gate or (lambda: (True, "")), clock
+        self._min_pair_age = min_pair_age or (lambda: 0)
         self.pw_tries = core.Buckets(3 / 60, 3, mono)           # 3 password tries a minute per phone, as the design asks
         self._notify = notifier or Desk._notify_send
         self._audit = audit or Desk._audit_file
@@ -328,11 +330,11 @@ class PermissionBus:
         c = self._live()
         return bool(c and c["card"]["id"] == cid)
 
-    @staticmethod
-    def _may_see(card: dict, dev: dict) -> bool:
-        """Only phones with root & permission prompts on; an admin command (pkexec of any program) also needs that
-        phone's "Admin commands" switch."""
-        if not dev.get("allow_polkit"):
+    def _may_see(self, card: dict, dev: dict) -> bool:
+        """Only phones with root & permission prompts on that also meet any pairing cooling-off age;
+        an admin command (pkexec of any program) also needs that phone's "Admin commands" switch."""
+        ok, _ = core.device_polkit_eligible(dev, min_age_hours=self._min_pair_age(), now=self.now())
+        if not ok:
             return False
         return card.get("action_id") != core.ADMIN_EXEC_ACTION or bool(dev.get("allow_admin_commands"))
 
