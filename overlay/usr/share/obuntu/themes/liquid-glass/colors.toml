@@ -1,8 +1,8 @@
 [colors]
-bg = "#10141c"
-surface = "#2b3342"
+bg = "#0c111a"
+surface = "#1e2738"
 fg = "#ffffff"
-muted = "#d3dae6"
+muted = "#e4ecf8"
 accent = "#6cb6ff"
 accent2 = "#b9a2ff"
 border = "#3d4759"
