@@ -414,6 +414,8 @@ set -e
 if [ "$1" = "configure" ]; then
   # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
+  # /tmp lives here from the next start (tmp.mount.d/obuntu.conf)
+  mkdir -p /var/obuntu-tmp && chmod 1777 /var/obuntu-tmp
 """ + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     # Power mode and fan mode are separate (power-profiles-daemon.service.d/10-obuntu-separate-fans.conf): once, when that is new
     if systemctl is-active --quiet power-profiles-daemon.service && [ "$(tr '\\0' ' ' < "/proc/$(systemctl show -p MainPID --value power-profiles-daemon.service)/cmdline" 2>/dev/null)" = "/usr/libexec/power-profiles-daemon " ]; then

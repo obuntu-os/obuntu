@@ -491,6 +491,7 @@ echo "[obuntu 7/7] Enabling workstation, low-memory ZRAM/OOMD & security service
 # `systemctl enable` only writes symlinks, so it also works in the installer's
 # chroot (curtin in-target), where systemd isn't running.
 if command -v systemctl >/dev/null 2>&1; then
+  mkdir -p /var/obuntu-tmp && chmod 1777 /var/obuntu-tmp        # /tmp lives here (tmp.mount.d/obuntu.conf)
   [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
     multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
