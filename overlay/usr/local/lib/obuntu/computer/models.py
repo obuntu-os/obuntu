@@ -26,17 +26,17 @@ COMPUTER_MODEL_CATALOG: list[dict[str, Any]] = [
     # --- First-Party On-Device Obuntu Models (100% local, zero cloud) ---
     {
         "id": "obuntu-pilot",
-        "name": "Obuntu Pilot Actor 2B (Local GGUF + mmproj)",
+        "name": "Obuntu Pilot Actor Pro 4B (Local GGUF + mmproj)",
         "engine": "obuntu-local",
         "fetch_target": "pilot",
-        "aliases": ["obuntu-actor", "pilot"],
+        "aliases": ["obuntu-actor", "obuntu-actor-pro", "pilot"],
         "role": "both",
         "vision": True,
-        "tier": "light",
-        "min_vram_gb": 2.5,
-        "size_gb": 2.8,
-        "license": "Apache-2.0",
-        "recommended_for": "First-party Obuntu Pilot Actor 2B GGUF + mmproj (& optional S2 planner) on loopback 127.0.0.1",
+        "tier": "mid",
+        "min_vram_gb": 6.0,
+        "size_gb": 2.6,
+        "license": "MIT",
+        "recommended_for": "First-party Obuntu Actor Pro 4B GGUF + mmproj (& optional S2 planner) on loopback 127.0.0.1",
     },
     {
         "id": "obuntu-vision",
@@ -454,7 +454,7 @@ def build_model_catalog_report(cfg: dict[str, Any] | None = None) -> dict[str, A
             m["install_cmd"] = (
                 " ".join(local_models.pilot_server_argv(info=pilot_info))
                 if pilot_info["ready"]
-                else "obuntu-model-fetch pilot --from-local ~/obuntu-models"
+                else "obuntu-model-fetch pilot"
             )
             m["hf_url"] = ""
         elif m["engine"] == "obuntu-onnx":
@@ -576,10 +576,9 @@ def pull_and_route_ollama(spec: str, *, set_route: bool = True) -> tuple[bool, s
     entry = lookup_catalog_model(raw)
     if entry and entry["engine"] in ("obuntu-local", "obuntu-onnx"):
         target = entry.get("fetch_target", entry["id"])
-        source = "" if entry["engine"] == "obuntu-onnx" else " --from-local PATH"   # only the actor has no download yet
         return False, (
             f"'{entry['id']}' is a first-party local Obuntu model. "
-            f"Install it with `obuntu-model-fetch {target}{source}`."
+            f"Install it with `obuntu-model-fetch {target}`."
         )
     if entry and entry["engine"] != "ollama":
         return False, (

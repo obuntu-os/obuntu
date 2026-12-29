@@ -201,8 +201,16 @@ sync_inhibit() {
 # Stricter than Keep-Awake on purpose: only an open window of exactly that class counts, never a
 # process name or a window title, which any web page or script could imitate.
 
-# Same rule as "Don't lock while an AI agent is actively working": only a real organisation policy forbids it
-lock_is_managed() { obuntu-idle-lock managed >/dev/null 2>&1; }
+# Same rule as "Don't lock while an AI agent is actively working": only a real organisation policy forbids it.
+# Fast path avoids spawning Python on every watch tick when using the standard system binary.
+lock_is_managed() {
+  if [[ "$(command -v obuntu-idle-lock 2>/dev/null || true)" == "/usr/local/bin/obuntu-idle-lock" ]]; then
+    [[ -e /etc/systemd/logind.conf.d/50-obuntu-policy.conf ]] && return 0
+    [[ -r /etc/obuntu/managed/hypridle.conf ]] && grep -qE '^[[:space:]]*listener' /etc/obuntu/managed/hypridle.conf && return 0
+    return 1
+  fi
+  obuntu-idle-lock managed >/dev/null 2>&1
+}
 
 nolock_rules() { grep -Ev '^[[:space:]]*(#|$)' "$NOLOCK_FILE" 2>/dev/null || true; }
 nolock_has() { nolock_rules | grep -iqFx -- "$1"; }
@@ -377,7 +385,7 @@ case "${1:-menu}" in
   add)     add_rule "${2:-}" ;;
   remove)  remove_rule "${2:-}" ;;
   nolock)  set_nolock "${2:-}" "${3:-on}" ;;
-  nolock-watch)  while nolock_app >/dev/null; do sleep 10; done ;;
+  nolock-watch)  while nolock_app >/dev/null; do sleep 30; done ;;
   force)
     case "${2:-toggle}" in
       on)  touch "$FORCE_FILE" ;;

@@ -3,6 +3,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
 import qs.theme
+import qs.controls
 
 // The dock's window previews: a small popover above a running app's icon with one
 // card per window (live thumbnail, title, close ×). Opened by hovering the icon, or by
@@ -89,10 +90,11 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        radius: 2
-        color: dock.theme.bg
+        radius: Theme.menuRadius(2)
+        color: Theme.panelBg
         border.width: 1
-        border.color: dock.theme.border
+        border.color: Theme.panelBorder
+        GlassRim {}
         focus: pv.picker
         Keys.onPressed: ev => { if (pv.key(ev)) ev.accepted = true; }
         HoverHandler { id: hover }

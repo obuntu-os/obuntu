@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the 6 GPG-signable Obuntu Debian packages (Architecture: all) directly from overlay/:
 #   - obuntu-core        : base CLI, hardware tuning, memory/ZRAM, recovery, sync, project
-#   - obuntu-desktop     : Hyprland/Quickshell QML, 27 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
+#   - obuntu-desktop     : Hyprland/Quickshell QML, 29 themes, appimage, connect, cursors, Plymouth splash, menu, hotkeys, greetd, setup GUI
 #   - obuntu-security    : obuntu-privacy, obuntu-trivy, obuntu-diag, qualys-check, telemetry pins, CE+ hardening
 #   - obuntu-ai          : obuntu-ai, obuntu-llm, obuntu-mcp, obuntu-computer*, obuntu-state/-do, obuntu-dictate, skills, llm-native
 #   - obuntu-phone       : OPTIONAL opt-in phone companion & polkit approval agent (NOT installed by default)
@@ -192,6 +192,8 @@ def classify(rel: str) -> str | None:
         "etc/apt/apt.conf.d/86obuntu-fail2ban-sshd",
         "etc/systemd/system/fail2ban.service.d/10-obuntu-sshd-jail.conf",
         "usr/local/lib/obuntu/sh/fail2ban-sshd-jail.sh",
+        "etc/systemd/system/logrotate.service.d/obuntu-fail2ban.conf",
+        "usr/local/lib/obuntu/sh/fail2ban-log-idle.sh",
         "etc/apt/preferences.d/99-obuntu-no-telemetry",
         "etc/audit/rules.d/99-obuntu-ceplus.rules",
         "etc/environment.d/99-obuntu-privacy.conf",
@@ -342,6 +344,7 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/installer/",
         "usr/local/lib/obuntu/spacedock/",
         "usr/local/lib/obuntu/android/",
+        "usr/share/obuntu/android/",
         "usr/local/lib/obuntu/winapp/",
         "usr/share/obuntu/winapp/",
         "usr/share/obuntu/migrations/",
@@ -411,6 +414,11 @@ if [ "$1" = "configure" ]; then
   # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
 """ + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    # Power mode and fan mode are separate (power-profiles-daemon.service.d/10-obuntu-separate-fans.conf): once, when that is new
+    if systemctl is-active --quiet power-profiles-daemon.service && [ "$(tr '\\0' ' ' < "/proc/$(systemctl show -p MainPID --value power-profiles-daemon.service)/cmdline" 2>/dev/null)" = "/usr/libexec/power-profiles-daemon " ]; then
+      systemctl daemon-reload 2>/dev/null || true
+      systemctl restart power-profiles-daemon.service 2>/dev/null || true
+    fi
     systemctl is-enabled --quiet obuntu-cooling.service 2>/dev/null && systemctl restart obuntu-cooling.service 2>/dev/null || true
     command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
     command -v systemd-tmpfiles >/dev/null 2>&1 && systemd-tmpfiles --create /etc/tmpfiles.d/obuntu-zswap.conf >/dev/null 2>&1 || true
@@ -432,7 +440,7 @@ exit 0
         "recommends": "obuntu-flea, hyprland-plugin-hyprbars, python3-pil, pulseaudio-utils, ghostty, network-manager-openvpn, libsecret-tools, vainfo, aardvark-dns",
         # Used when present: webcam overlay (mpv), monitor brightness (ddcutil), rootless Podman (uidmap)
         "suggests": "mpv, ddcutil, uidmap",
-        "description": "Obuntu Hyprland + Quickshell desktop shell, 27 themes, cursors & Plymouth splash\n"
+        "description": "Obuntu Hyprland + Quickshell desktop shell, 29 themes, cursors & Plymouth splash\n"
                        " Zero-GNOME, zero-XFCE Wayland desktop layer for genuine Ubuntu 26.04 LTS.",
         "postinst": """#!/bin/sh
 set -e

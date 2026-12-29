@@ -87,6 +87,31 @@ def themes():
                 bad.append(f"{p.parent.name}: {pair[0]} on {pair[1]} is {r:.1f}:1 (needs 4.5:1)")
     return bad
 
+def glass():
+    """Text on a see-through panel must stay readable whatever is behind it: white behind a dark theme (dimmed by
+    the blur's brightness), black behind a light one, both for the panel itself and for a card on it."""
+    bad = []
+    px = lambda h: [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+    over = lambda top, a, under: [t * a + u * (1 - a) for t, u in zip(top, under)]
+    hx = lambda c: "#" + "".join(f"{round(v):02x}" for v in c)
+    for p in sorted(THEMES.glob("*/theme.toml")):
+        info = tomllib.loads(p.read_text())
+        g = info.get("glass")
+        if not g:
+            continue
+        c = tomllib.loads((p.parent / "colors.toml").read_text())["colors"]
+        dark = info["theme"].get("appearance", "dark") != "light"
+        back = [255 * min(1, g["blur_brightness"])] * 3 if dark else [0] * 3
+        for where in ("panel_opacity", "bar_opacity"):
+            panel = over(px(c["bg"]), g[where], back)
+            panel = over([255] * 3, 0.14 * g["edge"], panel)      # GlassRim's sheen at its brightest
+            for what, surface in (("panel", panel), ("card", over(px(c["surface"]), g["card_opacity"], panel))):
+                for ink in ("fg", "muted"):
+                    r = cr(c[ink], hx(surface))
+                    if r < 4.5:
+                        bad.append(f"{p.parent.name}: {ink} on a {what} ({where}) can drop to {r:.1f}:1 (needs 4.5:1)")
+    return bad
+
 def tokens_present():
     t = (QS / "theme/Theme.qml").read_text()
     need = ["space1", "space2", "space3", "space4", "space5", "radiusXs", "radiusMd", "textMd", "textDisplay",
@@ -95,7 +120,7 @@ def tokens_present():
     return [f"Theme.qml is missing `{n}`" for n in need if n not in t]
 
 if __name__ == "__main__":
-    problems = [f"{p.relative_to(ROOT)}:{n}: {m}" for p, n, m in lint() + missing_wayland_import()] + themes() + tokens_present()
+    problems = [f"{p.relative_to(ROOT)}:{n}: {m}" for p, n, m in lint() + missing_wayland_import()] + themes() + glass() + tokens_present()
     if problems:
         print("Design-token lint failed:")
         for x in problems[:60]: print("  -", x)

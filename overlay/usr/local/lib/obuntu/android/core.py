@@ -55,6 +55,7 @@ KNOWN_UBUNTU_CODENAMES = ("resolute", "questing", "plucky", "oracular", "noble",
 POLICY_DEFAULT = {
     "enabled": True,
     "allow_android_apps": True,
+    "allow_android_stores": True,
     "allow_gapps": True,
     "allowed_apps": [],
     "blocked_apps": [],
@@ -236,6 +237,8 @@ def load_policy() -> dict:
                 pol["allow_android_apps"] = pol["allow_android_apps"] and sec["allow_android_apps"]
                 if not sec["allow_android_apps"]:
                     pol["enabled"] = False
+            if isinstance(sec.get("allow_android_stores"), bool):
+                pol["allow_android_stores"] = pol["allow_android_stores"] and sec["allow_android_stores"]
             if isinstance(sec.get("allow_gapps"), bool):
                 pol["allow_gapps"] = pol["allow_gapps"] and sec["allow_gapps"]
             for key in ("allowed_apps", "blocked_apps"):
@@ -251,11 +254,19 @@ def _match_patterns(pkg: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(pkg, pat) for pat in patterns)
 
 
-def check_policy(policy: dict, action: str = "install", package: str = "", gapps: bool = False) -> tuple[bool, str]:
+def check_policy(
+    policy: dict,
+    action: str = "install",
+    package: str = "",
+    gapps: bool = False,
+    store: bool = False,
+) -> tuple[bool, str]:
     """Return (allowed, human_reason). Refuses cleanly when managed policy disallows Android apps."""
     org = f" by {policy['org']}" if policy.get("org") else " by your organisation"
     if not policy.get("enabled", True) or not policy.get("allow_android_apps", True):
         return False, policy.get("error") or f"Android apps are disabled{org}."
+    if store and not policy.get("allow_android_stores", True):
+        return False, f"Optional Android app stores are disabled{org}."
     if gapps and not policy.get("allow_gapps", True):
         return False, f"Google Apps (GAPPS) images are disabled{org}. Use the default privacy-focused Vanilla image instead."
     if package:

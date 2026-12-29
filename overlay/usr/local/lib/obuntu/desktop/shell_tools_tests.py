@@ -12,6 +12,8 @@ import obuntu_testenv  # noqa: E402,F401
 
 import importlib.machinery
 import importlib.util
+import re
+import json
 import os
 import subprocess
 import tempfile
@@ -252,6 +254,80 @@ class ThemeModeSwitch(unittest.TestCase):
         self.ts.STATE_DIR.mkdir(parents=True)
         self.ts.CUR_FILE.write_text("catppuccin\n")
         self.assertEqual(self.mode("light"), "catppuccin-latte")
+
+
+class GlassThemes(unittest.TestCase):
+    """A [glass] table makes surfaces see-through; without one nothing may change."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.ts = load("obuntu-theme-set")
+
+    def apply(self, theme, **env):
+        e = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "OBUNTU_TESTING": "1", "PYTHONDONTWRITEBYTECODE": "1",
+             "OBUNTU_POWER_PROFILE": "balanced",
+             "OBUNTU_THEMES_DIR": str(BIN.parents[1] / "share/obuntu/themes"), **env}
+        subprocess.run([_sys.executable, str(BIN / "obuntu-theme-set"), theme, "--no-reload"], env=e, check=True, capture_output=True)
+        cfg = self.home / ".config/obuntu"
+        return json.loads((cfg / "current/shell.json").read_text()), (cfg / "corners.conf").read_text(), cfg / "current"
+
+    def test_plain_themes_have_no_glass(self):
+        self.apply("liquid-glass")                        # leftovers of a glass theme must go too
+        shell, corners, cur = self.apply("tokyo-night")
+        self.assertNotIn("glass", shell)
+        self.assertNotIn("blur", corners)
+        self.assertNotIn("alpha=", (cur / "foot-colors.ini").read_text())
+        self.assertNotIn("background-opacity", (cur / "ghostty.conf").read_text())
+        self.assertNotIn("background {", (cur / "hyprlock-colors.conf").read_text())
+        self.assertNotIn("[urgency", (cur / "mako-colors").read_text())
+        self.assertFalse((cur / "lock.jpg").exists())
+
+    def test_glass_reaches_every_part(self):
+        for theme in ("liquid-glass", "liquid-glass-light"):
+            shell, corners, cur = self.apply(theme)
+            self.assertEqual(set(shell["glass"]), set(self.ts.GLASS_KEYS))
+            for part in ("blur {", "shadow {", "layerrule {", "ignore_alpha", "col.active_border"):
+                self.assertIn(part, corners)
+            self.assertEqual(corners.count("{"), corners.count("}"))
+            self.assertRegex((cur / "foot-colors.ini").read_text(), r"(?m)^alpha=0\.\d+$")
+            self.assertIn("background-opacity", (cur / "ghostty.conf").read_text())
+            self.assertIn("border-radius=18", (cur / "mako-colors").read_text())
+            self.assertIn("lock.jpg", (cur / "hyprlock-colors.conf").read_text())
+
+    def test_solid_in_power_saver_and_with_reduced_transparency(self):
+        shell, corners, _ = self.apply("liquid-glass", OBUNTU_POWER_PROFILE="power-saver")
+        self.assertNotIn("glass", shell)
+        self.assertNotIn("blur", corners)
+        self.assertIn("glass", self.apply("--apply-glass")[0])           # the shell's call when Power saver ends
+        shown = self.home / ".config/obuntu/current/shell.json"
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass")
+        self.assertEqual(shown.stat().st_mtime_ns, before)               # already right: nothing rewritten
+        self.assertNotIn("glass", self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")[0])
+        self.apply("tokyo-night")
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")
+        self.assertEqual(shown.stat().st_mtime_ns, before)
+        (self.home / ".config/obuntu/appearance.json").write_text('{"reduce_transparency": true}')
+        self.assertNotIn("glass", self.apply("liquid-glass")[0])
+
+    def test_values_are_kept_in_range(self):
+        clean = self.ts.clean_glass({"panel_opacity": 0.0, "blur_passes": 99, "radius": "x", "edge": True, "exec": "evil"})
+        self.assertEqual(clean["panel_opacity"], 0.5)
+        self.assertEqual(clean["blur_passes"], 4)
+        self.assertEqual(clean["radius"], 22)
+        self.assertEqual(clean["edge"], 0.55)
+        self.assertNotIn("exec", clean)
+        self.assertIsNone(self.ts.clean_glass(None))
+        self.assertIsNone(self.ts.clean_glass("yes"))
+
+    def test_every_glass_layer_is_a_real_surface(self):
+        used = set(re.findall(r'WlrLayershell\.namespace: "([\w-]+)"', "".join(p.read_text() for p in QS.rglob("*.qml"))))
+        for ns in used - {"obuntu-panel-backdrop", "obuntu-computer-hud", "obuntu-screensaver", "obuntu-dock-keys",
+                          "obuntu-snap-preview", "obuntu-voice-corner", "obuntu-capture-picker", "obuntu-dock", "obuntu-hotcorner-"}:
+            self.assertRegex(ns, f"^({self.ts.GLASS_LAYERS})$")
 
 
 class ShowDesktop(unittest.TestCase):
