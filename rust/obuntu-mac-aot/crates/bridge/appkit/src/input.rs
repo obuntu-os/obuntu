@@ -484,6 +484,8 @@ pub fn tick() {
 
 /// Input for runs without a desktop: `OBUNTU_MAC_INPUT="20:click 383,506; 25:type hello"`,
 /// each step after that many seconds, positions in points from the window's top-left corner.
+/// It goes to the window that has the keyboard; `shots name` takes a picture of every window
+/// (`name-1.png` and so on), and `tray` presses the app's item on the desktop's bar.
 /// The steps go in where the compositor's events do.
 struct ScriptedInput {
     steps: std::collections::VecDeque<(f64, String)>,
@@ -566,21 +568,60 @@ impl ScriptedInput {
     }
 }
 
+/// Presses an app's first item on the bar, which another part of the engine has.
+static PRESS_ITEM: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+pub fn set_press_item(f: fn()) {
+    *PRESS_ITEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+/// The windows on show, the one that input goes to first.
+fn on_show() -> Vec<(usize, f64)> {
+    let mut all: Vec<(usize, f64)> = crate::window::windows().lock().unwrap().iter().filter(|(_, w)| w.visible && !w.closed).map(|(&id, w)| (id, w.frame.size.height)).collect();
+    all.sort_unstable_by_key(|w| w.0);
+    let app = send(objc_getClass(c"NSApplication".as_ptr()) as *mut c_void, "sharedApplication", 0);
+    for asked in ["modalWindow", "keyWindow"] {
+        let w = send(app, asked, 0) as usize;
+        if let Some(i) = all.iter().position(|a| a.0 == w) {
+            let first = all.remove(i);
+            all.insert(0, first);
+            break;
+        }
+    }
+    all
+}
+
 /// Delivers the scripted steps that are due to the first window on show. Time counts from
 /// when the app first looked for input.
 pub fn run_script() {
     static SCRIPT: OnceLock<Option<(Instant, Mutex<ScriptedInput>)>> = OnceLock::new();
     let Some((started, script)) = SCRIPT.get_or_init(|| std::env::var("OBUNTU_MAC_INPUT").ok().map(|s| (Instant::now(), Mutex::new(ScriptedInput::parse(&s))))) else { return };
-    let first = crate::window::windows().lock().unwrap().iter().filter(|(_, w)| w.visible && !w.closed).map(|(&id, w)| (id, w.frame.size.height)).min_by_key(|w| w.0);
-    let Some((win, height)) = first else { return };
     loop {
+        let windows = if script.lock().unwrap().steps.is_empty() { return } else { on_show() };
         let step = {
             let mut s = script.lock().unwrap();
             match s.steps.front() {
+                // One for a window waits until there is one.
+                Some((_, what)) if windows.is_empty() && what != "tray" && !what.starts_with("shots ") => return,
                 Some((t, _)) if *t <= started.elapsed().as_secs_f64() => s.steps.pop_front().unwrap().1,
                 _ => return,
             }
         };
+        if step == "tray" {
+            match *PRESS_ITEM.lock().unwrap_or_else(|e| e.into_inner()) {
+                Some(f) => f(),
+                None => eprintln!("[input] the app has nothing on the bar"),
+            }
+            continue;
+        }
+        if let Some(name) = step.strip_prefix("shots ") {
+            for (i, w) in windows.iter().enumerate() {
+                if let Err(e) = crate::window::save_window_screenshot(w.0, std::path::Path::new(&format!("{name}-{}.png", i + 1))) {
+                    eprintln!("[input] {name}: {e}");
+                }
+            }
+            eprintln!("[input] {} windows at {name}", windows.len());
+            continue;
+        }
+        let Some(&(win, height)) = windows.first() else { return };
         // A picture of the window as it is then, an open menu with it.
         if let Some(path) = step.strip_prefix("shot ") {
             if let Err(e) = crate::window::save_window_screenshot(win, std::path::Path::new(path)) {

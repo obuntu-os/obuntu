@@ -1404,12 +1404,6 @@ pub fn register_cf_extra_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_IOHIDServiceClientCopyEvent", ls_null_ret as *const () as usize);
     syms.insert("_IOHIDEventGetFloatValue", ma_zero_f64 as *const () as usize);
 
-    // DiskArbitration & CoreServices disk recovery
-    syms.insert("_DASessionCreate", ls_null_ret as *const () as usize);
-    syms.insert("_DADiskCreateFromVolumePath", ls_null_ret as *const () as usize);
-    syms.insert("_DADiskCopyDescription", ls_null_ret as *const () as usize);
-    syms.insert("_DADiskCopyIOMedia", io_zero_1 as *const () as usize);
-    syms.insert("_DADiskGetBSDName", ls_null_ret as *const () as usize);
     syms.insert("_CSDiskSpaceGetRecoveryEstimate", io_zero_1 as *const () as usize);
 
     // CFHost & Darwin voucher

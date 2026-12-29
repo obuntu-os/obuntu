@@ -113,6 +113,7 @@ dependencies = [
  "obuntu-abi-objc",
  "obuntu-bridge-appkit",
  "obuntu-bridge-cg",
+ "obuntu-bridge-hid",
 ]
 
 [[package]]

@@ -562,12 +562,16 @@ impl Bus {
     }
     /// Calls a method and waits for its answer. Not for the thread that hears signals.
     pub fn call(&self, to: &str, path: &str, interface: &str, member: &str, body: Vec<Value>) -> Answer {
+        self.call_within(to, path, interface, member, body, Duration::from_secs(25))
+    }
+    /// The same for what takes long.
+    pub fn call_within(&self, to: &str, path: &str, interface: &str, member: &str, body: Vec<Value>, patience: Duration) -> Answer {
         let serial = self.serial.fetch_add(1, Ordering::Relaxed);
         let (tell, hear) = mpsc::channel();
         locked(&self.waiting).insert(serial, tell);
         let m = Message { kind: CALL, serial, to: to.into(), path: path.into(), interface: interface.into(), member: member.into(), body, ..Default::default() };
         self.send(m).map_err(|e| e.to_string())?;
-        hear.recv_timeout(Duration::from_secs(25)).unwrap_or_else(|_| {
+        hear.recv_timeout(patience).unwrap_or_else(|_| {
             locked(&self.waiting).remove(&serial);
             Err("no answer".into())
         })

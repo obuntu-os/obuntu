@@ -224,9 +224,9 @@ pub fn text_of(name: &str) -> Option<String> {
         return Some(format!("NS{n}"));
     }
     // These hold their own names, which do not look like a constant's.
-    const OWN: [&str; 14] = [
+    const OWN: [&str; 15] = [
         "NSTouchBarItemIdentifier", "NSViewAnimationFade", "NSStringTransform", "NSProcessPerformanceProfile", "NSWorkspaceLaunchConfiguration", "NSImageColorSync", "NSImageGamma",
-        "NSImageInterlaced", "NSImageProgressive", "MKLaunchOptions", "MLModel", "PHImage", "PHLivePhotoInfo", "NLTagScheme",
+        "NSImageInterlaced", "NSImageProgressive", "MKLaunchOptions", "MLModel", "NSFileSystem", "PHImage", "PHLivePhotoInfo", "NLTagScheme",
     ];
     OWN.iter().any(|o| name.starts_with(o)).then(|| name.into())
 }
