@@ -240,13 +240,29 @@ class OtherGeneratorTests(unittest.TestCase):
         self.assertTrue(s.rstrip().endswith("account requisite pam_deny.so"))
         self.assertIn("user ingroup corp-rdp", perm.gen_rdp_pam(model(rdp_login_groups=["corp-rdp"]), "#\n"))
 
-    def test_udev_only_when_every_role_is_refused(self):
-        self.assertIsNone(perm.gen_udev(model(), "#\n"))                               # user only: advisory, not kernel-level
+    def test_udev_and_media_units_per_role_and_all_refused(self):
+        # All roles allowed -> stock uaccess (no udev rule or systemd units)
+        all_ok = {r: {"camera": True, "microphone": True} for r in perm.ROLES}
+        self.assertIsNone(perm.gen_udev(model(roles=all_ok), "#\n"))
+        self.assertEqual(perm.gen_media_units(model(roles=all_ok), "#\n"), (None, None))
+
+        # Per-role (SECTION denies camera to user only, microphone stays allowed for all)
+        u_per = perm.gen_udev(model(), "#\n")
+        self.assertIn('SUBSYSTEM=="video4linux"', u_per)
+        self.assertIn('TAG-="uaccess"', u_per)
+        self.assertIn("obuntu-policy media-acl --device $devnode --kind camera", u_per)
+        self.assertNotIn("pcmC", u_per)
+        svc, pth = perm.gen_media_units(model(), "#\n")
+        self.assertIn("ExecStart=/usr/local/bin/obuntu-policy media-acl", svc)
+        self.assertIn("PathChanged=/run/systemd/seats", pth)
+
+        # Every role refused -> udev blocks both, no per-role seat watcher needed
         none = {r: {"camera": False, "microphone": False} for r in perm.ROLES}
-        u = perm.gen_udev(model(roles=none), "#\n")
-        self.assertIn('SUBSYSTEM=="video4linux"', u)
-        self.assertIn("pcmC", u)
-        self.assertIn('TAG-="uaccess"', u)
+        u_none = perm.gen_udev(model(roles=none), "#\n")
+        self.assertIn('SUBSYSTEM=="video4linux"', u_none)
+        self.assertIn("pcmC", u_none)
+        self.assertIn('TAG-="uaccess"', u_none)
+        self.assertEqual(perm.gen_media_units(model(roles=none), "#\n"), (None, None))
 
 
 class PlanApplyRollbackTests(pt.Base):
@@ -490,6 +506,110 @@ class HookTests(unittest.TestCase):
         self.assertTrue(mod.role_blocks_sharing())
         mod.requesting_app = lambda: "org.example.App"
         self.assertEqual(mod.pick([], {}), 1)
+
+
+class KernelMediaAclTests(pt.Base):
+    """Per-user / per-role kernel POSIX ACL enforcement for camera and microphone devices."""
+
+    def _setup_fake_devices(self, base: pathlib.Path):
+        dev = base / "dev"
+        (dev / "snd").mkdir(parents=True)
+        cam = dev / "video0"
+        mic = dev / "snd" / "pcmC0D0c"
+        spk = dev / "snd" / "pcmC0D0p"
+        cam.write_bytes(b"")
+        mic.write_bytes(b"")
+        spk.write_bytes(b"")
+        cam.chmod(0o600)
+        mic.chmod(0o600)
+        spk.chmod(0o600)
+        return dev, cam, mic, spk
+
+    def _write_seat(self, seats: pathlib.Path, active_uid: int | None):
+        seats.mkdir(parents=True, exist_ok=True)
+        body = "IS_SEAT0=1\n" + (f"ACTIVE_UID={active_uid}\n" if active_uid is not None else "")
+        (seats / "seat0").write_text(body)
+
+    def test_sync_media_acls_per_role_and_path_validation(self):
+        sec = {**SECTION, "roles": {
+            "admin": {"camera": True, "microphone": True},
+            "helpdesk": {"camera": False, "microphone": True},
+            "user": {"camera": False, "microphone": False},
+        }}
+        op.atomic_write(self.paths.p(perm.EFFECTIVE), perm.effective_doc(perm.normalise(sec), "Example Ltd", 1))
+        dev, cam, mic, spk = self._setup_fake_devices(self.root)
+        seats = self.root / "seats"
+        uid_map = {1000: "alice", 1001: "hank", 1002: "bob"}
+        grp_map = {"alice": [], "hank": ["CORP\\Obuntu Helpdesk"], "bob": ["Domain Users"]}
+
+        # Active seat user: alice (admin) -> gets both camera & microphone
+        self._write_seat(seats, 1000)
+        runner = FakeRunner()
+        res = perm.sync_media_acls(self.paths, seats_dir=seats, dev_root=dev,
+                                   udev_data_dir=self.root / "no-udev", runner=runner,
+                                   uid_to_name=uid_map.get, groups_for=grp_map.get, setfacl_path="setfacl")
+        self.assertEqual(res["errors"], [])
+        self.assertIn(["setfacl", "-m", "u:1000:rw", str(cam)], runner.calls)
+        self.assertIn(["setfacl", "-m", "u:1000:rw", str(mic)], runner.calls)
+        self.assertFalse(any(str(spk) in c for c in runner.calls), "playback device must never be touched")
+
+        # Seat switches to hank (helpdesk) -> camera stripped only (no grant), microphone granted
+        self._write_seat(seats, 1001)
+        runner = FakeRunner()
+        res = perm.sync_media_acls(self.paths, seats_dir=seats, dev_root=dev,
+                                   udev_data_dir=self.root / "no-udev", runner=runner,
+                                   uid_to_name=uid_map.get, groups_for=grp_map.get, setfacl_path="setfacl")
+        self.assertEqual(res["errors"], [])
+        self.assertIn(["setfacl", "-b", str(cam)], runner.calls)
+        self.assertFalse(any(c[1] == "-m" and c[-1] == str(cam) for c in runner.calls))
+        self.assertIn(["setfacl", "-m", "u:1001:rw", str(mic)], runner.calls)
+
+        # Seat switches to bob (user) -> neither camera nor microphone granted
+        self._write_seat(seats, 1002)
+        runner = FakeRunner()
+        res = perm.sync_media_acls(self.paths, seats_dir=seats, dev_root=dev,
+                                   udev_data_dir=self.root / "no-udev", runner=runner,
+                                   uid_to_name=uid_map.get, groups_for=grp_map.get, setfacl_path="setfacl")
+        self.assertEqual(res["errors"], [])
+        self.assertFalse(any(c[1] == "-m" for c in runner.calls))
+
+        # Traversal / playback / symlink paths must be refused
+        sym = dev / "video9"
+        sym.symlink_to(cam)
+        for bad_dev, kind in ((str(spk), "microphone"), (str(sym), "camera"), (str(dev / "../etc/passwd"), "camera")):
+            r_bad = perm.sync_media_acls(self.paths, device=bad_dev, kind=kind, seats_dir=seats, dev_root=dev,
+                                         udev_data_dir=self.root / "no-udev", runner=FakeRunner(),
+                                         uid_to_name=uid_map.get, groups_for=grp_map.get, setfacl_path="setfacl")
+            self.assertTrue(r_bad["errors"], f"expected refusal for {bad_dev}")
+
+    @unittest.skipUnless(shutil.which("setfacl") and shutil.which("getfacl"), "setfacl/getfacl not installed")
+    def test_real_kernel_posix_acl_roundtrip(self):
+        import os
+        me = os.getuid()
+        sec = {**SECTION, "members": {"admin": ["me_admin"], "helpdesk": []},
+               "roles": {"admin": {"camera": True}, "user": {"camera": False}}}
+        op.atomic_write(self.paths.p(perm.EFFECTIVE), perm.effective_doc(perm.normalise(sec), "Example Ltd", 2))
+        dev, cam, _, _ = self._setup_fake_devices(self.root)
+        seats = self.root / "seats"
+        self._write_seat(seats, me)
+
+        # Allowed active seat user -> real POSIX ACL grants u:<uid>:rw-
+        r1 = perm.sync_media_acls(self.paths, device=str(cam), kind="camera", seats_dir=seats, dev_root=dev,
+                                  udev_data_dir=self.root / "no-udev",
+                                  uid_to_name=lambda u: "me_admin" if u == me else None,
+                                  groups_for=lambda _u: [])
+        self.assertEqual(r1["errors"], [], r1)
+        acl1 = subprocess.check_output(["getfacl", "-n", "-p", str(cam)], text=True)
+        self.assertIn(f"user:{me}:rw-", acl1)
+
+        # Denied active seat user -> real POSIX ACL stripped cleanly back to 0600
+        r2 = perm.sync_media_acls(self.paths, device=str(cam), kind="camera", seats_dir=seats, dev_root=dev,
+                                  udev_data_dir=self.root / "no-udev",
+                                  uid_to_name=lambda u: "ordinary_user" if u == me else None,
+                                  groups_for=lambda _u: [])
+        self.assertEqual(r2["errors"], [], r2)
+        acl2 = subprocess.check_output(["getfacl", "-n", "-p", str(cam)], text=True)
+        self.assertNotIn(f"user:{me}:", acl2)
 
 
 if __name__ == "__main__":
