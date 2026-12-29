@@ -104,8 +104,8 @@ Rectangle {
     width: 288
     implicitHeight: body.implicitHeight + 10
     height: implicitHeight
-    radius: Theme.radiusMd
-    color: Theme.c.bg
+    radius: Theme.menuRadius(Theme.radiusMd)
+    color: Theme.sheetBg
     border.width: 1
     border.color: Theme.c.border
     z: 20

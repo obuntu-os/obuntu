@@ -176,9 +176,10 @@ PanelWindow {
         width: Math.min(pill.s.state === "answer" ? 640 : 560, Math.max(340, row.implicitWidth + 28))
         height: Math.max(52, msg.implicitHeight + 26)
         radius: height / 2
-        color: Theme.alpha(Theme.c.bg, 0.96)
+        color: Theme.isGlass ? Theme.panelBg : Theme.alpha(Theme.c.bg, 0.96)
         border.width: 1
         border.color: Theme.alpha(pill.tone, 0.55)
+        GlassRim {}
         opacity: pill.shown ? 1 : 0
         scale: pill.shown ? 1 : 0.96      // settles in as it fades (no scale change with reduced motion)
         Behavior on opacity { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }

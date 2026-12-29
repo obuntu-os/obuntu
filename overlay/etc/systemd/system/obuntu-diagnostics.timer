@@ -1,10 +1,11 @@
 [Unit]
-Description=Run Obuntu CE+ & System Diagnostics every 15 minutes
+Description=Run Obuntu CE+ & System Diagnostics every 30 minutes
 
 [Timer]
 # Monotonic schedule: Persistent= only applies to OnCalendar= timers, so it is not set here.
 OnBootSec=45s
-OnUnitActiveSec=15min
+OnUnitActiveSec=30min
+AccuracySec=2min
 
 [Install]
 WantedBy=timers.target
