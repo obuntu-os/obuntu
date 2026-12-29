@@ -919,7 +919,7 @@ fn dispatch_bsd_syscall(nr: u32, a: &[u64; 6], arm_ctx: Option<&mut Arm64Context
             let buf = a[4] as *mut c_void;
             let size = a[5] as c_int;
             match (callnum, flavor) {
-                (1, _) => check_i32(posix::darwin_proc_listpids(pid as u32, flavor, buf, size)),
+                (1, _) => check_i32(crate::system_more::proc_listpids(pid as u32, flavor, buf.cast(), size)),
                 // PROC_INFO_CALL_PIDINFO (2) + PROC_PIDPATHINFO (11)
                 (2, 11) => check_i32(posix::darwin_proc_pidpath(pid, buf as *mut c_char, size.max(0) as u32)),
                 (2, _) => check_i32(posix::darwin_proc_pidinfo(pid, flavor as c_int, arg, buf, size)),

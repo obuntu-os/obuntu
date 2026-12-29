@@ -726,16 +726,16 @@ extern "C-unwind" fn format_init_cgl(o: Id, _: Sel, f: *mut Format) -> Id {
     with::<FormatObject, _>(o, |x| x.0 = cgl_format_retain(f) as usize);
     o
 }
-extern "C" fn format_cgl(o: Id, _: Sel) -> P {
+extern "C-unwind" fn format_cgl(o: Id, _: Sel) -> P {
     format_in(o).cast()
 }
-extern "C" fn format_get(o: Id, _: Sel, out: *mut i32, k: i32, _screen: i32) {
+extern "C-unwind" fn format_get(o: Id, _: Sel, out: *mut i32, k: i32, _screen: i32) {
     cgl_describe(format_in(o), 0, k, out);
 }
-extern "C" fn one(_: Id, _: Sel) -> i32 {
+extern "C-unwind" fn one(_: Id, _: Sel) -> i32 {
     1
 }
-extern "C" fn first(_: Id, _: Sel) -> i32 {
+extern "C-unwind" fn first(_: Id, _: Sel) -> i32 {
     0
 }
 /// The object of each context, not kept.
@@ -763,17 +763,17 @@ extern "C-unwind" fn context_init_cgl(o: Id, _: Sel, c: *const Context) -> Id {
     known(o, c);
     o
 }
-extern "C" fn context_cgl(o: Id, _: Sel) -> P {
+extern "C-unwind" fn context_cgl(o: Id, _: Sel) -> P {
     context_in(o).cast()
 }
 extern "C-unwind" fn context_format(o: Id, _: Sel) -> Id {
     let f = cgl_format_of(context_in(o));
     objc_autorelease(send(send(class("NSOpenGLPixelFormat"), "alloc", &[]), "initWithCGLPixelFormatObj:", &[f as usize]))
 }
-extern "C" fn context_make_current(o: Id, _: Sel) {
+extern "C-unwind" fn context_make_current(o: Id, _: Sel) {
     make_current(context_in(o));
 }
-extern "C" fn context_clear_current(_: Id, _: Sel) {
+extern "C-unwind" fn context_clear_current(_: Id, _: Sel) {
     make_current(std::ptr::null());
 }
 extern "C-unwind" fn context_current(_: Id, _: Sel) -> Id {
@@ -785,7 +785,7 @@ extern "C-unwind" fn context_current(_: Id, _: Sel) -> Id {
     // A context made with CGL has an object when it is asked for one.
     o.unwrap_or_else(|| objc_autorelease(send(send(class("NSOpenGLContext"), "alloc", &[]), "initWithCGLContextObj:", &[c])))
 }
-extern "C" fn context_flush(o: Id, _: Sel) {
+extern "C-unwind" fn context_flush(o: Id, _: Sel) {
     flush(context_in(o));
 }
 extern "C-unwind" fn context_set_view(o: Id, _: Sel, v: Id) {
@@ -805,18 +805,18 @@ fn update(c: *const Context) {
         make_current(c);
     }
 }
-extern "C" fn context_update(o: Id, _: Sel) {
+extern "C-unwind" fn context_update(o: Id, _: Sel) {
     update(context_in(o));
 }
-extern "C" fn context_clear_view(o: Id, _: Sel) {
+extern "C-unwind" fn context_clear_view(o: Id, _: Sel) {
     if let Some(c) = context(context_in(o).cast()) {
         locked(&c.target).view = Weak::default();
     }
 }
-extern "C" fn context_set(o: Id, _: Sel, v: *const i32, k: isize) {
+extern "C-unwind" fn context_set(o: Id, _: Sel, v: *const i32, k: isize) {
     cgl_set(context_in(o), k as i32, v);
 }
-extern "C" fn context_get(o: Id, _: Sel, v: *mut i32, k: isize) {
+extern "C-unwind" fn context_get(o: Id, _: Sel, v: *mut i32, k: isize) {
     cgl_get(context_in(o), k as i32, v);
 }
 
@@ -838,7 +838,7 @@ extern "C-unwind" fn view_init(v: Id, _: Sel, frame: CGRect, f: Id) -> Id {
     }
     v
 }
-extern "C" fn view_set_format(v: Id, _: Sel, f: Id) {
+extern "C-unwind" fn view_set_format(v: Id, _: Sel, f: Id) {
     props::store(v, "openGLPixelFormat", props::Kind::Strong, f as u64);
 }
 extern "C-unwind" fn view_format(v: Id, _: Sel) -> Id {
@@ -878,7 +878,7 @@ extern "C-unwind" fn view_update(v: Id, _: Sel) {
     send(view_context(v, std::ptr::null()), "update", &[]);
 }
 /// For a subclass to do more in: nothing is to be done for every view.
-extern "C" fn for_subclasses(_: Id, _: Sel) {}
+extern "C-unwind" fn for_subclasses(_: Id, _: Sel) {}
 /// Gets a view with a context ready to draw, as AppKit does before each time.
 pub(crate) fn before_draw(v: Id) {
     static VIEW: OnceLock<usize> = OnceLock::new();

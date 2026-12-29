@@ -298,32 +298,12 @@ impl ContentsPixelOrder {
     }
 
     #[inline]
-    fn to_rgba_f32(self, px: &[u8]) -> [f32; 4] {
+    fn to_rgba(self, px: &[u8]) -> [u8; 4] {
         match self {
-            Self::Bgra => [
-                px[2] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-            ],
-            Self::Rgba => [
-                px[0] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-            ],
-            Self::Argb => [
-                px[1] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[3] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-            ],
-            Self::Abgr => [
-                px[3] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-            ],
+            Self::Bgra => [px[2], px[1], px[0], px[3]],
+            Self::Rgba => [px[0], px[1], px[2], px[3]],
+            Self::Argb => [px[1], px[2], px[3], px[0]],
+            Self::Abgr => [px[3], px[2], px[1], px[0]],
         }
     }
 }
@@ -558,7 +538,7 @@ pub(crate) fn contents_picture(contents: usize, ctx: &mut CGContext, dst_rect: C
         let src = unsafe { std::slice::from_raw_parts(ptr, bpr * ch as usize) };
         let mut rgba = Vec::with_capacity(cw as usize * ch as usize * 4);
         for y in 0..ch as usize {
-            rgba.extend(src[y * bpr..y * bpr + cw as usize * 4].chunks_exact(4).flat_map(|p| order.to_rgba_f32(p).map(|c| (c * 255.0).round() as u8)));
+            rgba.extend(src[y * bpr..y * bpr + cw as usize * 4].chunks_exact(4).flat_map(|p| order.to_rgba(p)));
         }
         let img = crate::types::CGImage { width: cw, height: ch, rgba };
         let cut = crate::ca_show::crop(&img, part);
@@ -586,14 +566,15 @@ pub(crate) fn contents_picture(contents: usize, ctx: &mut CGContext, dst_rect: C
         ((origin + t * extent) * count as f64).clamp(0.0, count as f64 - 1.0) as usize
     };
     let columns: Vec<usize> = (0..dw).map(|dx| sample(x0 + dx as i32, left, full_w, flip_x, part.origin.x, part.size.width, cw)).collect();
+    let mut row = vec![0u8; dw * 4];
     for dy in 0..dh {
         let sy = sample(y0 + dy as i32, top, full_h, p1y < p0y, part.origin.y, part.size.height, ch);
         let row_off = sy * bpr;
-        for (dx, &sx) in columns.iter().enumerate() {
+        for (to, &sx) in row.chunks_exact_mut(4).zip(&columns) {
             let sp = row_off + sx * 4;
-            let col = order.to_rgba_f32(&src_slice[sp..sp + 4]);
-            ctx.blend_pixel(x0 + dx as i32, y0 + dy as i32, col, 1.0);
+            to.copy_from_slice(&order.to_rgba(&src_slice[sp..sp + 4]));
         }
+        ctx.blend_row(x0, y0 + dy as i32, &row);
     }
 }
 pub(crate) fn center_of(id: usize) -> CGRect {
@@ -666,12 +647,12 @@ const ANIM_OBJECTS: [&str; 8] = ["delegate", "timingFunction", "fromValue", "toV
 
 // --- CALayer Methods ---
 
-extern "C" fn layer_class_layer(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_class_layer(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     objc_msgSend(inst, intern_sel("init"), 0, 0, 0, 0)
 }
 
-extern "C" fn layer_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let is_shape = obuntu_abi_foundation::support::is_a(obj, "CAShapeLayer");
     let black = if is_shape { crate::ca_more::black() } else { 0 };
     let new = change(obj as usize, |s| {
@@ -687,7 +668,7 @@ extern "C" fn layer_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
     obj
 }
 
-extern "C" fn layer_init_with_layer(obj: *mut c_void, _: *const c_char, src: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_init_with_layer(obj: *mut c_void, _: *const c_char, src: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut cloned = layer_state_snapshot(src as *const c_void).unwrap_or_default();
     crate::ca_more::share(&cloned);
     // What is in the other stays in it.
@@ -698,7 +679,7 @@ extern "C" fn layer_init_with_layer(obj: *mut c_void, _: *const c_char, src: usi
     obj
 }
 
-extern "C" fn layer_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let gone = store().lock().unwrap().layers.remove(&(obj as usize));
     crate::ca_show::forget(obj as usize);
     crate::ca_show::was_never_painted(obj as usize);
@@ -719,7 +700,7 @@ fn end_of_root(obj: *mut c_void) -> *mut c_void {
     let root = objc_getClass(c"NSObject".as_ptr());
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(root, intern_sel("dealloc"));
     if !root.is_null() && !f.is_null() {
-        let f: extern "C" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(f) };
+        let f: extern "C-unwind" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(f) };
         f(obj, intern_sel("dealloc"));
     }
     std::ptr::null_mut()
@@ -773,19 +754,19 @@ fn resize_sublayers(
     }
 }
 
-extern "C" fn layer_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn layer_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.frame).unwrap_or_default()
 }
 
-extern "C" fn layer_bounds(obj: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn layer_bounds(obj: *mut c_void, _: *const c_char) -> CGRect {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.bounds).unwrap_or_default()
 }
 
-extern "C" fn layer_position(obj: *mut c_void, _: *const c_char) -> CGPoint {
+extern "C-unwind" fn layer_position(obj: *mut c_void, _: *const c_char) -> CGPoint {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.position).unwrap_or_default()
 }
 
-extern "C" fn layer_anchor_point(obj: *mut c_void, _: *const c_char) -> CGPoint {
+extern "C-unwind" fn layer_anchor_point(obj: *mut c_void, _: *const c_char) -> CGPoint {
     store()
         .lock()
         .unwrap()
@@ -795,7 +776,7 @@ extern "C" fn layer_anchor_point(obj: *mut c_void, _: *const c_char) -> CGPoint 
         .unwrap_or(CGPoint { x: 0.5, y: 0.5 })
 }
 
-pub(crate) extern "C" fn layer_set_frame(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+pub(crate) extern "C-unwind" fn layer_set_frame(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     let rect = read_rect(a0, a1, a2, a3);
     crate::ca_show::implicitly(obj as usize, "position", || {
     crate::ca_show::implicitly(obj as usize, "bounds", || {
@@ -819,7 +800,7 @@ pub(crate) extern "C" fn layer_set_frame(obj: *mut c_void, _: *const c_char, a0:
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_bounds(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_bounds(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     let rect = read_rect(a0, a1, a2, a3);
     crate::ca_show::implicitly(obj as usize, "bounds", || {
 
@@ -841,7 +822,7 @@ extern "C" fn layer_set_bounds(obj: *mut c_void, _: *const c_char, a0: usize, a1
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_position(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_position(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let pt = read_point(a0, a1);
     crate::ca_show::implicitly(obj as usize, "position", || {
 
@@ -856,7 +837,7 @@ extern "C" fn layer_set_position(obj: *mut c_void, _: *const c_char, a0: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_anchor_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_anchor_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let pt = read_point(a0, a1);
     let mut s = store().lock().unwrap();
     let l = s.layers.entry(obj as usize).or_default();
@@ -868,7 +849,7 @@ extern "C" fn layer_set_anchor_point(obj: *mut c_void, _: *const c_char, a0: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_geometry_flipped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_geometry_flipped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let flipped = store()
         .lock()
         .unwrap()
@@ -879,12 +860,12 @@ extern "C" fn layer_geometry_flipped(obj: *mut c_void, _: *const c_char, _: usiz
     usize::from(flipped) as *mut c_void
 }
 
-extern "C" fn layer_set_geometry_flipped(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_geometry_flipped(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().geometry_flipped = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_autoresizing_mask(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_autoresizing_mask(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mask = store()
         .lock()
         .unwrap()
@@ -895,154 +876,154 @@ extern "C" fn layer_autoresizing_mask(obj: *mut c_void, _: *const c_char, _: usi
     mask as *mut c_void
 }
 
-extern "C" fn layer_set_autoresizing_mask(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_autoresizing_mask(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().autoresizing_mask = v as u32;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_z_position(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_z_position(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v);
     crate::ca_show::implicitly(obj as usize, "zPosition", || change(obj as usize, |s| s.z_position = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_z_position(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn layer_z_position(obj: *mut c_void, _: *const c_char) -> f64 {
     let z = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.z_position).unwrap_or(0.0);
     z
 }
 
 // The matrices travel by value: on the stack on x86_64, behind a pointer on arm64. Rust's C ABI
 // knows both, so they are declared as what they are.
-extern "C" fn layer_set_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
+extern "C-unwind" fn layer_set_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
     let new = t;
     crate::ca_show::implicitly(obj as usize, "transform", || change(obj as usize, |s| s.transform = new));
 }
 
-extern "C" fn layer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
+extern "C-unwind" fn layer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
     layer_state_snapshot(obj).map_or(CATransform3D::IDENTITY, |l| l.transform)
 }
 
-extern "C" fn layer_set_sublayer_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
+extern "C-unwind" fn layer_set_sublayer_transform(obj: *mut c_void, _: *const c_char, t: CATransform3D) {
     let new = t;
     crate::ca_show::implicitly(obj as usize, "sublayerTransform", || change(obj as usize, |s| s.sublayer_transform = new));
 }
 
-extern "C" fn layer_sublayer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
+extern "C-unwind" fn layer_sublayer_transform(obj: *mut c_void, _: *const c_char) -> CATransform3D {
     layer_state_snapshot(obj).map_or(CATransform3D::IDENTITY, |l| l.sublayer_transform)
 }
 
-extern "C" fn layer_set_affine_transform(obj: *mut c_void, _: *const c_char, m: CGAffineTransform) {
+extern "C-unwind" fn layer_set_affine_transform(obj: *mut c_void, _: *const c_char, m: CGAffineTransform) {
     let new = crate::ca_transform::CATransform3DMakeAffineTransform(m);
     crate::ca_show::implicitly(obj as usize, "transform", || change(obj as usize, |s| s.transform = new));
 }
 
-extern "C" fn layer_affine_transform(obj: *mut c_void, _: *const c_char) -> CGAffineTransform {
+extern "C-unwind" fn layer_affine_transform(obj: *mut c_void, _: *const c_char) -> CGAffineTransform {
     crate::ca_transform::CATransform3DGetAffineTransform(layer_transform(obj, std::ptr::null()))
 }
 
-extern "C" fn layer_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn layer_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
     let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.opacity).unwrap_or(1.0);
     v
 }
 
-extern "C" fn layer_set_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f32(0, v).clamp(0.0, 1.0);
     crate::ca_show::implicitly(obj as usize, "opacity", || change(obj as usize, |s| s.opacity = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_is_hidden(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let h = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.hidden).unwrap_or(false);
     usize::from(h) as *mut c_void
 }
 
-extern "C" fn layer_set_hidden(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_hidden(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().hidden = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_masks_to_bounds(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_masks_to_bounds(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let m = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.masks_to_bounds).unwrap_or(false);
     usize::from(m) as *mut c_void
 }
 
-extern "C" fn layer_set_masks_to_bounds(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_masks_to_bounds(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().masks_to_bounds = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_corner_radius(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn layer_corner_radius(obj: *mut c_void, _: *const c_char) -> f64 {
     let r = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.corner_radius).unwrap_or(0.0);
     r
 }
 
-extern "C" fn layer_set_corner_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_corner_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).max(0.0);
     crate::ca_show::implicitly(obj as usize, "cornerRadius", || change(obj as usize, |s| s.corner_radius = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_border_width(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn layer_border_width(obj: *mut c_void, _: *const c_char) -> f64 {
     let w = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.border_width).unwrap_or(0.0);
     w
 }
 
-extern "C" fn layer_set_border_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_border_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).max(0.0);
     crate::ca_show::implicitly(obj as usize, "borderWidth", || change(obj as usize, |s| s.border_width = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_border_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_border_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.border_color).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_set_border_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_border_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "borderColor", || replace_held(obj as usize, |s| &mut s.border_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_background_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_background_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.background_color).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_set_background_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_background_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "backgroundColor", || replace_held(obj as usize, |s| &mut s.background_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_shadow_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn layer_shadow_opacity(obj: *mut c_void, _: *const c_char) -> f32 {
     let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_opacity).unwrap_or(0.0);
     v
 }
 
-extern "C" fn layer_set_shadow_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_shadow_opacity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f32(0, v);
     crate::ca_show::implicitly(obj as usize, "shadowOpacity", || change(obj as usize, |s| s.shadow_opacity = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_shadow_radius(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn layer_shadow_radius(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_radius).unwrap_or(3.0);
     v
 }
 
-extern "C" fn layer_set_shadow_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_shadow_radius(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v);
     crate::ca_show::implicitly(obj as usize, "shadowRadius", || change(obj as usize, |s| s.shadow_radius = new));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_shadow_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_shadow_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shadow_color).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_set_shadow_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_shadow_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "shadowColor", || replace_held(obj as usize, |s| &mut s.shadow_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_contents(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_contents(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.contents).unwrap_or(0) as *mut c_void
 }
 
@@ -1063,6 +1044,10 @@ pub fn layer_tree_changed() {
 }
 pub(crate) fn mark_layer_tree_dirty() {
     LAYER_TREE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+    // Whoever draws may be asleep, if this is another thread's doing.
+    if !obuntu_abi_darwin::runloop::is_main_thread() {
+        obuntu_abi_darwin::runloop::cf_runloop_wake_up(obuntu_abi_darwin::runloop::cf_runloop_get_main());
+    }
 }
 
 /// Counts changes to any layer in this process, and to the pictures layers show.
@@ -1079,7 +1064,7 @@ pub fn take_layer_tree_dirty() -> bool {
     cur != prev
 }
 
-extern "C" fn layer_set_contents(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_contents(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() {
         let n = SET_CONTENTS_TRACE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if n < 5 {
@@ -1095,34 +1080,34 @@ extern "C" fn layer_set_contents(obj: *mut c_void, _: *const c_char, v: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_contents_scale(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn layer_contents_scale(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.contents_scale).unwrap_or(1.0)
 }
 
-extern "C" fn layer_set_contents_scale(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_contents_scale(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().contents_scale = read_f64(0, v).max(0.5);
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_name(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_name(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().name = extract_str(v);
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.delegate).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_set_delegate(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_delegate(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().delegate = v;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_superlayer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_superlayer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.superlayer).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_add_sublayer(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_add_sublayer(obj: *mut c_void, _: *const c_char, sub: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if sub == 0 || sub == obj as usize {
         return std::ptr::null_mut();
     }
@@ -1151,7 +1136,7 @@ extern "C" fn layer_add_sublayer(obj: *mut c_void, _: *const c_char, sub: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_insert_sublayer_at(obj: *mut c_void, _: *const c_char, sub: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_insert_sublayer_at(obj: *mut c_void, _: *const c_char, sub: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     if sub == 0 || sub == obj as usize {
         return std::ptr::null_mut();
     }
@@ -1196,26 +1181,26 @@ fn insert_beside(obj: *mut c_void, sub: usize, sibling: usize, offset: usize) ->
     layer_insert_sublayer_at(obj, std::ptr::null(), sub, index, 0, 0)
 }
 
-extern "C" fn layer_insert_sublayer_above(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_insert_sublayer_above(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
     insert_beside(obj, sub, sibling, 1)
 }
 
-extern "C" fn layer_insert_sublayer_below(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_insert_sublayer_below(obj: *mut c_void, _: *const c_char, sub: usize, sibling: usize, _: usize, _: usize) -> *mut c_void {
     insert_beside(obj, sub, sibling, 0)
 }
 
-extern "C" fn layer_contents_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn layer_contents_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.contents_rect).unwrap_or(CGRect::new(0.0, 0.0, 1.0, 1.0))
 }
 
-extern "C" fn layer_set_contents_rect(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_contents_rect(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     let rect = read_rect(a0, a1, a2, a3);
     store().lock().unwrap().layers.entry(obj as usize).or_default().contents_rect = rect;
     mark_layer_tree_dirty();
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_remove_from_superlayer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_remove_from_superlayer(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let had_parent = {
         let mut s = store().lock().unwrap();
         let parent_id = s.layers.get_mut(&(obj as usize)).map(|l| {
@@ -1242,7 +1227,7 @@ extern "C" fn layer_remove_from_superlayer(obj: *mut c_void, _: *const c_char, _
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_add_animation(obj: *mut c_void, _: *const c_char, anim: usize, key: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_add_animation(obj: *mut c_void, _: *const c_char, anim: usize, key: usize, _: usize, _: usize) -> *mut c_void {
     if anim == 0 {
         return std::ptr::null_mut();
     }
@@ -1259,7 +1244,7 @@ extern "C" fn layer_add_animation(obj: *mut c_void, _: *const c_char, anim: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_animation_for_key(obj: *mut c_void, _: *const c_char, key: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_animation_for_key(obj: *mut c_void, _: *const c_char, key: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let k = extract_str(key);
     if !crate::ca_show::keys(obj as usize).contains(&k) {
         return std::ptr::null_mut();
@@ -1267,7 +1252,7 @@ extern "C" fn layer_animation_for_key(obj: *mut c_void, _: *const c_char, key: u
     store().lock().unwrap().layers.get(&(obj as usize)).and_then(|l| l.animations.get(&k).copied()).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_remove_animation(obj: *mut c_void, _: *const c_char, key: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_remove_animation(obj: *mut c_void, _: *const c_char, key: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let k = extract_str(key);
     crate::ca_show::remove(obj as usize, Some(&k));
     if let Some(a) = change(obj as usize, |s| s.animations.remove(&k)) {
@@ -1276,7 +1261,7 @@ extern "C" fn layer_remove_animation(obj: *mut c_void, _: *const c_char, key: us
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_remove_all_animations(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_remove_all_animations(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::remove(obj as usize, None);
     for (_, a) in change(obj as usize, |s| std::mem::take(&mut s.animations)) {
         objc_release(a as *mut c_void);
@@ -1284,63 +1269,63 @@ extern "C" fn layer_remove_all_animations(obj: *mut c_void, _: *const c_char, _:
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_needs_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_needs_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().needs_display = true;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_set_needs_layout(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_set_needs_layout(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().needs_layout = true;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_display_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_display_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().needs_display = false;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_layout_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_layout_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().needs_layout = false;
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_self_ret(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn layer_self_ret(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obj
 }
 
 // --- CAMetalLayer Methods ---
 
-extern "C" fn metal_device(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_device(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.metal_device).unwrap_or(0) as *mut c_void
 }
-extern "C" fn metal_set_device(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_device(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().metal_device = v;
     std::ptr::null_mut()
 }
-extern "C" fn metal_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_pixel_format(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.pixel_format as usize).unwrap_or(80) as *mut c_void
 }
-extern "C" fn metal_set_pixel_format(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_pixel_format(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().pixel_format = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn metal_fb_only(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_fb_only(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.framebuffer_only).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn metal_set_fb_only(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_fb_only(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().framebuffer_only = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn metal_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_drawable_size(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let pt = read_point(a0, a1);
     store().lock().unwrap().layers.entry(obj as usize).or_default().drawable_size =
         CGSize { width: pt.x.max(1.0), height: pt.y.max(1.0) };
     std::ptr::null_mut()
 }
-extern "C" fn metal_colorspace(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn metal_colorspace(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.colorspace).unwrap_or(0) as *mut c_void
 }
-extern "C" fn metal_set_colorspace(obj: *mut c_void, _: *const c_char, space: *mut c_void) {
+extern "C-unwind" fn metal_set_colorspace(obj: *mut c_void, _: *const c_char, space: *mut c_void) {
     if !space.is_null() {
         crate::cg_drawing::cg_color_space_retain(space);
     }
@@ -1349,131 +1334,131 @@ extern "C" fn metal_set_colorspace(obj: *mut c_void, _: *const c_char, space: *m
         crate::cg_color_space_release(old as *mut c_void);
     }
 }
-extern "C" fn metal_allows_timeout(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn metal_allows_timeout(obj: *mut c_void, _: *const c_char) -> bool {
     store().lock().unwrap().layers.get(&(obj as usize)).is_none_or(|l| l.allows_next_drawable_timeout)
 }
-extern "C" fn metal_set_allows_timeout(obj: *mut c_void, _: *const c_char, v: bool) {
+extern "C-unwind" fn metal_set_allows_timeout(obj: *mut c_void, _: *const c_char, v: bool) {
     store().lock().unwrap().layers.entry(obj as usize).or_default().allows_next_drawable_timeout = v;
 }
-extern "C" fn metal_presents_tx(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_presents_tx(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.presents_with_transaction).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn metal_set_presents_tx(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_presents_tx(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().presents_with_transaction = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn metal_max_drawables(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_max_drawables(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.maximum_drawable_count).unwrap_or(3) as *mut c_void
 }
-extern "C" fn metal_set_max_drawables(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_max_drawables(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().maximum_drawable_count = v.clamp(2, 3);
     std::ptr::null_mut()
 }
-extern "C" fn metal_display_sync(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_display_sync(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.display_sync_enabled).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn metal_set_display_sync(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn metal_set_display_sync(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().display_sync_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
 
 // --- CAShapeLayer Methods ---
 
-extern "C" fn shape_path(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_path(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.shape_path).unwrap_or(0) as *mut c_void
 }
-extern "C" fn shape_set_path(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_path(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     replace_held(obj as usize, |s| &mut s.shape_path, v, crate::ca_more::Held::Path);
     std::ptr::null_mut()
 }
-extern "C" fn shape_fill_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_fill_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.fill_color).unwrap_or(0) as *mut c_void
 }
-extern "C" fn shape_set_fill_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_fill_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "fillColor", || replace_held(obj as usize, |s| &mut s.fill_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
-extern "C" fn shape_stroke_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_stroke_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_color).unwrap_or(0) as *mut c_void
 }
-extern "C" fn shape_set_stroke_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_stroke_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "strokeColor", || replace_held(obj as usize, |s| &mut s.stroke_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
-extern "C" fn shape_line_width(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn shape_line_width(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.line_width).unwrap_or(1.0)
 }
-extern "C" fn shape_set_line_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_line_width(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).max(0.0);
     crate::ca_show::implicitly(obj as usize, "lineWidth", || change(obj as usize, |s| s.line_width = new));
     std::ptr::null_mut()
 }
-extern "C" fn shape_stroke_start(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn shape_stroke_start(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_start).unwrap_or(0.0)
 }
-extern "C" fn shape_set_stroke_start(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_stroke_start(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).clamp(0.0, 1.0);
     crate::ca_show::implicitly(obj as usize, "strokeStart", || change(obj as usize, |s| s.stroke_start = new));
     std::ptr::null_mut()
 }
-extern "C" fn shape_stroke_end(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn shape_stroke_end(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.stroke_end).unwrap_or(1.0)
 }
-extern "C" fn shape_set_stroke_end(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_stroke_end(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).clamp(0.0, 1.0);
     crate::ca_show::implicitly(obj as usize, "strokeEnd", || change(obj as usize, |s| s.stroke_end = new));
     std::ptr::null_mut()
 }
-extern "C" fn shape_set_line_cap(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_line_cap(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().line_cap = extract_str(v);
     std::ptr::null_mut()
 }
-extern "C" fn shape_set_line_join(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_line_join(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().line_join = extract_str(v);
     std::ptr::null_mut()
 }
-extern "C" fn shape_set_fill_rule(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn shape_set_fill_rule(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().fill_rule = extract_str(v);
     std::ptr::null_mut()
 }
 
 // --- CAGradientLayer Methods ---
 
-extern "C" fn grad_colors(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_colors(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.gradient_colors).unwrap_or(0) as *mut c_void
 }
-extern "C" fn grad_set_colors(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_set_colors(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "colors", || replace_held(obj as usize, |s| &mut s.gradient_colors, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
-extern "C" fn grad_locations(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_locations(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.gradient_locations).unwrap_or(0) as *mut c_void
 }
-extern "C" fn grad_set_locations(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_set_locations(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "locations", || replace_held(obj as usize, |s| &mut s.gradient_locations, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
-extern "C" fn grad_set_start_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_set_start_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_point(a0, a1);
     crate::ca_show::implicitly(obj as usize, "startPoint", || change(obj as usize, |s| s.start_point = new));
     std::ptr::null_mut()
 }
-extern "C" fn grad_set_end_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_set_end_point(obj: *mut c_void, _: *const c_char, a0: usize, a1: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_point(a0, a1);
     crate::ca_show::implicitly(obj as usize, "endPoint", || change(obj as usize, |s| s.end_point = new));
     std::ptr::null_mut()
 }
-extern "C" fn grad_set_type(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grad_set_type(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().gradient_type = extract_str(v);
     std::ptr::null_mut()
 }
 
 // --- CATextLayer Methods ---
 
-extern "C" fn text_string(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_string(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.text_string_obj).unwrap_or(0) as *mut c_void
 }
-extern "C" fn text_set_string(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_string(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     use obuntu_abi_foundation::support::{is_a, send};
     let is_object = obuntu_abi_objc::runtime::is_objc_object(v as *const c_void);
     let text = if is_object && is_a(v as *mut c_void, "NSAttributedString") { extract_str(send(v as *mut c_void, "string", &[]) as usize) } else { extract_str(v) };
@@ -1484,40 +1469,40 @@ extern "C" fn text_set_string(obj: *mut c_void, _: *const c_char, v: usize, _: u
     change(obj as usize, |s| s.text_string = text);
     std::ptr::null_mut()
 }
-extern "C" fn text_font(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_font(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.text_font).unwrap_or(0) as *mut c_void
 }
-extern "C" fn text_set_font(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_font(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     replace_held(obj as usize, |s| &mut s.text_font, v, crate::ca_more::Held::Color);
     std::ptr::null_mut()
 }
-extern "C" fn text_font_size(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn text_font_size(obj: *mut c_void, _: *const c_char) -> f64 {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.font_size).unwrap_or(36.0)
 }
-extern "C" fn text_set_font_size(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_font_size(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let new = read_f64(0, v).max(1.0);
     crate::ca_show::implicitly(obj as usize, "fontSize", || change(obj as usize, |s| s.font_size = new));
     std::ptr::null_mut()
 }
-extern "C" fn text_fg_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_fg_color(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.foreground_color).unwrap_or(0) as *mut c_void
 }
-extern "C" fn text_set_fg_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_fg_color(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::ca_show::implicitly(obj as usize, "foregroundColor", || replace_held(obj as usize, |s| &mut s.foreground_color, v, crate::ca_more::Held::Color));
     std::ptr::null_mut()
 }
-extern "C" fn text_is_wrapped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_is_wrapped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.wrapped).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn text_set_wrapped(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_wrapped(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().wrapped = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn text_set_alignment(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_alignment(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().alignment_mode = extract_str(v);
     std::ptr::null_mut()
 }
-extern "C" fn text_set_truncation(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn text_set_truncation(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().layers.entry(obj as usize).or_default().truncation_mode = extract_str(v);
     std::ptr::null_mut()
 }
@@ -1535,11 +1520,11 @@ fn hold(obj: *mut c_void, key: &'static str, v: usize) {
         crate::ca_more::keep(v);
     }
 }
-extern "C" fn held<const K: usize>(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn held<const K: usize>(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     const KEYS: [&str; 7] = ["delegate", "timingFunction", "values", "timingFunctions", "animations", "keyTimes", "byValue"];
     obuntu_abi_foundation::props::load(obj, KEYS[K]) as *mut c_void
 }
-extern "C" fn anim_words<const K: usize>(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn anim_words<const K: usize>(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let k = animation_state_snapshot(obj);
     let said = match (K, &k) {
         (0, Some(k)) => k.base().fill_mode.clone(),
@@ -1551,7 +1536,7 @@ extern "C" fn anim_words<const K: usize>(obj: *mut c_void, _: *const c_char) -> 
     };
     obuntu_abi_foundation::support::text(&said)
 }
-extern "C" fn kf_path(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn kf_path(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     match animation_state_snapshot(obj) {
         Some(ObjCAnimKind::Keyframe(k)) => k.path as *mut c_void,
         _ => std::ptr::null_mut(),
@@ -1572,7 +1557,7 @@ fn default_anim_for_class(cls: *const ObjcClass) -> ObjCAnimKind {
     }
 }
 
-extern "C" fn anim_class_animation(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_class_animation(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     if !inst.is_null() {
         let kind = default_anim_for_class(cls as *const ObjcClass);
@@ -1581,7 +1566,7 @@ extern "C" fn anim_class_animation(cls: *mut c_void, _: *const c_char, _: usize,
     inst
 }
 
-extern "C" fn anim_with_key_path(cls: *mut c_void, _: *const c_char, kp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_with_key_path(cls: *mut c_void, _: *const c_char, kp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = anim_class_animation(cls, std::ptr::null(), 0, 0, 0, 0);
     let key = extract_str(kp);
     if !inst.is_null() {
@@ -1597,22 +1582,22 @@ extern "C" fn anim_with_key_path(cls: *mut c_void, _: *const c_char, kp: usize, 
     inst
 }
 
-extern "C" fn anim_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     store().lock().unwrap().anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls));
     obj
 }
 
-extern "C" fn anim_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().anims.remove(&(obj as usize));
     end_of_root(obj)
 }
 
-extern "C" fn anim_duration(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn anim_duration(obj: *mut c_void, _: *const c_char) -> f64 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().duration).unwrap_or(0.25);
     d
 }
-extern "C" fn anim_set_duration(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_duration(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = read_f64(0, v).to_bits() as usize;
     obuntu_abi_foundation::props::store(obj, "durationSet", obuntu_abi_foundation::props::Kind::Int, 1);
     let cls = object_getClass(obj);
@@ -1620,62 +1605,62 @@ extern "C" fn anim_set_duration(obj: *mut c_void, _: *const c_char, v: usize, _:
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().duration = read_f64(0, v).max(0.0);
     std::ptr::null_mut()
 }
-extern "C" fn anim_begin_time(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn anim_begin_time(obj: *mut c_void, _: *const c_char) -> f64 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().begin_time).unwrap_or(0.0);
     d
 }
-extern "C" fn anim_set_begin_time(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_begin_time(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().begin_time = read_f64(0, v);
     std::ptr::null_mut()
 }
-extern "C" fn anim_speed(obj: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn anim_speed(obj: *mut c_void, _: *const c_char) -> f32 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().speed).unwrap_or(1.0);
     d
 }
-extern "C" fn anim_set_speed(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_speed(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().speed = read_f32(0, v);
     std::ptr::null_mut()
 }
-extern "C" fn anim_repeat_count(obj: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn anim_repeat_count(obj: *mut c_void, _: *const c_char) -> f32 {
     let d = store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().repeat_count).unwrap_or(0.0);
     d
 }
-extern "C" fn anim_set_repeat_count(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_repeat_count(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().repeat_count = read_f32(0, v);
     std::ptr::null_mut()
 }
-extern "C" fn anim_autoreverses(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_autoreverses(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().autoreverses).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn anim_set_autoreverses(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_autoreverses(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().autoreverses = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn anim_set_fill_mode(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_fill_mode(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let fm = extract_str(v);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().fill_mode = fm;
     std::ptr::null_mut()
 }
-extern "C" fn anim_is_removed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_is_removed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(store().lock().unwrap().anims.get(&(obj as usize)).map(|a| a.base().removed_on_completion).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn anim_set_removed(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_removed(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
     s.anims.entry(obj as usize).or_insert_with(|| default_anim_for_class(cls)).base_mut().removed_on_completion = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn anim_set_timing_fn(obj: *mut c_void, _: *const c_char, tf_obj: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_timing_fn(obj: *mut c_void, _: *const c_char, tf_obj: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "timingFunction", tf_obj);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1684,7 +1669,7 @@ extern "C" fn anim_set_timing_fn(obj: *mut c_void, _: *const c_char, tf_obj: usi
     }
     std::ptr::null_mut()
 }
-extern "C" fn anim_set_delegate(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn anim_set_delegate(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "delegate", v);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1692,7 +1677,7 @@ extern "C" fn anim_set_delegate(obj: *mut c_void, _: *const c_char, v: usize, _:
     std::ptr::null_mut()
 }
 
-extern "C" fn prop_set_key_path(obj: *mut c_void, _: *const c_char, kp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn prop_set_key_path(obj: *mut c_void, _: *const c_char, kp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let key = extract_str(kp);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1705,7 +1690,7 @@ extern "C" fn prop_set_key_path(obj: *mut c_void, _: *const c_char, kp: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn basic_set_from(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn basic_set_from(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "fromValue", v);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1717,7 +1702,7 @@ extern "C" fn basic_set_from(obj: *mut c_void, _: *const c_char, v: usize, _: us
     }
     std::ptr::null_mut()
 }
-extern "C" fn basic_from(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn basic_from(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap();
     match s.anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Basic(b)) => match b.from_value { Some(AnimValue::RawObj(p)) => p as *mut c_void, _ => std::ptr::null_mut() },
@@ -1725,7 +1710,7 @@ extern "C" fn basic_from(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
         _ => std::ptr::null_mut(),
     }
 }
-extern "C" fn basic_set_to(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn basic_set_to(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "toValue", v);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1737,7 +1722,7 @@ extern "C" fn basic_set_to(obj: *mut c_void, _: *const c_char, v: usize, _: usiz
     }
     std::ptr::null_mut()
 }
-extern "C" fn basic_to(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn basic_to(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = store().lock().unwrap();
     match s.anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Basic(b)) => match b.to_value { Some(AnimValue::RawObj(p)) => p as *mut c_void, _ => std::ptr::null_mut() },
@@ -1745,7 +1730,7 @@ extern "C" fn basic_to(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _
         _ => std::ptr::null_mut(),
     }
 }
-extern "C" fn basic_set_by(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn basic_set_by(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "byValue", v);
     let cls = object_getClass(obj);
     let mut s = store().lock().unwrap();
@@ -1760,63 +1745,63 @@ extern "C" fn basic_set_by(obj: *mut c_void, _: *const c_char, v: usize, _: usiz
 
 // --- CASpringAnimation Methods ---
 
-extern "C" fn spring_mass(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn spring_mass(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.mass,
         _ => 1.0,
     };
     v
 }
-extern "C" fn spring_set_mass(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn spring_set_mass(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
     if let ObjCAnimKind::Spring(sp) = s.anims.entry(obj as usize).or_insert_with(|| ObjCAnimKind::Spring(CASpringAnimation::default())) {
         sp.mass = read_f64(0, v).max(1e-6);
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_stiffness(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn spring_stiffness(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.stiffness,
         _ => 100.0,
     };
     v
 }
-extern "C" fn spring_set_stiffness(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn spring_set_stiffness(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
     if let ObjCAnimKind::Spring(sp) = s.anims.entry(obj as usize).or_insert_with(|| ObjCAnimKind::Spring(CASpringAnimation::default())) {
         sp.stiffness = read_f64(0, v).max(1e-6);
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_damping(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn spring_damping(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.damping,
         _ => 10.0,
     };
     v
 }
-extern "C" fn spring_set_damping(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn spring_set_damping(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
     if let ObjCAnimKind::Spring(sp) = s.anims.entry(obj as usize).or_insert_with(|| ObjCAnimKind::Spring(CASpringAnimation::default())) {
         sp.damping = read_f64(0, v).max(0.0);
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_velocity(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn spring_velocity(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.initial_velocity,
         _ => 0.0,
     };
     v
 }
-extern "C" fn spring_set_velocity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn spring_set_velocity(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut s = store().lock().unwrap();
     if let ObjCAnimKind::Spring(sp) = s.anims.entry(obj as usize).or_insert_with(|| ObjCAnimKind::Spring(CASpringAnimation::default())) {
         sp.initial_velocity = read_f64(0, v);
     }
     std::ptr::null_mut()
 }
-extern "C" fn spring_settling_duration(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn spring_settling_duration(obj: *mut c_void, _: *const c_char) -> f64 {
     let v = match store().lock().unwrap().anims.get(&(obj as usize)) {
         Some(ObjCAnimKind::Spring(sp)) => sp.settling_duration(),
         _ => CASpringAnimation::default().settling_duration(),
@@ -1826,7 +1811,7 @@ extern "C" fn spring_settling_duration(obj: *mut c_void, _: *const c_char) -> f6
 
 // --- CAKeyframeAnimation & CAAnimationGroup Methods ---
 
-extern "C" fn kf_set_values(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn kf_set_values(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "values", arr);
     let mut vals = Vec::new();
     if arr != 0 && obuntu_abi_objc::runtime::is_objc_object(arr as *const c_void) {
@@ -1844,7 +1829,7 @@ extern "C" fn kf_set_values(obj: *mut c_void, _: *const c_char, arr: usize, _: u
     }
     std::ptr::null_mut()
 }
-extern "C" fn kf_set_key_times(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn kf_set_key_times(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "keyTimes", arr);
     let mut times = Vec::new();
     if arr != 0 && obuntu_abi_objc::runtime::is_objc_object(arr as *const c_void) {
@@ -1863,7 +1848,7 @@ extern "C" fn kf_set_key_times(obj: *mut c_void, _: *const c_char, arr: usize, _
     }
     std::ptr::null_mut()
 }
-extern "C" fn kf_set_timing_fns(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn kf_set_timing_fns(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "timingFunctions", arr);
     let mut fns = Vec::new();
     let mut s = store().lock().unwrap();
@@ -1881,7 +1866,7 @@ extern "C" fn kf_set_timing_fns(obj: *mut c_void, _: *const c_char, arr: usize, 
     }
     std::ptr::null_mut()
 }
-extern "C" fn kf_set_path(obj: *mut c_void, _: *const c_char, p: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn kf_set_path(obj: *mut c_void, _: *const c_char, p: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if p >= 0x1000 {
         crate::cg_path::cg_path_retain(p as *mut c_void);
     }
@@ -1891,7 +1876,7 @@ extern "C" fn kf_set_path(obj: *mut c_void, _: *const c_char, p: usize, _: usize
     }
     std::ptr::null_mut()
 }
-extern "C" fn kf_set_calc_mode(obj: *mut c_void, _: *const c_char, m: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn kf_set_calc_mode(obj: *mut c_void, _: *const c_char, m: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mode = extract_str(m);
     let mut s = store().lock().unwrap();
     if let ObjCAnimKind::Keyframe(kf) = s.anims.entry(obj as usize).or_insert_with(|| ObjCAnimKind::Keyframe(CAKeyframeAnimation::default())) {
@@ -1899,7 +1884,7 @@ extern "C" fn kf_set_calc_mode(obj: *mut c_void, _: *const c_char, m: usize, _: 
     }
     std::ptr::null_mut()
 }
-extern "C" fn grp_set_animations(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn grp_set_animations(obj: *mut c_void, _: *const c_char, arr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     hold(obj, "animations", arr);
     let mut list = Vec::new();
     if arr != 0 && obuntu_abi_objc::runtime::is_objc_object(arr as *const c_void) {
@@ -1920,13 +1905,13 @@ extern "C" fn grp_set_animations(obj: *mut c_void, _: *const c_char, arr: usize,
 
 // --- CATransaction ObjC Class Methods ---
 
-extern "C" fn tx_begin(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_begin(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::begin();
     std::ptr::null_mut()
 }
 /// The completion block runs on the main queue once the last animation that began in the
 /// transaction has ended; at once if there was none.
-extern "C" fn tx_commit(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_commit(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let done = CATransaction::done();
     let blk = CATransaction::commit();
     if let Some(d) = done {
@@ -1935,43 +1920,43 @@ extern "C" fn tx_commit(_: *mut c_void, _: *const c_char, _: usize, _: usize, _:
     std::ptr::null_mut()
 }
 
-extern "C" fn tx_add_commit_handler(_: *mut c_void, _: *const c_char, blk: *mut c_void, phase: i64) {
+extern "C-unwind" fn tx_add_commit_handler(_: *mut c_void, _: *const c_char, blk: *mut c_void, phase: i64) {
     if blk.is_null() {
         return;
     }
     CATransaction::add_commit_handler(obuntu_abi_objc::blocks::block_copy(blk) as usize, phase);
 }
-extern "C" fn tx_flush(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_flush(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::flush();
     std::ptr::null_mut()
 }
-extern "C" fn tx_duration(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn tx_duration(_: *mut c_void, _: *const c_char) -> f64 {
     CATransaction::animation_duration()
 }
-extern "C" fn tx_set_duration(_: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_set_duration(_: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::set_animation_duration(read_f64(0, v));
     std::ptr::null_mut()
 }
-extern "C" fn tx_disable_actions(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_disable_actions(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(CATransaction::disable_actions()) as *mut c_void
 }
-extern "C" fn tx_set_disable_actions(_: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_set_disable_actions(_: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::set_disable_actions((v & 0xff) != 0);
     std::ptr::null_mut()
 }
-extern "C" fn tx_set_timing_fn(_: *mut c_void, _: *const c_char, tf_obj: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_set_timing_fn(_: *mut c_void, _: *const c_char, tf_obj: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let tf = store().lock().unwrap().timing_fns.get(&tf_obj).copied();
     CATransaction::set_animation_timing_function(tf);
     CATransaction::set_other("timing function object", tf_obj);
     std::ptr::null_mut()
 }
-extern "C" fn tx_timing_fn(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn tx_timing_fn(_: *mut c_void, _: *const c_char) -> *mut c_void {
     CATransaction::other("timing function object") as *mut c_void
 }
-extern "C" fn tx_completion_block(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_completion_block(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CATransaction::completion_block() as *mut c_void
 }
-extern "C" fn tx_set_completion_block(_: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tx_set_completion_block(_: *mut c_void, _: *const c_char, blk: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let old = CATransaction::completion_block();
     let copy = if blk != 0 { obuntu_abi_objc::blocks::block_copy(blk as *const c_void) as usize } else { 0 };
     CATransaction::set_completion_block(copy);
@@ -1983,7 +1968,7 @@ extern "C" fn tx_set_completion_block(_: *mut c_void, _: *const c_char, blk: usi
 
 // --- CAMediaTimingFunction ObjC Class Methods ---
 
-extern "C" fn tf_with_name(cls: *mut c_void, _: *const c_char, name_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tf_with_name(cls: *mut c_void, _: *const c_char, name_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let name = extract_str(name_ptr);
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     if !inst.is_null() {
@@ -1992,7 +1977,7 @@ extern "C" fn tf_with_name(cls: *mut c_void, _: *const c_char, name_ptr: usize, 
     inst
 }
 
-extern "C" fn tf_with_control_points(
+extern "C-unwind" fn tf_with_control_points(
     cls: *mut c_void,
     _: *const c_char,
     c1x: usize,
@@ -2013,7 +1998,7 @@ extern "C" fn tf_with_control_points(
     inst
 }
 
-extern "C" fn tf_init_control_points(
+extern "C-unwind" fn tf_init_control_points(
     obj: *mut c_void,
     _: *const c_char,
     c1x: usize,
@@ -2031,7 +2016,7 @@ extern "C" fn tf_init_control_points(
     obj
 }
 
-extern "C" fn tf_get_control_point(obj: *mut c_void, _: *const c_char, idx: usize, out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tf_get_control_point(obj: *mut c_void, _: *const c_char, idx: usize, out: usize, _: usize, _: usize) -> *mut c_void {
     if out >= 0x1000 {
         let tf = store().lock().unwrap().timing_fns.get(&(obj as usize)).copied().unwrap_or_default();
         let (x, y) = tf.control_point(idx);
@@ -2044,7 +2029,7 @@ extern "C" fn tf_get_control_point(obj: *mut c_void, _: *const c_char, idx: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn tf_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn tf_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().timing_fns.remove(&(obj as usize));
     std::ptr::null_mut()
 }
@@ -2095,7 +2080,7 @@ fn reg_class(
     cls as *const ObjcClass
 }
 
-extern "C" fn layer_sublayers(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn layer_sublayers(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let subs: Vec<*mut c_void> = store()
         .lock()
         .unwrap()
@@ -2110,7 +2095,7 @@ extern "C" fn layer_sublayers(obj: *mut c_void, _: *const c_char) -> *mut c_void
 }
 
 /// `-setSublayers:` removes the current sublayers and adds the new ones in order.
-extern "C" fn layer_set_sublayers(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
+extern "C-unwind" fn layer_set_sublayers(obj: *mut c_void, _: *const c_char, arr: *mut c_void) {
     let old: Vec<usize> = store().lock().unwrap().layers.get(&(obj as usize)).map(|l| l.sublayers.clone()).unwrap_or_default();
     for sub in old {
         layer_remove_from_superlayer(sub as *mut c_void, std::ptr::null(), 0, 0, 0, 0);
@@ -2533,8 +2518,8 @@ mod transform_tests {
     #[test]
     fn matrices_arrive_by_value() {
         let layer = objc_msgSend(init_quartzcore_classes().ca_layer as *mut c_void, intern_sel("layer"), 0, 0, 0, 0);
-        type Set3D = extern "C" fn(*mut c_void, *const c_char, CATransform3D);
-        type SetAffine = extern "C" fn(*mut c_void, *const c_char, CGAffineTransform);
+        type Set3D = extern "C-unwind" fn(*mut c_void, *const c_char, CATransform3D);
+        type SetAffine = extern "C-unwind" fn(*mut c_void, *const c_char, CGAffineTransform);
         let send = obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const c_void;
         let set3d: Set3D = unsafe { std::mem::transmute(send) };
         let set_affine: SetAffine = unsafe { std::mem::transmute(send) };

@@ -36,6 +36,7 @@ dynlib! { "libssl.so.3";
     fn SSL_get0_param(ssl: P) -> P;
     fn SSL_do_handshake(ssl: P) -> c_int;
     fn SSL_read(ssl: P, buffer: *mut u8, length: c_int) -> c_int;
+    fn SSL_pending(ssl: P) -> c_int;
     fn SSL_write(ssl: P, buffer: *const u8, length: c_int) -> c_int;
     fn SSL_shutdown(ssl: P) -> c_int;
     fn SSL_get_error(ssl: P, result: c_int) -> c_int;
@@ -893,4 +894,11 @@ pub extern "C" fn ssl_set_diffie_hellman_params(context: CFRef, from: *const u8,
         ossl::ERR_clear_error();
         if used { status::SUCCESS } else { status::PARAM }
     }
+}
+
+pub extern "C" fn ssl_get_buffered_read_size(context: CFRef, buf_size: *mut usize) -> i32 {
+    let Some(s) = session(context).filter(|_| !buf_size.is_null()) else { return status::PARAM };
+    let pending = unsafe { SSL_pending(s.ssl) };
+    unsafe { *buf_size = pending.max(0) as usize };
+    status::SUCCESS
 }

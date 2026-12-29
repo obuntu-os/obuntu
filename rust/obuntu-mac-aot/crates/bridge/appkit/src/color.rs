@@ -96,13 +96,13 @@ fn make_themed(dark: [f32; 4], light: [f32; 4]) -> *mut c_void {
     let mut all = ALL.get_or_init(Default::default).lock().unwrap();
     *all.entry(key).or_insert_with(|| dynamic(Dynamic::Pair(dark, light)) as usize) as *mut c_void
 }
-extern "C" fn color_provided(_: *mut c_void, _: *const c_char, _name: *mut c_void, block: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn color_provided(_: *mut c_void, _: *const c_char, _name: *mut c_void, block: *mut c_void) -> *mut c_void {
     dynamic(Dynamic::Asked(keep_block(block)))
 }
 
 // --- Explicit constructors ---
 
-extern "C" fn color_rgba(
+extern "C-unwind" fn color_rgba(
     _cls: *mut c_void,
     _sel: *const c_char,
     r: f64,
@@ -116,13 +116,13 @@ extern "C" fn color_rgba(
     make_color(pick(r, 1.0), pick(g, 1.0), pick(b, 1.0), pick(a, 1.0))
 }
 
-extern "C" fn color_white_alpha(_cls: *mut c_void, _sel: *const c_char, w: f64, a: f64) -> *mut c_void {
+extern "C-unwind" fn color_white_alpha(_cls: *mut c_void, _sel: *const c_char, w: f64, a: f64) -> *mut c_void {
     let wf = if w.is_finite() { w.clamp(0.0, 1.0) as f32 } else { 0.5 };
     let af = if a.is_finite() { a.clamp(0.0, 1.0) as f32 } else { 1.0 };
     make_color(wf, wf, wf, af)
 }
 
-extern "C" fn color_hsba(
+extern "C-unwind" fn color_hsba(
     _cls: *mut c_void,
     _sel: *const c_char,
     h: f64,
@@ -148,7 +148,7 @@ extern "C" fn color_hsba(
     make_color((r1 + m) as f32, (g1 + m) as f32, (b1 + m) as f32, af)
 }
 
-extern "C" fn color_with_cg_color(_cls: *mut c_void, _sel: *const c_char, cg: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn color_with_cg_color(_cls: *mut c_void, _sel: *const c_char, cg: *mut c_void) -> *mut c_void {
     if (cg as usize) > 0x1000 {
         let c = unsafe { &*(cg as *const obuntu_bridge_cg::CGColor) };
         return make_color(c.r, c.g, c.b, c.a);
@@ -158,126 +158,126 @@ extern "C" fn color_with_cg_color(_cls: *mut c_void, _sel: *const c_char, cg: *m
 
 // --- Basic & semantic control/text/label colors ---
 
-extern "C" fn color_white(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 1.0, 1.0) }
-extern "C" fn color_black(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 1.0) }
-extern "C" fn color_clear(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 0.0) }
-extern "C" fn color_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.0, 0.0, 1.0) }
-extern "C" fn color_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 1.0, 0.0, 1.0) }
-extern "C" fn color_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 1.0, 1.0) }
-extern "C" fn color_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.5, 0.5, 0.5, 1.0) }
-extern "C" fn color_dark_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.33, 0.33, 0.33, 1.0) }
-extern "C" fn color_light_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.67, 0.67, 0.67, 1.0) }
-extern "C" fn color_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 0.0, 1.0) }
-extern "C" fn color_orange(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.50, 0.0, 1.0) }
-extern "C" fn color_purple(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.50, 0.0, 0.50, 1.0) }
-extern "C" fn color_brown(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.60, 0.40, 0.20, 1.0) }
-extern "C" fn color_cyan(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 1.0, 1.0, 1.0) }
-extern "C" fn color_magenta(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.0, 1.0, 1.0) }
+extern "C-unwind" fn color_white(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 1.0, 1.0) }
+extern "C-unwind" fn color_black(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 1.0) }
+extern "C-unwind" fn color_clear(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 0.0, 0.0) }
+extern "C-unwind" fn color_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.0, 0.0, 1.0) }
+extern "C-unwind" fn color_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 1.0, 0.0, 1.0) }
+extern "C-unwind" fn color_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 0.0, 1.0, 1.0) }
+extern "C-unwind" fn color_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.5, 0.5, 0.5, 1.0) }
+extern "C-unwind" fn color_dark_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.33, 0.33, 0.33, 1.0) }
+extern "C-unwind" fn color_light_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.67, 0.67, 0.67, 1.0) }
+extern "C-unwind" fn color_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 1.0, 0.0, 1.0) }
+extern "C-unwind" fn color_orange(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.50, 0.0, 1.0) }
+extern "C-unwind" fn color_purple(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.50, 0.0, 0.50, 1.0) }
+extern "C-unwind" fn color_brown(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.60, 0.40, 0.20, 1.0) }
+extern "C-unwind" fn color_cyan(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(0.0, 1.0, 1.0, 1.0) }
+extern "C-unwind" fn color_magenta(_: *mut c_void, _: *const c_char) -> *mut c_void { make_color(1.0, 0.0, 1.0, 1.0) }
 
-extern "C" fn color_window_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_window_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.12, 0.13, 0.15, 1.0], [0.93, 0.93, 0.93, 1.0])
 }
-extern "C" fn color_under_page_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_under_page_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.10, 0.11, 0.13, 1.0], [0.89, 0.89, 0.89, 1.0])
 }
-extern "C" fn color_control_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.12, 0.12, 0.13, 1.0], [1.0, 1.0, 1.0, 1.0])
 }
-extern "C" fn color_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.25], [1.0, 1.0, 1.0, 1.0])
 }
-extern "C" fn color_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.12, 0.12, 0.13, 1.0], [1.0, 1.0, 1.0, 1.0])
 }
-extern "C" fn color_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.94, 0.95, 0.98, 0.85], [0.0, 0.0, 0.0, 0.85])
 }
-extern "C" fn color_secondary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_secondary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.94, 0.95, 0.98, 0.55], [0.0, 0.0, 0.0, 0.50])
 }
-extern "C" fn color_tertiary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_tertiary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.94, 0.95, 0.98, 0.25], [0.0, 0.0, 0.0, 0.26])
 }
-extern "C" fn color_quaternary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_quaternary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.94, 0.95, 0.98, 0.10], [0.0, 0.0, 0.0, 0.10])
 }
-extern "C" fn color_quinary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_quinary_label(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.94, 0.95, 0.98, 0.05], [0.0, 0.0, 0.0, 0.05])
 }
-extern "C" fn color_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.10], [0.0, 0.0, 0.0, 0.10])
 }
-extern "C" fn color_secondary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_secondary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.08], [0.0, 0.0, 0.0, 0.08])
 }
-extern "C" fn color_tertiary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_tertiary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.05], [0.0, 0.0, 0.0, 0.05])
 }
-extern "C" fn color_quaternary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_quaternary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.03], [0.0, 0.0, 0.0, 0.03])
 }
-extern "C" fn color_quinary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_quinary_sys_fill(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.015], [0.0, 0.0, 0.0, 0.015])
 }
-extern "C" fn color_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0])
 }
-extern "C" fn color_placeholder_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_placeholder_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.25], [0.0, 0.0, 0.0, 0.25])
 }
-extern "C" fn color_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.85], [0.0, 0.0, 0.0, 0.85])
 }
-extern "C" fn color_disabled_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_disabled_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.25], [0.0, 0.0, 0.0, 0.25])
 }
-extern "C" fn color_selected_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.85])
 }
-extern "C" fn color_alternate_selected_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_alternate_selected_control_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(1.0, 1.0, 1.0, 1.0)
 }
-extern "C" fn color_control_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.0, 0.0, 0.0, 1.0], [0.56, 0.56, 0.56, 1.0])
 }
-extern "C" fn color_control_dark_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control_dark_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.0, 0.0, 0.0, 1.0)
 }
-extern "C" fn color_control_light_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_control_light_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.45, 0.46, 0.48, 1.0], [1.0, 1.0, 1.0, 1.0])
 }
-extern "C" fn color_window_frame(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_window_frame(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.22, 0.23, 0.25, 1.0], [0.67, 0.67, 0.67, 1.0])
 }
-extern "C" fn color_selected_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0])
 }
-extern "C" fn color_selected_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.25, 0.39, 0.55, 1.0], [0.70, 0.84, 1.0, 1.0])
 }
-extern "C" fn color_selected_content_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_content_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.0, 0.35, 0.82, 1.0], [0.0, 0.39, 0.88, 1.0])
 }
-extern "C" fn color_unemphasized_selected_content_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_unemphasized_selected_content_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.27, 0.27, 0.27, 1.0], [0.86, 0.86, 0.86, 1.0])
 }
-extern "C" fn color_unemphasized_selected_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_unemphasized_selected_text_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.27, 0.27, 0.27, 1.0], [0.86, 0.86, 0.86, 1.0])
 }
-extern "C" fn color_unemphasized_selected_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_unemphasized_selected_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0])
 }
-extern "C" fn color_accent(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_accent(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.18, 0.48, 0.96, 1.0)
 }
 /// `+colorNamed:`: the colour of that name in the main bundle's asset catalog, or nil.
-extern "C" fn color_named(cls: *mut c_void, sel: *const c_char, name: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn color_named(cls: *mut c_void, sel: *const c_char, name: *mut c_void) -> *mut c_void {
     color_named_in(cls, sel, name, std::ptr::null_mut())
 }
 
 /// `+colorNamed:bundle:`: the named catalog colour for the current appearance, or nil. A
 /// colour that stands for a system colour follows that one.
-extern "C" fn color_named_in(cls: *mut c_void, _: *const c_char, name: *mut c_void, bundle: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn color_named_in(cls: *mut c_void, _: *const c_char, name: *mut c_void, bundle: *mut c_void) -> *mut c_void {
     let bundle = if bundle.is_null() {
         let bundles = objc_getClass(c"NSBundle".as_ptr()) as *mut c_void;
         objc_msgSend(bundles, intern_sel("mainBundle"), 0, 0, 0, 0)
@@ -300,55 +300,55 @@ extern "C" fn color_named_in(cls: *mut c_void, _: *const c_char, name: *mut c_vo
     }
 }
 
-extern "C" fn color_selected_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_control(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.25, 0.39, 0.55, 1.0], [0.70, 0.84, 1.0, 1.0])
 }
-extern "C" fn color_window_frame_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_window_frame_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.85], [0.0, 0.0, 0.0, 0.85])
 }
-extern "C" fn color_link(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_link(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.25, 0.61, 1.0, 1.0], [0.0, 0.41, 0.85, 1.0])
 }
-extern "C" fn color_separator(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_separator(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 0.10], [0.0, 0.0, 0.0, 0.10])
 }
-extern "C" fn color_grid(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_grid(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.10, 0.10, 0.10, 1.0], [0.90, 0.90, 0.90, 1.0])
 }
-extern "C" fn color_header_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_header_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.85])
 }
-extern "C" fn color_header(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_header(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.16, 0.17, 0.19, 1.0], [0.95, 0.95, 0.95, 1.0])
 }
-extern "C" fn color_find_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_find_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(1.0, 1.0, 0.0, 1.0)
 }
-extern "C" fn color_selected_menu_item_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_menu_item_text(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(1.0, 1.0, 1.0, 1.0)
 }
-extern "C" fn color_selected_menu_item(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_menu_item(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.0, 0.39, 0.88, 1.0)
 }
-extern "C" fn color_scroll_bar(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_scroll_bar(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.20, 0.21, 0.23, 1.0], [0.92, 0.92, 0.92, 1.0])
 }
-extern "C" fn color_knob(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_knob(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.55, 0.56, 0.58, 1.0], [0.60, 0.60, 0.60, 1.0])
 }
-extern "C" fn color_selected_knob(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_selected_knob(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.18, 0.48, 0.96, 1.0)
 }
-extern "C" fn color_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_shadow(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_color(0.0, 0.0, 0.0, 1.0)
 }
-extern "C" fn color_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_highlight(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.70, 0.70, 0.70, 1.0], [1.0, 1.0, 1.0, 1.0])
 }
-extern "C" fn color_scrubber_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_scrubber_bg(_: *mut c_void, _: *const c_char) -> *mut c_void {
     make_themed([0.16, 0.17, 0.19, 1.0], [0.90, 0.90, 0.90, 1.0])
 }
-extern "C" fn color_alternating_bgs(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_alternating_bgs(_: *mut c_void, _: *const c_char) -> *mut c_void {
     init_foundation_classes();
     let c0 = make_themed([0.12, 0.12, 0.13, 1.0], [1.0, 1.0, 1.0, 1.0]);
     let c1 = make_themed([1.0, 1.0, 1.0, 0.05], [0.96, 0.96, 0.96, 1.0]);
@@ -357,21 +357,21 @@ extern "C" fn color_alternating_bgs(_: *mut c_void, _: *const c_char) -> *mut c_
 
 // --- System colors ---
 
-extern "C" fn color_sys_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.27, 0.23, 1.0], [1.0, 0.23, 0.19, 1.0]) }
-extern "C" fn color_sys_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.19, 0.82, 0.35, 1.0], [0.16, 0.80, 0.25, 1.0]) }
-extern "C" fn color_sys_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.04, 0.52, 1.0, 1.0], [0.0, 0.48, 1.0, 1.0]) }
-extern "C" fn color_sys_orange(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.62, 0.04, 1.0], [1.0, 0.58, 0.0, 1.0]) }
-extern "C" fn color_sys_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.84, 0.04, 1.0], [1.0, 0.80, 0.0, 1.0]) }
-extern "C" fn color_sys_brown(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.67, 0.56, 0.41, 1.0], [0.64, 0.52, 0.37, 1.0]) }
-extern "C" fn color_sys_pink(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.22, 0.37, 1.0], [1.0, 0.18, 0.33, 1.0]) }
-extern "C" fn color_sys_purple(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.75, 0.35, 0.95, 1.0], [0.69, 0.32, 0.87, 1.0]) }
-extern "C" fn color_sys_teal(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.25, 0.78, 0.88, 1.0], [0.19, 0.69, 0.78, 1.0]) }
-extern "C" fn color_sys_indigo(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.37, 0.36, 0.90, 1.0], [0.35, 0.34, 0.84, 1.0]) }
-extern "C" fn color_sys_mint(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.39, 0.90, 0.89, 1.0], [0.0, 0.78, 0.75, 1.0]) }
-extern "C" fn color_sys_cyan(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.39, 0.82, 1.0, 1.0], [0.20, 0.68, 0.90, 1.0]) }
-extern "C" fn color_sys_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.60, 0.60, 0.62, 1.0], [0.56, 0.56, 0.58, 1.0]) }
+extern "C-unwind" fn color_sys_red(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.27, 0.23, 1.0], [1.0, 0.23, 0.19, 1.0]) }
+extern "C-unwind" fn color_sys_green(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.19, 0.82, 0.35, 1.0], [0.16, 0.80, 0.25, 1.0]) }
+extern "C-unwind" fn color_sys_blue(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.04, 0.52, 1.0, 1.0], [0.0, 0.48, 1.0, 1.0]) }
+extern "C-unwind" fn color_sys_orange(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.62, 0.04, 1.0], [1.0, 0.58, 0.0, 1.0]) }
+extern "C-unwind" fn color_sys_yellow(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.84, 0.04, 1.0], [1.0, 0.80, 0.0, 1.0]) }
+extern "C-unwind" fn color_sys_brown(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.67, 0.56, 0.41, 1.0], [0.64, 0.52, 0.37, 1.0]) }
+extern "C-unwind" fn color_sys_pink(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([1.0, 0.22, 0.37, 1.0], [1.0, 0.18, 0.33, 1.0]) }
+extern "C-unwind" fn color_sys_purple(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.75, 0.35, 0.95, 1.0], [0.69, 0.32, 0.87, 1.0]) }
+extern "C-unwind" fn color_sys_teal(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.25, 0.78, 0.88, 1.0], [0.19, 0.69, 0.78, 1.0]) }
+extern "C-unwind" fn color_sys_indigo(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.37, 0.36, 0.90, 1.0], [0.35, 0.34, 0.84, 1.0]) }
+extern "C-unwind" fn color_sys_mint(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.39, 0.90, 0.89, 1.0], [0.0, 0.78, 0.75, 1.0]) }
+extern "C-unwind" fn color_sys_cyan(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.39, 0.82, 1.0, 1.0], [0.20, 0.68, 0.90, 1.0]) }
+extern "C-unwind" fn color_sys_gray(_: *mut c_void, _: *const c_char) -> *mut c_void { make_themed([0.60, 0.60, 0.62, 1.0], [0.56, 0.56, 0.58, 1.0]) }
 
-extern "C" fn color_with_catalog(
+extern "C-unwind" fn color_with_catalog(
     cls: *mut c_void,
     _sel: *const c_char,
     _catalog: *const c_void,
@@ -394,15 +394,15 @@ extern "C" fn color_with_catalog(
 
 // --- NSColor instance methods (x86_64 SysV ABI: f64 in xmm0) ---
 
-extern "C" fn color_red_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[0] as f64 }
-extern "C" fn color_green_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[1] as f64 }
-extern "C" fn color_blue_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[2] as f64 }
-extern "C" fn color_alpha_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[3] as f64 }
-extern "C" fn color_white_comp(this: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn color_red_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[0] as f64 }
+extern "C-unwind" fn color_green_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[1] as f64 }
+extern "C-unwind" fn color_blue_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[2] as f64 }
+extern "C-unwind" fn color_alpha_comp(this: *mut c_void, _: *const c_char) -> f64 { color_rgba_for(this)[3] as f64 }
+extern "C-unwind" fn color_white_comp(this: *mut c_void, _: *const c_char) -> f64 {
     let [r, g, b, _] = color_rgba_for(this);
     0.2126 * (r as f64) + 0.7152 * (g as f64) + 0.0722 * (b as f64)
 }
-extern "C" fn color_get_white_alpha(this: *mut c_void, _: *const c_char, w_out: *mut f64, a_out: *mut f64) {
+extern "C-unwind" fn color_get_white_alpha(this: *mut c_void, _: *const c_char, w_out: *mut f64, a_out: *mut f64) {
     let [r, g, b, a] = color_rgba_for(this);
     if !w_out.is_null() {
         unsafe { *w_out = 0.2126 * (r as f64) + 0.7152 * (g as f64) + 0.0722 * (b as f64); }
@@ -412,13 +412,13 @@ extern "C" fn color_get_white_alpha(this: *mut c_void, _: *const c_char, w_out: 
     }
 }
 
-extern "C" fn color_with_alpha(this: *mut c_void, _: *const c_char, alpha: f64) -> *mut c_void {
+extern "C-unwind" fn color_with_alpha(this: *mut c_void, _: *const c_char, alpha: f64) -> *mut c_void {
     let [r, g, b, _] = color_rgba_for(this);
     let a = if alpha.is_finite() { alpha.clamp(0.0, 1.0) as f32 } else { 1.0 };
     make_color(r, g, b, a)
 }
 
-extern "C" fn color_blended(
+extern "C-unwind" fn color_blended(
     this: *mut c_void,
     _: *const c_char,
     fraction: f64,
@@ -436,29 +436,29 @@ extern "C" fn color_blended(
     )
 }
 
-extern "C" fn color_highlight_with_level(this: *mut c_void, _: *const c_char, level: f64) -> *mut c_void {
+extern "C-unwind" fn color_highlight_with_level(this: *mut c_void, _: *const c_char, level: f64) -> *mut c_void {
     let [r, g, b, a] = color_rgba_for(this);
     let t = if level.is_finite() { level.clamp(0.0, 1.0) as f32 } else { 0.0 };
     let inv = 1.0 - t;
     make_color(r * inv + t, g * inv + t, b * inv + t, a)
 }
 
-extern "C" fn color_shadow_with_level(this: *mut c_void, _: *const c_char, level: f64) -> *mut c_void {
+extern "C-unwind" fn color_shadow_with_level(this: *mut c_void, _: *const c_char, level: f64) -> *mut c_void {
     let [r, g, b, a] = color_rgba_for(this);
     let t = if level.is_finite() { level.clamp(0.0, 1.0) as f32 } else { 0.0 };
     let inv = 1.0 - t;
     make_color(r * inv, g * inv, b * inv, a)
 }
 
-extern "C" fn color_self(this: *mut c_void, _: *const c_char, _: usize) -> *mut c_void {
+extern "C-unwind" fn color_self(this: *mut c_void, _: *const c_char, _: usize) -> *mut c_void {
     this
 }
 
-extern "C" fn color_copy_with_zone(this: *mut c_void, _: *const c_char, _: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn color_copy_with_zone(this: *mut c_void, _: *const c_char, _: *mut c_void) -> *mut c_void {
     objc_retain(this)
 }
 
-extern "C" fn color_space(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_space(_: *mut c_void, _: *const c_char) -> *mut c_void {
     let cls = objc_getClass(b"NSColorSpace\0".as_ptr() as *const c_char);
     if cls.is_null() {
         return std::ptr::null_mut();
@@ -467,17 +467,17 @@ extern "C" fn color_space(_: *mut c_void, _: *const c_char) -> *mut c_void {
     if cs.is_null() { class_createInstance(cls, 0) } else { cs }
 }
 
-extern "C" fn color_space_name(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_space_name(_: *mut c_void, _: *const c_char) -> *mut c_void {
     init_foundation_classes();
     nsstring_from_str("NSCalibratedRGBColorSpace")
 }
 
-extern "C" fn color_cg_color(this: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn color_cg_color(this: *mut c_void, _: *const c_char) -> *mut c_void {
     let [r, g, b, a] = color_rgba_for(this);
     obuntu_bridge_cg::cg_color_create_generic_rgb(r as f64, g as f64, b as f64, a as f64)
 }
 
-extern "C" fn color_get_rgba(
+extern "C-unwind" fn color_get_rgba(
     this: *mut c_void,
     _: *const c_char,
     r_out: *mut f64,

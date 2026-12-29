@@ -11,6 +11,7 @@ obuntu-abi-objc = { path = "../../abi/objc" }
 obuntu-abi-foundation = { path = "../../abi/foundation" }
 obuntu-bridge-appkit = { path = "../appkit" }
 obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-hid = { path = "../hid" }
 
 [features]
 # A bus of their own for the tests of other crates.

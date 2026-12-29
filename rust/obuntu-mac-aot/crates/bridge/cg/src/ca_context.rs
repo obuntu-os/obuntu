@@ -389,6 +389,7 @@ fn publish_in_turn() -> Vec<usize> {
                         hdr.scale.store((scale as f32).to_bits(), Ordering::Release);
                         hdr.active_slot.store(next_slot as u32, Ordering::Release);
                         let new_seq = hdr.seq.fetch_add(1, Ordering::Release) + 1;
+                        ring(cid);
                         if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() && new_seq <= 5 {
                             eprintln!("[cacontext] published cid={cid} {w}x{h} seq={new_seq}");
                         }
@@ -460,6 +461,7 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
     let dh = (y1 - y0) as usize;
     let one_to_one = dw == src_w as usize && dh == src_h as usize;
 
+    let mut row = vec![0u8; dw * 4];
     for dy in 0..dh {
         let sy = if one_to_one {
             dy
@@ -467,23 +469,60 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
             ((dy as u64 * src_h as u64) / dh as u64).min(src_h as u64 - 1) as usize
         };
         let row_off = sy * stride;
-        for dx in 0..dw {
+        for (dx, to) in row.chunks_exact_mut(4).enumerate() {
             let sx = if one_to_one {
                 dx
             } else {
                 ((dx as u64 * src_w as u64) / dw as u64).min(src_w as u64 - 1) as usize
             };
             let sp = row_off + sx * 4;
-            let c = [
-                bgra[sp + 2] as f32 / 255.0, // R
-                bgra[sp + 1] as f32 / 255.0, // G
-                bgra[sp] as f32 / 255.0,     // B
-                bgra[sp + 3] as f32 / 255.0, // A
-            ];
-            dst.blend_pixel(x0 + dx as i32, y0 + dy as i32, c, 1.0);
+            to.copy_from_slice(&[bgra[sp + 2], bgra[sp + 1], bgra[sp], bgra[sp + 3]]);
         }
+        dst.blend_row(x0, y0 + dy as i32, &row);
     }
     true
+}
+
+unsafe extern "C" {
+    fn utimensat(at: i32, path: *const std::ffi::c_char, times: *const [i64; 4], flags: i32) -> i32;
+    fn inotify_init1(flags: i32) -> i32;
+    fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, what: u32) -> i32;
+    fn read(fd: i32, to: *mut c_void, n: usize) -> isize;
+}
+/// Lets whoever shows a context's picture know that there is a new one: the times of its file
+/// change, which programs can wait for.
+fn ring(cid: u32) {
+    const HERE: i32 = -100;
+    if let Ok(path) = CString::new(ca_context_shm_path(cid).into_os_string().into_encoded_bytes()) {
+        // SAFETY: a path; no times are the time now.
+        unsafe { utimensat(HERE, path.as_ptr(), std::ptr::null(), 0) };
+    }
+}
+/// A descriptor that is ready when a context that this process shows may have a new picture.
+pub fn new_pictures() -> Option<i32> {
+    static BELL: OnceLock<Option<i32>> = OnceLock::new();
+    if hosted_context_ids().is_empty() {
+        return None;
+    }
+    *BELL.get_or_init(|| {
+        const NONBLOCK_CLOEXEC: i32 = 0o2004000;
+        const TIMES: u32 = 4;
+        const MADE: u32 = 0x100;
+        let folder = CString::new(ca_ipc_runtime_dir().into_os_string().into_encoded_bytes()).ok()?;
+        // SAFETY: a path, and a descriptor made here.
+        unsafe {
+            let fd = inotify_init1(NONBLOCK_CLOEXEC);
+            (fd >= 0 && inotify_add_watch(fd, folder.as_ptr(), TIMES | MADE) >= 0).then_some(fd)
+        }
+    })
+}
+/// They are looked at now, whatever rang.
+fn heard() {
+    if let Some(fd) = new_pictures() {
+        let mut b = [0u8; 4096];
+        // SAFETY: room for what is read; it does not wait.
+        while unsafe { read(fd, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+    }
 }
 
 /// Returns `true` if any `CALayerHost` in this process observes a newer `seq` in its remote
@@ -493,6 +532,7 @@ pub fn any_remote_ca_context_updated() -> bool {
     if cids.is_empty() {
         return false;
     }
+    heard();
     let Ok(mut st) = ctx_store().lock() else { return false };
     let mut updated = false;
     for cid in cids {
@@ -543,7 +583,7 @@ fn create_ca_context_instance(cls: *mut c_void, options: usize) -> *mut c_void {
     inst
 }
 
-extern "C" fn ca_ctx_create_with_cgs(
+extern "C-unwind" fn ca_ctx_create_with_cgs(
     cls: *mut c_void,
     _: *const c_char,
     _conn: usize,
@@ -554,7 +594,7 @@ extern "C" fn ca_ctx_create_with_cgs(
     create_ca_context_instance(cls, opts)
 }
 
-extern "C" fn ca_ctx_remote_or_local(
+extern "C-unwind" fn ca_ctx_remote_or_local(
     cls: *mut c_void,
     _: *const c_char,
     opts: usize,
@@ -565,7 +605,7 @@ extern "C" fn ca_ctx_remote_or_local(
     create_ca_context_instance(cls, opts)
 }
 
-extern "C" fn ca_ctx_all_contexts(
+extern "C-unwind" fn ca_ctx_all_contexts(
     _: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -588,7 +628,7 @@ extern "C" fn ca_ctx_all_contexts(
     arr
 }
 
-extern "C" fn ca_ctx_context_id(
+extern "C-unwind" fn ca_ctx_context_id(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -605,7 +645,7 @@ extern "C" fn ca_ctx_context_id(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn ca_ctx_layer(
+extern "C-unwind" fn ca_ctx_layer(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -622,7 +662,7 @@ extern "C" fn ca_ctx_layer(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn ca_ctx_set_layer(
+extern "C-unwind" fn ca_ctx_set_layer(
     obj: *mut c_void,
     _: *const c_char,
     layer: usize,
@@ -652,7 +692,7 @@ extern "C" fn ca_ctx_set_layer(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_invalidate(
+extern "C-unwind" fn ca_ctx_invalidate(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -682,7 +722,7 @@ extern "C" fn ca_ctx_invalidate(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_set_fence_port_1(
+extern "C-unwind" fn ca_ctx_set_fence_port_1(
     obj: *mut c_void,
     _: *const c_char,
     port: usize,
@@ -699,7 +739,7 @@ extern "C" fn ca_ctx_set_fence_port_1(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_create_slot(
+extern "C-unwind" fn ca_ctx_create_slot(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -714,7 +754,7 @@ extern "C" fn ca_ctx_create_slot(
     slot_id as usize as *mut c_void
 }
 
-extern "C" fn ca_ctx_delete_slot(
+extern "C-unwind" fn ca_ctx_delete_slot(
     obj: *mut c_void,
     _: *const c_char,
     slot_id: usize,
@@ -728,7 +768,7 @@ extern "C" fn ca_ctx_delete_slot(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_set_object_for_slot(
+extern "C-unwind" fn ca_ctx_set_object_for_slot(
     obj: *mut c_void,
     _: *const c_char,
     object: usize,
@@ -742,7 +782,7 @@ extern "C" fn ca_ctx_set_object_for_slot(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_options(
+extern "C-unwind" fn ca_ctx_options(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -759,7 +799,7 @@ extern "C" fn ca_ctx_options(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn ca_ctx_valid(
+extern "C-unwind" fn ca_ctx_valid(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -777,7 +817,7 @@ extern "C" fn ca_ctx_valid(
     usize::from(v) as *mut c_void
 }
 
-extern "C" fn ca_ctx_set_fence_port(
+extern "C-unwind" fn ca_ctx_set_fence_port(
     obj: *mut c_void,
     _: *const c_char,
     port: usize,
@@ -802,7 +842,7 @@ extern "C" fn ca_ctx_set_fence_port(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_set_fence_count(
+extern "C-unwind" fn ca_ctx_set_fence_count(
     obj: *mut c_void,
     _: *const c_char,
     port: usize,
@@ -817,7 +857,7 @@ extern "C" fn ca_ctx_set_fence_count(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_order_noop(
+extern "C-unwind" fn ca_ctx_order_noop(
     _: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -828,7 +868,7 @@ extern "C" fn ca_ctx_order_noop(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_commit_priority(
+extern "C-unwind" fn ca_ctx_commit_priority(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -845,7 +885,7 @@ extern "C" fn ca_ctx_commit_priority(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn ca_ctx_set_commit_priority(
+extern "C-unwind" fn ca_ctx_set_commit_priority(
     obj: *mut c_void,
     _: *const c_char,
     prio: usize,
@@ -859,7 +899,7 @@ extern "C" fn ca_ctx_set_commit_priority(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_create_fence_port(
+extern "C-unwind" fn ca_ctx_create_fence_port(
     _: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -876,7 +916,7 @@ extern "C" fn ca_ctx_create_fence_port(
     NEXT_FENCE_PORT.fetch_add(1, Ordering::Relaxed) as usize as *mut c_void
 }
 
-extern "C" fn ca_ctx_color_space(
+extern "C-unwind" fn ca_ctx_color_space(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -893,7 +933,7 @@ extern "C" fn ca_ctx_color_space(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn ca_ctx_set_color_space(
+extern "C-unwind" fn ca_ctx_set_color_space(
     obj: *mut c_void,
     _: *const c_char,
     cs: usize,
@@ -907,7 +947,7 @@ extern "C" fn ca_ctx_set_color_space(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_level(obj: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn ca_ctx_level(obj: *mut c_void, _: *const c_char) -> f32 {
     let lvl = ctx_store()
         .lock()
         .unwrap()
@@ -918,7 +958,7 @@ extern "C" fn ca_ctx_level(obj: *mut c_void, _: *const c_char) -> f32 {
     lvl
 }
 
-extern "C" fn ca_ctx_set_level(
+extern "C-unwind" fn ca_ctx_set_level(
     obj: *mut c_void,
     _: *const c_char,
     v: usize,
@@ -933,7 +973,7 @@ extern "C" fn ca_ctx_set_level(
     std::ptr::null_mut()
 }
 
-extern "C" fn ca_ctx_dealloc(
+extern "C-unwind" fn ca_ctx_dealloc(
     obj: *mut c_void,
     sel: *const c_char,
     a0: usize,
@@ -948,7 +988,7 @@ extern "C" fn ca_ctx_dealloc(
 
 // --- CALayerHost Objective-C Methods ---
 
-extern "C" fn layer_host_context_id(
+extern "C-unwind" fn layer_host_context_id(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -961,7 +1001,7 @@ extern "C" fn layer_host_context_id(
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn layer_host_set_context_id(
+extern "C-unwind" fn layer_host_set_context_id(
     obj: *mut c_void,
     _: *const c_char,
     cid: usize,
@@ -976,7 +1016,7 @@ extern "C" fn layer_host_set_context_id(
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_host_preserves_flip(
+extern "C-unwind" fn layer_host_preserves_flip(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -987,7 +1027,7 @@ extern "C" fn layer_host_preserves_flip(
     usize::from(layer_state_snapshot(obj).map(|l| l.preserves_flip).unwrap_or(false)) as *mut c_void
 }
 
-extern "C" fn layer_host_set_preserves_flip(
+extern "C-unwind" fn layer_host_set_preserves_flip(
     obj: *mut c_void,
     _: *const c_char,
     v: usize,
@@ -999,7 +1039,7 @@ extern "C" fn layer_host_set_preserves_flip(
     std::ptr::null_mut()
 }
 
-extern "C" fn layer_host_renders_async(
+extern "C-unwind" fn layer_host_renders_async(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -1014,7 +1054,7 @@ extern "C" fn layer_host_renders_async(
     ) as *mut c_void
 }
 
-extern "C" fn layer_host_set_renders_async(
+extern "C-unwind" fn layer_host_set_renders_async(
     obj: *mut c_void,
     _: *const c_char,
     v: usize,
@@ -1369,7 +1409,7 @@ mod tests {
 
         objc_msgSend(parent, intern_sel("setContentsScale:"), 2.0f64.to_bits() as usize, 0, 0, 0);
         let scale_imp = class_getMethodImplementation(object_getClass(parent), intern_sel("contentsScale"));
-        let scale_fn: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(scale_imp) };
+        let scale_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(scale_imp) };
         assert!((scale_fn(parent, intern_sel("contentsScale")) - 2.0).abs() < 1e-9);
 
         objc_msgSend(
@@ -1380,7 +1420,7 @@ mod tests {
             0, 0,
         );
         let ap_imp = class_getMethodImplementation(object_getClass(parent), intern_sel("anchorPoint"));
-        let ap_fn: extern "C" fn(*mut c_void, *const c_char) -> CGPoint = unsafe { std::mem::transmute(ap_imp) };
+        let ap_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGPoint = unsafe { std::mem::transmute(ap_imp) };
         assert_eq!(ap_fn(parent, intern_sel("anchorPoint")), CGPoint { x: 0.25, y: 0.75 });
 
         // Autoresizing: kCALayerWidthSizable (2) | kCALayerHeightSizable (16) = 18

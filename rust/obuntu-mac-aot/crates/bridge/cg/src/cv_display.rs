@@ -417,7 +417,7 @@ pub fn make_display_link_for_target(target: usize, selector: usize) -> *mut c_vo
     inst
 }
 
-extern "C" fn cadl_with_target_sel(
+extern "C-unwind" fn cadl_with_target_sel(
     _cls: *mut c_void,
     _sel: *const c_char,
     target: usize,
@@ -441,7 +441,7 @@ fn detach_displaylink_timer(timer: usize) {
     }
 }
 
-extern "C" fn cadl_add_to_runloop(
+extern "C-unwind" fn cadl_add_to_runloop(
     obj: *mut c_void,
     _: *const c_char,
     runloop_obj: usize,
@@ -527,7 +527,7 @@ extern "C" fn cadl_add_to_runloop(
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_remove_from_runloop(
+extern "C-unwind" fn cadl_remove_from_runloop(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -559,7 +559,7 @@ extern "C" fn cadl_remove_from_runloop(
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_invalidate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_invalidate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let timer = {
         let mut map = dl_store().lock().unwrap();
         if let Some(st) = map.get_mut(&(obj as usize)) {
@@ -578,7 +578,7 @@ extern "C" fn cadl_invalidate(obj: *mut c_void, _: *const c_char, _: usize, _: u
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn cadl_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
     dl_store()
         .lock()
         .unwrap()
@@ -587,7 +587,7 @@ extern "C" fn cadl_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
         .unwrap_or_else(|| CACurrentMediaTime())
 }
 
-extern "C" fn cadl_duration(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn cadl_duration(obj: *mut c_void, _: *const c_char) -> f64 {
     dl_store()
         .lock()
         .unwrap()
@@ -596,7 +596,7 @@ extern "C" fn cadl_duration(obj: *mut c_void, _: *const c_char) -> f64 {
         .unwrap_or(1.0 / 60.0)
 }
 
-extern "C" fn cadl_target_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn cadl_target_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
     dl_store()
         .lock()
         .unwrap()
@@ -605,12 +605,12 @@ extern "C" fn cadl_target_timestamp(obj: *mut c_void, _: *const c_char) -> f64 {
         .unwrap_or_else(|| CACurrentMediaTime() + 1.0 / 60.0)
 }
 
-extern "C" fn cadl_is_paused(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_is_paused(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let p = dl_store().lock().unwrap().get(&(obj as usize)).map(|s| s.paused).unwrap_or(false);
     usize::from(p) as *mut c_void
 }
 
-extern "C" fn cadl_set_paused(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_set_paused(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let paused = (v & 0xff) != 0;
     let wake_rl = {
         let mut map = dl_store().lock().unwrap();
@@ -628,27 +628,27 @@ extern "C" fn cadl_set_paused(obj: *mut c_void, _: *const c_char, v: usize, _: u
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_get_fps(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_get_fps(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let fps = dl_store().lock().unwrap().get(&(obj as usize)).map(|s| s.preferred_fps).unwrap_or(60);
     fps as usize as *mut c_void
 }
 
-extern "C" fn cadl_set_fps(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_set_fps(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dl_store().lock().unwrap().entry(obj as usize).or_default().preferred_fps = v as i64;
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_get_interval(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_get_interval(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let iv = dl_store().lock().unwrap().get(&(obj as usize)).map(|s| s.frame_interval).unwrap_or(1);
     iv as usize as *mut c_void
 }
 
-extern "C" fn cadl_set_interval(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_set_interval(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dl_store().lock().unwrap().entry(obj as usize).or_default().frame_interval = (v as i64).max(1);
     std::ptr::null_mut()
 }
 
-extern "C" fn cadl_preferred_frame_rate_range(obj: *mut c_void, _: *const c_char) -> CAFrameRateRange {
+extern "C-unwind" fn cadl_preferred_frame_rate_range(obj: *mut c_void, _: *const c_char) -> CAFrameRateRange {
     dl_store()
         .lock()
         .unwrap()
@@ -657,7 +657,7 @@ extern "C" fn cadl_preferred_frame_rate_range(obj: *mut c_void, _: *const c_char
         .unwrap_or_default()
 }
 
-extern "C" fn cadl_set_preferred_frame_rate_range(
+extern "C-unwind" fn cadl_set_preferred_frame_rate_range(
     obj: *mut c_void,
     _: *const c_char,
     range: CAFrameRateRange,
@@ -672,7 +672,7 @@ extern "C" fn cadl_set_preferred_frame_rate_range(
     }
 }
 
-extern "C" fn cadl_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cadl_dealloc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let removed = dl_store().lock().unwrap().remove(&(obj as usize));
     if let Some(st) = removed {
         detach_displaylink_timer(st.timer);
@@ -736,7 +736,7 @@ pub fn init_cadisplaylink_class() -> *const ObjcClass {
 
 static CA_METAL_DISPLAY_LINK_CLS: OnceLock<usize> = OnceLock::new();
 
-extern "C" fn camdl_init_with_metal_layer(
+extern "C-unwind" fn camdl_init_with_metal_layer(
     obj: *mut c_void,
     _: *const c_char,
     _layer: usize,
@@ -748,7 +748,7 @@ extern "C" fn camdl_init_with_metal_layer(
     obj
 }
 
-extern "C" fn camdl_set_delegate(
+extern "C-unwind" fn camdl_set_delegate(
     obj: *mut c_void,
     _: *const c_char,
     del: usize,
@@ -763,7 +763,7 @@ extern "C" fn camdl_set_delegate(
     std::ptr::null_mut()
 }
 
-extern "C" fn camdl_delegate(
+extern "C-unwind" fn camdl_delegate(
     obj: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -774,11 +774,11 @@ extern "C" fn camdl_delegate(
     dl_store().lock().unwrap().get(&(obj as usize)).map(|s| s.target).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn camdl_get_latency(_: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn camdl_get_latency(_: *mut c_void, _: *const c_char) -> f32 {
     1.0
 }
 
-extern "C" fn camdl_set_latency(
+extern "C-unwind" fn camdl_set_latency(
     _: *mut c_void,
     _: *const c_char,
     _: usize,
@@ -861,7 +861,7 @@ mod tests {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
         static LAST_TS_NONZERO: AtomicBool = AtomicBool::new(false);
 
-        extern "C" fn on_vsync(
+        extern "C-unwind" fn on_vsync(
             _target: *mut c_void,
             _sel: *const c_char,
             link: usize,
@@ -872,7 +872,7 @@ mod tests {
             let link_ptr = link as *mut c_void;
             let cls = object_getClass(link_ptr);
             let ts_imp = class_getMethodImplementation(cls, intern_sel("timestamp"));
-            let ts_fn: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+            let ts_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
                 unsafe { std::mem::transmute(ts_imp) };
             let ts = ts_fn(link_ptr, intern_sel("timestamp"));
             if ts.is_finite() && ts > 0.0 {
@@ -894,11 +894,11 @@ mod tests {
 
         // Verify f64 ABI getters return real positive values in xmm0
         let cls = object_getClass(link);
-        let ts_fn: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+        let ts_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("timestamp"))) };
-        let dur_fn: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+        let dur_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("duration"))) };
-        let tgt_fn: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+        let tgt_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("targetTimestamp"))) };
 
         let ts0 = ts_fn(link, intern_sel("timestamp"));
@@ -909,10 +909,10 @@ mod tests {
         assert!((tgt - (ts0 + dur)).abs() < 1e-6, "targetTimestamp must equal timestamp + duration");
 
         // Verify preferredFrameRateRange getter/setter
-        let set_rng: extern "C" fn(*mut c_void, *const c_char, CAFrameRateRange) = unsafe {
+        let set_rng: extern "C-unwind" fn(*mut c_void, *const c_char, CAFrameRateRange) = unsafe {
             std::mem::transmute(class_getMethodImplementation(cls, intern_sel("setPreferredFrameRateRange:")))
         };
-        let get_rng: extern "C" fn(*mut c_void, *const c_char) -> CAFrameRateRange = unsafe {
+        let get_rng: extern "C-unwind" fn(*mut c_void, *const c_char) -> CAFrameRateRange = unsafe {
             std::mem::transmute(class_getMethodImplementation(cls, intern_sel("preferredFrameRateRange")))
         };
         let r = CAFrameRateRange { minimum: 30.0, maximum: 120.0, preferred: 60.0 };

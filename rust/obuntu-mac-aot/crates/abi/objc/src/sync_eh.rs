@@ -2,7 +2,7 @@
 
 use crate::runtime::{objc_autorelease, objc_release, objc_retain};
 use std::cell::Cell;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
@@ -112,7 +112,7 @@ impl ReentrantLock {
 static SYNC_LOCKS: OnceLock<Mutex<HashMap<usize, Arc<ReentrantLock>>>> = OnceLock::new();
 
 fn sync_locks() -> &'static Mutex<HashMap<usize, Arc<ReentrantLock>>> {
-    SYNC_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+    SYNC_LOCKS.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 pub extern "C" fn objc_sync_enter(obj: *mut c_void) -> i32 {
@@ -178,7 +178,7 @@ pub extern "C" fn objc_retainBlock(blk: *mut c_void) -> *mut c_void {
     if blk.is_null() { std::ptr::null_mut() } else { crate::blocks::block_copy(blk) }
 }
 
-pub extern "C" fn objc_getProperty(
+pub extern "C-unwind" fn objc_getProperty(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     offset: isize,
@@ -191,7 +191,7 @@ pub extern "C" fn objc_getProperty(
     objc_autorelease(objc_retain(val))
 }
 
-pub extern "C" fn objc_setProperty_nonatomic(
+pub extern "C-unwind" fn objc_setProperty_nonatomic(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     new_val: *mut c_void,
@@ -204,7 +204,7 @@ pub extern "C" fn objc_setProperty_nonatomic(
     objc_storeStrong(slot, new_val);
 }
 
-pub extern "C" fn objc_setProperty_copy(
+pub extern "C-unwind" fn objc_setProperty_copy(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     new_val: *mut c_void,

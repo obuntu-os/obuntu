@@ -440,6 +440,27 @@ extern "C" fn progress_value_total(f: &mut SwiftFrame) {
     ret_view(f, ViewSpec::Progress { fraction, label: None });
 }
 
+/// `ProgressView(label: () -> Label)`: `label` (2), `Label.Type`.
+extern "C" fn progress_label(f: &mut SwiftFrame) {
+    let label = build(f, 0, f.arg(2) as usize);
+    ret_view(f, ViewSpec::Progress { fraction: None, label: Some(label) });
+}
+
+/// `ProgressView(value: V?, total: V, label:, currentValueLabel:)`:
+/// `value` (0), `total` (1), `label` (2..4), `cur` (4..6), `Label.Type` (6), `Cur.Type` (7), `V.Type` (8).
+extern "C" fn progress_value_total_labels(f: &mut SwiftFrame) {
+    let label_ty = f.arg(6) as usize;
+    let val_ty = f.arg(8) as usize;
+    let read = |p: u64| crate::environment::read_number(p as usize, val_ty);
+    let fraction = match (read(f.arg(0)), read(f.arg(1))) {
+        (Some(v), Some(t)) if t > 0.0 => Some(v / t),
+        (None, _) => None,
+        _ => Some(0.0),
+    };
+    let label = if label_ty >= 0x1000 && f.arg(2) >= 0x1000 { Some(build(f, 2, label_ty)) } else { None };
+    ret_view(f, ViewSpec::Progress { fraction, label });
+}
+
 /// `Label<Text, Image>(_ title: S, systemImage: String)`: title by address, symbol (2), `S`.
 extern "C" fn label_system_image(f: &mut SwiftFrame) {
     let title = crate::values::read_string_protocol(f.arg(0) as usize, f.arg(3) as usize);
@@ -678,6 +699,22 @@ extern "C" fn empty_runtime_view(f: &mut SwiftFrame) {
     ret_view(f, ViewSpec::Node(Node::Empty));
 }
 
+/// `TableColumn.width(...)` -> return copy of `self` (runtime handle) to `indirect`.
+extern "C" fn table_col_passthrough(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        let h = if f.self_ >= 0x1000 { unsafe { *(f.self_ as *const usize) } } else { 0 };
+        if h != 0 {
+            unsafe { *(f.indirect as *mut usize) = h };
+        } else {
+            ret_view(f, ViewSpec::Node(Node::Empty));
+        }
+    }
+}
+
+extern "C" fn dismiss_call(_f: &mut SwiftFrame) {
+    crate::host::dismiss_current();
+}
+
 /// `NSViewRepresentable` default protocol witnesses (`_makeView`, `_makeViewList`, `body`).
 extern "C" fn representable_noop(_f: &mut SwiftFrame) {}
 crate::swift_fns! {
@@ -710,7 +747,7 @@ crate::swift_fns! {
     "_$s7SwiftUI6LayoutPAAE7spacing8subviews5cacheAA11ViewSpacingVAA0C8SubviewsV_5CacheQzztF" => obuntu_sui_v_layout_spacing: layout_spacing_default,
     "_$s7SwiftUI6LayoutPAAE17explicitAlignment2of2in8proposal8subviews5cache12CoreGraphics7CGFloatVSgAA010HorizontalE0V_So6CGRectVAA16ProposedViewSizeVAA0C8SubviewsV5CacheQzztF" => obuntu_sui_v_layout_align_h: layout_explicit_alignment_nil,
     "_$s7SwiftUI6LayoutPAAE17explicitAlignment2of2in8proposal8subviews5cache12CoreGraphics7CGFloatVSgAA08VerticalE0V_So6CGRectVAA16ProposedViewSizeVAA0C8SubviewsV5CacheQzztF" => obuntu_sui_v_layout_align_v: layout_explicit_alignment_nil,
-    "_$s7SwiftUI13DismissActionV14callAsFunctionyyF" => obuntu_sui_v_dismiss_call: view_noop,
+    "_$s7SwiftUI13DismissActionV14callAsFunctionyyF" => obuntu_sui_v_dismiss_call: dismiss_call,
     "_$s7SwiftUI6ButtonV6action5labelACyxGyyc_xyXEtcfC" => obuntu_sui_v_button: button_action_label,
     "_$s7SwiftUI6ButtonV4role6action5labelACyxGAA0C4RoleVSg_yycxyXEtcfC" => obuntu_sui_v_button_role: button_role_action_label,
     "_$s7SwiftUI6ButtonVA2A4TextVRszrlE_6actionACyAEGqd___yyctcSyRd__lufC" => obuntu_sui_v_button_title: button_title,
@@ -728,7 +765,9 @@ crate::swift_fns! {
     "_$s7SwiftUI4LinkV11destination5labelACyxG10Foundation3URLV_xyXEtcfC" => obuntu_sui_v_link: link_label,
     "_$s7SwiftUI4LinkVA2A4TextVRszrlE_11destinationACyAEGqd___10Foundation3URLVtcSyRd__lufC" => obuntu_sui_v_link_title: link_title,
     "_$s7SwiftUI12ProgressViewVA2A05EmptyD0VRs_rlEACyA2EGycAERszrlufC" => obuntu_sui_v_progress: progress_indeterminate,
+    "_$s7SwiftUI12ProgressViewVA2A05EmptyD0VRs_rlE5labelACyxAEGxyXE_tcfC" => obuntu_sui_v_progress_label: progress_label,
     "_$s7SwiftUI12ProgressViewV5value5totalACyAA05EmptyD0VAGGqd__Sg_qd__tcAGRszAGRs_SBRd__lufC" => obuntu_sui_v_progress_value: progress_value_total,
+    "_$s7SwiftUI12ProgressViewV5value5total5label17currentValueLabelACyxq_Gqd__Sg_qd__xyXEq_yXEtcSBRd__lufC" => obuntu_sui_v_progress_value_labels: progress_value_total_labels,
     "_$s7SwiftUI5LabelVA2A4TextVRszAA5ImageVRs_rlE_06systemE0ACyAeGGqd___SStcSyRd__lufC" => obuntu_sui_v_label_system: label_system_image,
     "_$s7SwiftUI5LabelV5title4iconACyxq_GxyXE_q_yXEtcfC" => obuntu_sui_v_label: label_title_icon,
     "_$s7SwiftUI14GeometryReaderV7contentACyxGxAA0C5ProxyVc_tcfC" => obuntu_sui_v_geom_reader: geometry_reader_init,
@@ -762,8 +801,21 @@ crate::swift_fns! {
     "_$s7SwiftUI15AsyncImagePhaseO5imageAA0D0VSgvg" => obuntu_sui_v_async_img_phase: async_image_phase_image,
     "_$s7SwiftUI6PickerV9selection5label7contentACyxq_q0_GAA7BindingVyq_G_xq0_yXEtcfC" => obuntu_sui_v_picker: picker_selection_label_content,
     "_$s7SwiftUI5TableV_9selection9sortOrder7columnsACyxAA0C14ForEachContentVyqd__Gq0_Gqd___AA7BindingVy2IDQzSgGALySayqd_0_GGq0_yXEtcAIRs_SkRd__10Foundation14SortComparatorRd_0_7ElementQyd__0C8RowValueRt0_8ComparedQyd_0_AVRSr0_lufC" => obuntu_sui_v_table: empty_runtime_view,
+    "_$s7SwiftUI5TableV_9selection9sortOrder7columnsACyxAA0C14ForEachContentVyqd__Gq0_Gqd___AA7BindingVyShy2IDQzGGALySayqd_0_GGq0_yXEtcAIRs_SkRd__10Foundation14SortComparatorRd_0_7ElementQyd__0C8RowValueRt0_8ComparedQyd_0_AVRSr0_lufC" => obuntu_sui_v_table_set_sort: empty_runtime_view,
+    "_$s7SwiftUI5TableV_9selection7columnsACyxAA0C14ForEachContentVyqd__Gq0_Gqd___AA7BindingVyShy2IDQzGGq0_yXEtcAHRs_SkRd__7ElementQyd__0C8RowValueRt0_lufC" => obuntu_sui_v_table_set: empty_runtime_view,
+    "_$s7SwiftUI5TableV9selection7columns4rowsACyxq_q0_GAA7BindingVy2IDQzSgG_q0_yXEq_yXEtcfC" => obuntu_sui_v_table_rows_opt: empty_runtime_view,
+    "_$s7SwiftUI5TableV9selection7columns4rowsACyxq_q0_GAA7BindingVyShy2IDQzGG_q0_yXEq_yXEtcfC" => obuntu_sui_v_table_rows_set: empty_runtime_view,
     "_$s7SwiftUI11TableColumnVAA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE_5value7contentACyxAGq0_AIGAI_s0fG0Cyxqd__Gq0_xctcSLRd__lufC" => obuntu_sui_v_table_col1: empty_runtime_view,
     "_$s7SwiftUI11TableColumnVAA8ComparedQy_RszAA4TextVRs1_rlE_9sortUsing7contentACyxq_q0_AGGAG_q_q0_xctcfC" => obuntu_sui_v_table_col2: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnVAA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE_5value10comparator7contentACyxAGq0_AIGAI_s0fG0Cyxqd__Gqd_0_q0_xctc8ComparedQyd_0_Rsd__AD04SortH0Rd_0_r0_lufC" => obuntu_sui_v_table_col3: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnVAA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE_5value10comparatorACyxAg2IGAI_s0fG0CyxSSGSSADE08StandardH0VtcAIRs0_rlufC" => obuntu_sui_v_table_col4: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnVAAs5NeverORs_AA4TextVRs1_rlE_7contentACyxAEq0_AGGAG_q0_xctcfC" => obuntu_sui_v_table_col5: empty_runtime_view,
+    "_$s7SwiftUI11TableColumnV5width3min5ideal3maxACyxq_q0_q1_G12CoreGraphics7CGFloatVSg_A2LtF" => obuntu_sui_v_table_col_w_flex: table_col_passthrough,
+    "_$s7SwiftUI11TableColumnV5widthyACyxq_q0_q1_G12CoreGraphics7CGFloatVSgF" => obuntu_sui_v_table_col_w: table_col_passthrough,
+    "_$s7SwiftUI8TableRowVyACyxGxcfC" => obuntu_sui_v_table_row: empty_runtime_view,
+    "_$s7SwiftUI7SectionVA2A15TableRowContentRzAaDR_AaDR0_rlE7content6headerACyAA0d6HeadereF0Vyqd__qd_0_Gq_AA05EmptydeF0Vyqd__GGq_yXE_qd_0_yXEtcAIRszALRs0_0dE5ValueQy_Rsd__AA4ViewRd_0_r0_lufC" => obuntu_sui_v_table_section_hdr: empty_runtime_view,
+    "_$s7SwiftUI7SectionVA2A15TableRowContentRzAaDR_AaDR0_rlE_7contentACyAA0d6HeadereF0Vyqd__AA4TextVGq_AA05EmptydeF0Vyqd__GGqd_0__q_yXEtcAJRszAMRs0_0dE5ValueQy_Rsd__SyRd_0_r0_lufC" => obuntu_sui_v_table_section_title: empty_runtime_view,
+    "_$s7SwiftUI12OutlineGroupVAA7Element_2IDQZRs_AA15TableRowContentR0_q1_Rs0_q2_Rs1_0gH5ValueQy0_ADRtzrlE_8childrenACyxq_AA0gH0Vyqd__GA2NGx_s7KeyPathCyqd__xSgGtcAEQyd__Rs_ANRs0_ANRs1_ANRs2_s12IdentifiableRd__AJRsd__lufC" => obuntu_sui_v_outline_group_table: empty_runtime_view,
     "_$s7SwiftUI19NSViewRepresentablePAAE9_makeView4view6inputsAA01_F7OutputsVAA11_GraphValueVyxG_AA01_F6InputsVtFZ" => obuntu_sui_v_nsvr_make: representable_noop,
     "_$s7SwiftUI19NSViewRepresentablePAAE13_makeViewList4view6inputsAA01_fG7OutputsVAA11_GraphValueVyxG_AA01_fG6InputsVtFZ" => obuntu_sui_v_nsvr_makelist: representable_noop,
     "_$s7SwiftUI19NSViewRepresentablePAAE4bodys5NeverOvg" => obuntu_sui_v_nsvr_body: representable_noop,

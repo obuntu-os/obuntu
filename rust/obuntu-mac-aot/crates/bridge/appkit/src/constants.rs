@@ -414,316 +414,14 @@ pub fn init_string_constants() {
     });
 }
 
-static SHARED_DOC_CTRL: AtomicUsize = AtomicUsize::new(0);
-
-extern "C" fn doc_ctrl_init(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if !obj.is_null() {
-        let _ = SHARED_DOC_CTRL.compare_exchange(0, obj as usize, Ordering::AcqRel, Ordering::Acquire);
-    }
-    obj
-}
-extern "C" fn doc_ctrl_shared(cls: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let cur = SHARED_DOC_CTRL.load(Ordering::Acquire);
-    if cur != 0 {
-        return cur as *mut c_void;
-    }
-    let alloc_sel = obuntu_abi_objc::selector::intern_sel("alloc");
-    let init_sel = obuntu_abi_objc::selector::intern_sel("init");
-    let inst = obuntu_abi_objc::runtime::objc_msgSend(cls, alloc_sel, 0, 0, 0, 0);
-    let inst = if !inst.is_null() {
-        obuntu_abi_objc::runtime::objc_msgSend(inst, init_sel, 0, 0, 0, 0)
-    } else {
-        std::ptr::null_mut()
-    };
-    if !inst.is_null() {
-        obuntu_abi_objc::runtime::objc_retain(inst);
-        let _ = SHARED_DOC_CTRL.compare_exchange(0, inst as usize, Ordering::AcqRel, Ordering::Acquire);
-    }
-    SHARED_DOC_CTRL.load(Ordering::Acquire) as *mut c_void
-}
-static DOC_LIST: std::sync::OnceLock<std::sync::Mutex<Vec<usize>>> = std::sync::OnceLock::new();
-fn doc_list() -> &'static std::sync::Mutex<Vec<usize>> {
-    DOC_LIST.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-
-struct DocumentState {
-    file_url: usize,
-    file_type: usize,
-    display_name: usize,
-    window_controllers: Vec<usize>,
-    change_count: isize,
-}
-static DOC_STATES: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, DocumentState>>> = std::sync::OnceLock::new();
-fn doc_states() -> &'static std::sync::Mutex<HashMap<usize, DocumentState>> {
-    DOC_STATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
-
-extern "C" fn doc_init(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if !obj.is_null() {
-        doc_states().lock().unwrap().entry(obj as usize).or_insert(DocumentState {
-            file_url: 0,
-            file_type: 0,
-            display_name: 0,
-            window_controllers: Vec::new(),
-            change_count: 0,
-        });
-    }
-    obj
-}
-extern "C" fn doc_init_with_type(obj: *mut c_void, _sel: *const c_char, ty: usize, _err: usize, _: usize, _: usize) -> *mut c_void {
-    let init_sel = obuntu_abi_objc::selector::intern_sel("init");
-    let res = obuntu_abi_objc::runtime::objc_msgSend(obj, init_sel, 0, 0, 0, 0);
-    if !res.is_null() && ty != 0 {
-        obuntu_abi_objc::runtime::objc_retain(ty as *mut c_void);
-        if let Some(st) = doc_states().lock().unwrap().get_mut(&(res as usize)) {
-            st.file_type = ty;
-        }
-    }
-    res
-}
-extern "C" fn doc_file_url(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    doc_states().lock().unwrap().get(&(obj as usize)).map_or(std::ptr::null_mut(), |s| s.file_url as *mut c_void)
-}
-extern "C" fn doc_set_file_url(obj: *mut c_void, _sel: *const c_char, url: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if url != 0 { obuntu_abi_objc::runtime::objc_retain(url as *mut c_void); }
-    doc_states().lock().unwrap().entry(obj as usize).or_insert(DocumentState { file_url: 0, file_type: 0, display_name: 0, window_controllers: Vec::new(), change_count: 0 }).file_url = url;
+extern "C-unwind" fn doc_ctrl_nil(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
-extern "C" fn doc_file_type(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    doc_states().lock().unwrap().get(&(obj as usize)).map_or(std::ptr::null_mut(), |s| s.file_type as *mut c_void)
-}
-extern "C" fn doc_set_file_type(obj: *mut c_void, _sel: *const c_char, ty: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if ty != 0 { obuntu_abi_objc::runtime::objc_retain(ty as *mut c_void); }
-    doc_states().lock().unwrap().entry(obj as usize).or_insert(DocumentState { file_url: 0, file_type: 0, display_name: 0, window_controllers: Vec::new(), change_count: 0 }).file_type = ty;
-    std::ptr::null_mut()
-}
-extern "C" fn doc_display_name(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let cur = doc_states().lock().unwrap().get(&(obj as usize)).map_or(0, |s| s.display_name);
-    if cur != 0 { return cur as *mut c_void; }
-    obuntu_abi_foundation::strings::nsstring_from_str("Untitled")
-}
-extern "C" fn doc_set_display_name(obj: *mut c_void, _sel: *const c_char, name: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if name != 0 { obuntu_abi_objc::runtime::objc_retain(name as *mut c_void); }
-    doc_states().lock().unwrap().entry(obj as usize).or_insert(DocumentState { file_url: 0, file_type: 0, display_name: 0, window_controllers: Vec::new(), change_count: 0 }).display_name = name;
-    std::ptr::null_mut()
-}
-extern "C" fn doc_window_controllers(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let vcs: Vec<*mut c_void> = doc_states().lock().unwrap().get(&(obj as usize))
-        .map(|s| s.window_controllers.iter().map(|&p| p as *mut c_void).collect())
-        .unwrap_or_default();
-    obuntu_abi_foundation::collections::nsarray_from_vec(vcs)
-}
-extern "C" fn doc_add_window_controller(obj: *mut c_void, _sel: *const c_char, wc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if wc != 0 {
-        obuntu_abi_objc::runtime::objc_retain(wc as *mut c_void);
-        let mut map = doc_states().lock().unwrap();
-        let st = map.entry(obj as usize).or_insert(DocumentState { file_url: 0, file_type: 0, display_name: 0, window_controllers: Vec::new(), change_count: 0 });
-        if !st.window_controllers.contains(&wc) {
-            st.window_controllers.push(wc);
-        }
-        drop(map);
-        obuntu_abi_objc::runtime::objc_msgSend(wc as *mut c_void, obuntu_abi_objc::selector::intern_sel("setDocument:"), obj as usize, 0, 0, 0);
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn doc_remove_window_controller(obj: *mut c_void, _sel: *const c_char, wc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(st) = doc_states().lock().unwrap().get_mut(&(obj as usize)) {
-        st.window_controllers.retain(|&p| p != wc);
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn doc_show_windows(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let wcs: Vec<usize> = doc_states().lock().unwrap().get(&(obj as usize))
-        .map(|s| s.window_controllers.clone())
-        .unwrap_or_default();
-    let show_sel = obuntu_abi_objc::selector::intern_sel("showWindow:");
-    for wc in wcs {
-        obuntu_abi_objc::runtime::objc_msgSend(wc as *mut c_void, show_sel, obj as usize, 0, 0, 0);
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn doc_is_edited(obj: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let edited = doc_states().lock().unwrap().get(&(obj as usize)).is_some_and(|s| s.change_count != 0);
-    usize::from(edited) as *mut c_void
-}
-extern "C" fn doc_update_change_count(obj: *mut c_void, _sel: *const c_char, change: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if let Some(st) = doc_states().lock().unwrap().get_mut(&(obj as usize)) {
-        match change {
-            0 => st.change_count += 1,
-            1 => st.change_count = (st.change_count - 1).max(0),
-            2 | 4 => st.change_count = 0,
-            _ => {}
-        }
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn doc_ctrl_documents(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let docs: Vec<*mut c_void> = doc_list().lock().unwrap().iter().map(|&p| p as *mut c_void).collect();
-    obuntu_abi_foundation::collections::nsarray_from_vec(docs)
-}
-extern "C" fn doc_ctrl_current_doc(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    doc_list().lock().unwrap().last().copied().unwrap_or(0) as *mut c_void
-}
-extern "C" fn doc_ctrl_add_doc(_: *mut c_void, _: *const c_char, doc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if doc != 0 {
-        obuntu_abi_objc::runtime::objc_retain(doc as *mut c_void);
-        let mut list = doc_list().lock().unwrap();
-        if !list.contains(&doc) { list.push(doc); }
-    }
-    std::ptr::null_mut()
-}
-extern "C" fn doc_ctrl_remove_doc(_: *mut c_void, _: *const c_char, doc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    doc_list().lock().unwrap().retain(|&p| p != doc);
-    std::ptr::null_mut()
-}
-extern "C" fn doc_ctrl_new_document(ctrl: *mut c_void, _: *const c_char, _sender: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut err: *mut c_void = std::ptr::null_mut();
-    let _ = obuntu_abi_objc::runtime::objc_msgSend(
-        ctrl,
-        obuntu_abi_objc::selector::intern_sel("openUntitledDocumentAndDisplay:error:"),
-        1,
-        &mut err as *mut *mut c_void as usize,
-        0,
-        0,
-    );
-    std::ptr::null_mut()
-}
-extern "C" fn doc_ctrl_open_untitled(ctrl: *mut c_void, _: *const c_char, display: usize, err: usize, _: usize, _: usize) -> *mut c_void {
-    let ty = obuntu_abi_objc::runtime::objc_msgSend(ctrl, obuntu_abi_objc::selector::intern_sel("defaultType"), 0, 0, 0, 0);
-    let doc = obuntu_abi_objc::runtime::objc_msgSend(
-        ctrl,
-        obuntu_abi_objc::selector::intern_sel("makeUntitledDocumentOfType:error:"),
-        ty as usize,
-        err,
-        0,
-        0,
-    );
-    if !doc.is_null() {
-        obuntu_abi_objc::runtime::objc_msgSend(ctrl, obuntu_abi_objc::selector::intern_sel("addDocument:"), doc as usize, 0, 0, 0);
-        obuntu_abi_objc::runtime::objc_msgSend(doc, obuntu_abi_objc::selector::intern_sel("makeWindowControllers"), 0, 0, 0, 0);
-        if display != 0 {
-            obuntu_abi_objc::runtime::objc_msgSend(doc, obuntu_abi_objc::selector::intern_sel("showWindows"), 0, 0, 0, 0);
-        }
-    }
-    doc
-}
-extern "C" fn doc_ctrl_make_untitled(ctrl: *mut c_void, _: *const c_char, ty: usize, err: usize, _: usize, _: usize) -> *mut c_void {
-    let cls = obuntu_abi_objc::runtime::objc_msgSend(ctrl, obuntu_abi_objc::selector::intern_sel("documentClassForType:"), ty, 0, 0, 0);
-    let cls = if cls.is_null() {
-        objc_getClass(c"NSDocument".as_ptr()) as *mut c_void
-    } else {
-        cls
-    };
-    let inst = obuntu_abi_objc::runtime::objc_msgSend(cls, obuntu_abi_objc::selector::intern_sel("alloc"), 0, 0, 0, 0);
-    if inst.is_null() { return std::ptr::null_mut(); }
-    obuntu_abi_objc::runtime::objc_msgSend(inst, obuntu_abi_objc::selector::intern_sel("initWithType:error:"), ty, err, 0, 0)
-}
-struct DocTypeEntry {
-    name: String,
-    class_name: String,
-    role: String,
-    content_types: Vec<String>,
-}
-
-fn info_document_types() -> Vec<DocTypeEntry> {
-    init_foundation_classes();
-    let bcls = objc_getClass(c"NSBundle".as_ptr());
-    if bcls.is_null() {
-        return Vec::new();
-    }
-    let main_b = obuntu_abi_objc::runtime::objc_msgSend(bcls as *mut c_void, obuntu_abi_objc::selector::intern_sel("mainBundle"), 0, 0, 0, 0);
-    if main_b.is_null() {
-        return Vec::new();
-    }
-    let key = nsstring_from_str("CFBundleDocumentTypes");
-    let arr = obuntu_abi_objc::runtime::objc_msgSend(main_b, obuntu_abi_objc::selector::intern_sel("objectForInfoDictionaryKey:"), key as usize, 0, 0, 0);
-    if arr.is_null() {
-        return Vec::new();
-    }
-    let count = obuntu_abi_objc::runtime::objc_msgSend(arr, obuntu_abi_objc::selector::intern_sel("count"), 0, 0, 0, 0) as usize;
-    let obj_at = obuntu_abi_objc::selector::intern_sel("objectAtIndex:");
-    let obj_for_key = obuntu_abi_objc::selector::intern_sel("objectForKey:");
-    let k_name = nsstring_from_str("CFBundleTypeName") as usize;
-    let k_cls = nsstring_from_str("NSDocumentClass") as usize;
-    let k_role = nsstring_from_str("CFBundleTypeRole") as usize;
-    let k_cts = nsstring_from_str("LSItemContentTypes") as usize;
-    let mut out = Vec::new();
-    for i in 0..count {
-        let dict = obuntu_abi_objc::runtime::objc_msgSend(arr, obj_at, i, 0, 0, 0);
-        if dict.is_null() {
-            continue;
-        }
-        let name = extract_string(obuntu_abi_objc::runtime::objc_msgSend(dict, obj_for_key, k_name, 0, 0, 0));
-        let class_name = extract_string(obuntu_abi_objc::runtime::objc_msgSend(dict, obj_for_key, k_cls, 0, 0, 0));
-        let role = extract_string(obuntu_abi_objc::runtime::objc_msgSend(dict, obj_for_key, k_role, 0, 0, 0));
-        let mut content_types = Vec::new();
-        let cts = obuntu_abi_objc::runtime::objc_msgSend(dict, obj_for_key, k_cts, 0, 0, 0);
-        if !cts.is_null() {
-            let n = obuntu_abi_objc::runtime::objc_msgSend(cts, obuntu_abi_objc::selector::intern_sel("count"), 0, 0, 0, 0) as usize;
-            for j in 0..n {
-                let s = extract_string(obuntu_abi_objc::runtime::objc_msgSend(cts, obj_at, j, 0, 0, 0));
-                if !s.is_empty() {
-                    content_types.push(s);
-                }
-            }
-        }
-        if !class_name.is_empty() {
-            out.push(DocTypeEntry { name, class_name, role, content_types });
-        }
-    }
-    out
-}
-
-pub fn has_editor_document_types() -> bool {
-    info_document_types().iter().any(|e| e.role.is_empty() || e.role == "Editor")
-}
-
-extern "C" fn doc_ctrl_default_type(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let entries = info_document_types();
-    let chosen = entries
-        .iter()
-        .find(|e| e.role.is_empty() || e.role == "Editor")
-        .or_else(|| entries.first());
-    match chosen {
-        Some(e) if !e.name.is_empty() => nsstring_from_str(&e.name),
-        Some(e) if !e.content_types.is_empty() => nsstring_from_str(&e.content_types[0]),
-        _ => std::ptr::null_mut(),
-    }
-}
-
-extern "C" fn doc_ctrl_document_class_for_type(_: *mut c_void, _: *const c_char, ty: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let wanted = extract_string(ty as *const c_void);
-    let entries = info_document_types();
-    let found = entries
-        .iter()
-        .find(|e| !wanted.is_empty() && (e.name == wanted || e.content_types.iter().any(|c| c == &wanted)))
-        .or_else(|| entries.iter().find(|e| e.role.is_empty() || e.role == "Editor"))
-        .or_else(|| entries.first());
-    match found {
-        Some(e) => resolve_class_by_name(&e.class_name) as *mut c_void,
-        None => std::ptr::null_mut(),
-    }
-}
-
-extern "C" fn doc_ctrl_document_class_names(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut names = Vec::new();
-    for e in info_document_types() {
-        if !names.contains(&e.class_name) {
-            names.push(e.class_name);
-        }
-    }
-    let objs: Vec<*mut c_void> = names.iter().map(|s| nsstring_from_str(s)).collect();
-    obuntu_abi_foundation::collections::nsarray_from_vec(objs)
-}
-
-extern "C" fn doc_ctrl_nil(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    std::ptr::null_mut()
-}
-extern "C" fn doc_ctrl_empty_arr(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn doc_ctrl_empty_arr(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_foundation::collections::nsarray_from_vec(Vec::new())
 }
 
-extern "C" fn ruler_init_with_scroll_view(
+extern "C-unwind" fn ruler_init_with_scroll_view(
     this: *mut c_void,
     _: *const c_char,
     scroll_view: usize,
@@ -765,11 +463,11 @@ extern "C" fn ruler_init_with_scroll_view(
     this
 }
 
-extern "C" fn ruler_required_thickness(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
+extern "C-unwind" fn ruler_required_thickness(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
     f64::from_bits(obuntu_abi_foundation::props::load_or(this, "ruleThickness", 16.0f64.to_bits()))
 }
 
-extern "C" fn ruler_invalidate_hash_marks(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ruler_invalidate_hash_marks(this: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_objc::runtime::objc_msgSend(this, obuntu_abi_objc::selector::intern_sel("setNeedsDisplay:"), 1, 0, 0, 0);
     std::ptr::null_mut()
 }
@@ -788,13 +486,10 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
     let ns_view = objc_getClass(b"NSView\0".as_ptr() as *const c_char);
     let ns_control = objc_getClass(b"NSControl\0".as_ptr() as *const c_char);
     let ns_vc = objc_getClass(b"NSViewController\0".as_ptr() as *const c_char);
-    let extra_specs: [(&str, *const ObjcClass); 22] = [
+    let extra_specs: [(&str, *const ObjcClass); 18] = [
         ("NSColorSpace", ns_obj),
         ("NSColorSampler", ns_obj),
-        ("NSDocument", ns_obj),
-        ("NSDocumentController", ns_obj),
         ("NSTextInputContext", ns_obj),
-        ("NSFileWrapper", ns_obj),
         ("NSMetadataQuery", ns_obj),
         ("NSRulerView", if !ns_view.is_null() { ns_view } else { ns_obj }),
         ("NSRulerMarker", ns_obj),
@@ -803,7 +498,6 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("NSTextFinder", ns_obj),
         ("NSColorList", ns_obj),
         ("NSUserUnixTask", ns_obj),
-        ("NSFileAccessIntent", ns_obj),
         ("NSScriptCommand", ns_obj),
         ("NSScriptObjectSpecifier", ns_obj),
         ("NSTouchBar", ns_obj),
@@ -847,49 +541,6 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
             obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("noteClientStringWillChange"), doc_ctrl_nil as *const c_void, std::ptr::null());
             obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("performAction:"), doc_ctrl_nil as *const c_void, std::ptr::null());
             obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("validateAction:"), doc_ctrl_nil as *const c_void, std::ptr::null());
-        }
-        if cls_name == "NSDocument" {
-            let cm = cls as *mut ObjcClass;
-            let add = |s: &str, f: *const c_void| {
-                obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel(s), f, std::ptr::null());
-            };
-            add("init", doc_init as *const c_void);
-            add("initWithType:error:", doc_init_with_type as *const c_void);
-            add("fileURL", doc_file_url as *const c_void);
-            add("setFileURL:", doc_set_file_url as *const c_void);
-            add("fileType", doc_file_type as *const c_void);
-            add("setFileType:", doc_set_file_type as *const c_void);
-            add("displayName", doc_display_name as *const c_void);
-            add("setDisplayName:", doc_set_display_name as *const c_void);
-            add("windowControllers", doc_window_controllers as *const c_void);
-            add("addWindowController:", doc_add_window_controller as *const c_void);
-            add("removeWindowController:", doc_remove_window_controller as *const c_void);
-            add("makeWindowControllers", doc_ctrl_nil as *const c_void);
-            add("showWindows", doc_show_windows as *const c_void);
-            add("isDocumentEdited", doc_is_edited as *const c_void);
-            add("updateChangeCount:", doc_update_change_count as *const c_void);
-            add("close", doc_ctrl_nil as *const c_void);
-            obuntu_abi_objc::runtime::class_add_class_method(cm, obuntu_abi_objc::selector::intern_sel("autosavesInPlace"), doc_ctrl_nil as *const c_void);
-            obuntu_abi_objc::runtime::class_add_class_method(cm, obuntu_abi_objc::selector::intern_sel("readableTypes"), doc_ctrl_empty_arr as *const c_void);
-            obuntu_abi_objc::runtime::class_add_class_method(cm, obuntu_abi_objc::selector::intern_sel("writableTypes"), doc_ctrl_empty_arr as *const c_void);
-        }
-        if cls_name == "NSDocumentController" {
-            let cm = cls as *mut ObjcClass;
-            obuntu_abi_objc::runtime::class_add_class_method(cm, obuntu_abi_objc::selector::intern_sel("sharedDocumentController"), doc_ctrl_shared as *const c_void);
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("init"), doc_ctrl_init as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("documents"), doc_ctrl_documents as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("currentDocument"), doc_ctrl_current_doc as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("addDocument:"), doc_ctrl_add_doc as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("removeDocument:"), doc_ctrl_remove_doc as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("recentDocumentURLs"), doc_ctrl_empty_arr as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("newDocument:"), doc_ctrl_new_document as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("openUntitledDocumentAndDisplay:error:"), doc_ctrl_open_untitled as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("makeUntitledDocumentOfType:error:"), doc_ctrl_make_untitled as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("defaultType"), doc_ctrl_default_type as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("documentClassForType:"), doc_ctrl_document_class_for_type as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("documentClassNames"), doc_ctrl_document_class_names as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("noteNewRecentDocumentURL:"), doc_ctrl_nil as *const c_void, std::ptr::null());
-            obuntu_abi_objc::runtime::class_addMethod(cm, obuntu_abi_objc::selector::intern_sel("setAutosavingDelay:"), doc_ctrl_nil as *const c_void, std::ptr::null());
         }
         if cls_name == "NSMetadataQuery" {
             let cm = cls as *mut ObjcClass;

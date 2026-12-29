@@ -191,6 +191,8 @@ pub enum Modifier {
     Mask(Rc<Node>, Alignment),
     /// Runs `(Bool) -> Void` when the pointer enters (`true`) or leaves the content.
     OnHover(Rc<Closure>),
+    /// Tells the app when something it measures of the content changes.
+    OnGeometry(Rc<crate::lifetimes::GeometrySpec>),
     /// Ties the text fields of the content to a `@FocusState`.
     Focus(Rc<FocusSpec>),
     /// Changes the colours of everything the content draws.

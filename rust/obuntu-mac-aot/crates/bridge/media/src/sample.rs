@@ -526,6 +526,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_CMSampleBufferGetSampleTimingInfo", CMSampleBufferGetSampleTimingInfo as *const ()),
         ("_CMSampleBufferGetNumSampleTimingEntries", CMSampleBufferGetNumSampleTimingEntries as *const ()),
         ("_CMSampleBufferGetSampleTimingInfoArray", CMSampleBufferGetSampleTimingInfoArray as *const ()),
+        ("_CMSampleBufferGetOutputSampleTimingInfoArray", CMSampleBufferGetSampleTimingInfoArray as *const ()),
         ("_CMSampleBufferGetSampleAttachmentsArray", CMSampleBufferGetSampleAttachmentsArray as *const ()),
         ("_CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer", CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer as *const ()),
         ("_CMSampleBufferCopyPCMDataIntoAudioBufferList", CMSampleBufferCopyPCMDataIntoAudioBufferList as *const ()),

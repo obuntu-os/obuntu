@@ -4,6 +4,7 @@
 pub mod app;
 pub mod appearance;
 pub mod appkit_ext;
+mod appkit_more;
 pub mod color;
 pub mod constants;
 pub mod cursor;
@@ -14,6 +15,7 @@ mod controls;
 mod field_editor;
 mod file_panel;
 pub mod focus;
+mod pace;
 mod panes;
 mod pasteboard;
 mod rich;
@@ -23,6 +25,7 @@ mod scrolling;
 pub(crate) static KEY_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod sheets;
 mod solver;
+mod spell_checker;
 pub mod drawing;
 pub mod effects;
 pub mod events;
@@ -37,6 +40,7 @@ mod carbon_pasteboard;
 mod color_spaces;
 mod combo_button;
 mod frames;
+mod gestures;
 pub mod opengl;
 mod text_input;
 pub mod menus;
@@ -44,6 +48,9 @@ mod nib;
 mod nib_load;
 mod bindings;
 mod more_calls;
+mod small_calls;
+mod temporary;
+pub mod documents;
 mod cell_objects;
 mod carbon_more;
 mod chooser_panels;
@@ -61,7 +68,7 @@ mod collection;
 mod dragging;
 mod panels;
 mod collection_layout;
-mod toolbar;
+pub mod toolbar;
 pub mod views;
 pub mod window;
 mod window_order;
@@ -130,6 +137,7 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         scrolling::register();
         text_system::register();
         text_view::register();
+        temporary::register();
         field_editor::register();
         bindings::register();
         more_calls::register();
@@ -152,10 +160,11 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         sheets::register();
         chooser_panels::register();
         file_panel::register();
-        let gr = obuntu_abi_foundation::payload::subclass("NSGestureRecognizer", "NSObject");
-        let _ = obuntu_abi_foundation::payload::subclass("NSClickGestureRecognizer", "NSGestureRecognizer");
-        let _ = obuntu_abi_foundation::payload::subclass("NSGridView", "NSView");
-        let _ = gr;
+        spell_checker::register();
+        appkit_more::register_classes();
+        gestures::register();
+        small_calls::register();
+        documents::register();
         appearance::register_owners();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(frames::metal);
@@ -203,6 +212,7 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSImage", "_OBJC_CLASS_$_NSImage", "_OBJC_METACLASS_$_NSImage"),
     ("NSImageRep", "_OBJC_CLASS_$_NSImageRep", "_OBJC_METACLASS_$_NSImageRep"),
     ("NSBitmapImageRep", "_OBJC_CLASS_$_NSBitmapImageRep", "_OBJC_METACLASS_$_NSBitmapImageRep"),
+    ("NSSpellChecker", "_OBJC_CLASS_$_NSSpellChecker", "_OBJC_METACLASS_$_NSSpellChecker"),
     ("NSViewController", "_OBJC_CLASS_$_NSViewController", "_OBJC_METACLASS_$_NSViewController"),
     ("NSWindowController", "_OBJC_CLASS_$_NSWindowController", "_OBJC_METACLASS_$_NSWindowController"),
     ("NSScreen", "_OBJC_CLASS_$_NSScreen", "_OBJC_METACLASS_$_NSScreen"),
@@ -213,6 +223,8 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSPanel", "_OBJC_CLASS_$_NSPanel", "_OBJC_METACLASS_$_NSPanel"),
     ("NSAlert", "_OBJC_CLASS_$_NSAlert", "_OBJC_METACLASS_$_NSAlert"),
     ("NSOpenPanel", "_OBJC_CLASS_$_NSOpenPanel", "_OBJC_METACLASS_$_NSOpenPanel"),
+    ("NSDocument", "_OBJC_CLASS_$_NSDocument", "_OBJC_METACLASS_$_NSDocument"),
+    ("NSDocumentController", "_OBJC_CLASS_$_NSDocumentController", "_OBJC_METACLASS_$_NSDocumentController"),
     ("NSSavePanel", "_OBJC_CLASS_$_NSSavePanel", "_OBJC_METACLASS_$_NSSavePanel"),
     ("NSOpenGLContext", "_OBJC_CLASS_$_NSOpenGLContext", "_OBJC_METACLASS_$_NSOpenGLContext"),
     ("NSOpenGLPixelFormat", "_OBJC_CLASS_$_NSOpenGLPixelFormat", "_OBJC_METACLASS_$_NSOpenGLPixelFormat"),
@@ -287,6 +299,11 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSGestureRecognizer", "_OBJC_CLASS_$_NSGestureRecognizer", "_OBJC_METACLASS_$_NSGestureRecognizer"),
     ("NSClickGestureRecognizer", "_OBJC_CLASS_$_NSClickGestureRecognizer", "_OBJC_METACLASS_$_NSClickGestureRecognizer"),
     ("NSGridView", "_OBJC_CLASS_$_NSGridView", "_OBJC_METACLASS_$_NSGridView"),
+    ("NSGridRow", "_OBJC_CLASS_$_NSGridRow", "_OBJC_METACLASS_$_NSGridRow"),
+    ("NSGridColumn", "_OBJC_CLASS_$_NSGridColumn", "_OBJC_METACLASS_$_NSGridColumn"),
+    ("NSGridCell", "_OBJC_CLASS_$_NSGridCell", "_OBJC_METACLASS_$_NSGridCell"),
+    ("NSPanGestureRecognizer", "_OBJC_CLASS_$_NSPanGestureRecognizer", "_OBJC_METACLASS_$_NSPanGestureRecognizer"),
+    ("NSPressGestureRecognizer", "_OBJC_CLASS_$_NSPressGestureRecognizer", "_OBJC_METACLASS_$_NSPressGestureRecognizer"),
     ("NSTextFieldCell", "_OBJC_CLASS_$_NSTextFieldCell", "_OBJC_METACLASS_$_NSTextFieldCell"),
     ("NSColorPanel", "_OBJC_CLASS_$_NSColorPanel", "_OBJC_METACLASS_$_NSColorPanel"),
     ("NSColorWell", "_OBJC_CLASS_$_NSColorWell", "_OBJC_METACLASS_$_NSColorWell"),
@@ -301,6 +318,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     processes::register(syms);
     syms.insert("_CGSSetWindowAlpha", effects::cgs_set_alpha as *const () as usize);
     carbon_more::symbols(syms);
+    appkit_more::register_symbols(syms);
     for &(name, cls_sym, meta_sym) in APPKIT_CLASS_SYMBOLS {
         let cname = CString::new(name).unwrap();
         let cls = objc_getClass(cname.as_ptr() as *const c_char);
@@ -409,7 +427,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static CLICKS: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn on_click(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn on_click(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             CLICKS.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
@@ -508,11 +526,11 @@ mod tests {
         assert!(!main_scr.is_null());
         let screens = objc_msgSend(scr_cls as *mut c_void, intern_sel("screens"), 0, 0, 0, 0);
         assert_eq!(objc_msgSend(screens, intern_sel("count"), 0, 0, 0, 0) as usize, obuntu_bridge_wayland::displays().len());
-        let scale_imp: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe {
+        let scale_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 = unsafe {
             std::mem::transmute(class_getMethodImplementation(scr_cls, intern_sel("backingScaleFactor")))
         };
         assert!(scale_imp(main_scr, intern_sel("backingScaleFactor")) >= 1.0);
-        let frame_imp: extern "C" fn(*mut c_void, *const c_char) -> CGRect = unsafe {
+        let frame_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGRect = unsafe {
             std::mem::transmute(class_getMethodImplementation(scr_cls, intern_sel("frame")))
         };
         assert_eq!(frame_imp(main_scr, intern_sel("frame")).size.width, obuntu_bridge_wayland::main_display().width as f64);
@@ -663,7 +681,7 @@ mod tests {
         // Class size accessors returning f64 in xmm0
         let get_cls_f64 = |sel_name: &str| -> f64 {
             let sel = intern_sel(sel_name);
-            let imp: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+            let imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
                 unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, sel)) };
             imp(font_cls, sel)
         };
@@ -673,7 +691,7 @@ mod tests {
 
         // [NSFont systemFontOfSize:weight:] with exact xmm0/xmm1 ABI
         let sys_wt_sel = intern_sel("systemFontOfSize:weight:");
-        let sys_wt_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
+        let sys_wt_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, sys_wt_sel)) };
         let f = sys_wt_imp(font_cls, sys_wt_sel, 16.0, 0.4);
         assert!(!f.is_null());
@@ -681,7 +699,7 @@ mod tests {
         let font_inst_cls = object_getClass(f as *const c_void);
         let get_inst_f64 = |obj: *mut c_void, sel_name: &str| -> f64 {
             let sel = intern_sel(sel_name);
-            let imp: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+            let imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
                 unsafe { std::mem::transmute(class_getMethodImplementation(font_inst_cls, sel)) };
             imp(obj, sel)
         };
@@ -697,7 +715,7 @@ mod tests {
 
         // maximumAdvancement -> CGSize { width: size, height: 0.0 }
         let max_adv_sel = intern_sel("maximumAdvancement");
-        let max_adv_imp: extern "C" fn(*mut c_void, *const c_char) -> CGSize =
+        let max_adv_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGSize =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_inst_cls, max_adv_sel)) };
         let adv = max_adv_imp(f, max_adv_sel);
         assert_eq!(adv, CGSize { width: 16.0, height: 0.0 });
@@ -709,7 +727,7 @@ mod tests {
 
         // Monospaced & all factory selectors
         let mono_sel = intern_sel("monospacedSystemFontOfSize:weight:");
-        let mono_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
+        let mono_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, mono_sel)) };
         let mf = mono_imp(font_cls, mono_sel, 14.0, 0.0);
         assert!(!mf.is_null());
@@ -727,7 +745,7 @@ mod tests {
             "messageFontOfSize:",
         ] {
             let sel = intern_sel(factory_sel);
-            let imp: extern "C" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
+            let imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
                 unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, sel)) };
             let inst = imp(font_cls, sel, 15.0);
             assert!(!inst.is_null(), "{factory_sel} returned nil");
@@ -736,7 +754,7 @@ mod tests {
 
         // [NSFont fontWithName:size:]
         let fwn_sel = intern_sel("fontWithName:size:");
-        let fwn_imp: extern "C" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
+        let fwn_imp: extern "C-unwind" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, fwn_sel)) };
         let menlo = fwn_imp(font_cls, fwn_sel, nsstring_from_str("Menlo"), 12.0);
         assert_eq!(nsstring_to_string(objc_msgSend(menlo, intern_sel("familyName"), 0, 0, 0, 0)).as_deref(), Some("Menlo"));
@@ -746,21 +764,21 @@ mod tests {
         let fd = objc_msgSend(f, intern_sel("fontDescriptor"), 0, 0, 0, 0);
         assert!(!fd.is_null());
         let fd_cls_obj = object_getClass(fd as *const c_void);
-        let fd_size_imp: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+        let fd_size_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
             unsafe { std::mem::transmute(class_getMethodImplementation(fd_cls_obj, intern_sel("pointSize"))) };
         assert_eq!(fd_size_imp(fd, intern_sel("pointSize")), 16.0);
-        let fd_traits_imp: extern "C" fn(*mut c_void, *const c_char) -> u32 =
+        let fd_traits_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> u32 =
             unsafe { std::mem::transmute(class_getMethodImplementation(fd_cls_obj, intern_sel("symbolicTraits"))) };
         assert_ne!(fd_traits_imp(fd, intern_sel("symbolicTraits")) & font::NS_FONT_TRAIT_BOLD, 0);
 
         let dwn_sel = intern_sel("fontDescriptorWithName:size:");
-        let dwn_imp: extern "C" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
+        let dwn_imp: extern "C-unwind" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(desc_meta, dwn_sel)) };
         let fd2 = dwn_imp(desc_cls, dwn_sel, nsstring_from_str("Helvetica"), 18.0);
         assert_eq!(nsstring_to_string(objc_msgSend(fd2, intern_sel("postscriptName"), 0, 0, 0, 0)).as_deref(), Some("Helvetica"));
         let fd3 = objc_msgSend(fd2, intern_sel("fontDescriptorWithFamily:"), nsstring_from_str("Inter") as usize, 0, 0, 0);
         let fd_ws_sel = intern_sel("fontDescriptorWithSize:");
-        let fd_ws_imp: extern "C" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
+        let fd_ws_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(fd_cls_obj, fd_ws_sel)) };
         let fd4 = fd_ws_imp(fd3, fd_ws_sel, 22.0);
         let fd5 = objc_msgSend(fd4, intern_sel("fontDescriptorWithSymbolicTraits:"), (font::NS_FONT_TRAIT_BOLD | font::NS_FONT_TRAIT_ITALIC) as usize, 0, 0, 0);
@@ -773,7 +791,7 @@ mod tests {
         assert!(!objc_msgSend(fd6, intern_sel("fontAttributes"), 0, 0, 0, 0).is_null());
 
         let fwd_sel = intern_sel("fontWithDescriptor:size:");
-        let fwd_imp: extern "C" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
+        let fwd_imp: extern "C-unwind" fn(*mut c_void, *const c_char, *const c_void, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, fwd_sel)) };
         let from_desc = fwd_imp(font_cls, fwd_sel, fd6, 0.0);
         assert_eq!(get_inst_f64(from_desc, "pointSize"), 24.0);
@@ -830,7 +848,7 @@ mod tests {
 
         let fm_inst_cls = object_getClass(fm1 as *const c_void);
         let conv_sz_sel = intern_sel("convertFont:toSize:");
-        let conv_sz_imp: extern "C" fn(*mut c_void, *const c_char, *mut c_void, f64) -> *mut c_void =
+        let conv_sz_imp: extern "C-unwind" fn(*mut c_void, *const c_char, *mut c_void, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(fm_inst_cls, conv_sz_sel)) };
         let resized = conv_sz_imp(fm1, conv_sz_sel, bold_italic, 20.0);
         assert_eq!(get_inst_f64(resized, "pointSize"), 20.0);
@@ -856,7 +874,7 @@ mod tests {
         assert_eq!(nsstring_to_string(objc_msgSend(reface, intern_sel("fontName"), 0, 0, 0, 0)).as_deref(), Some("Helvetica-Bold"));
 
         let fwftws_sel = intern_sel("fontWithFamily:traits:weight:size:");
-        let fwftws_imp: extern "C" fn(*mut c_void, *const c_char, *const c_void, usize, isize, f64) -> *mut c_void =
+        let fwftws_imp: extern "C-unwind" fn(*mut c_void, *const c_char, *const c_void, usize, isize, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(fm_inst_cls, fwftws_sel)) };
         let custom_f = fwftws_imp(fm1, fwftws_sel, nsstring_from_str("Menlo"), font::NS_FONT_TRAIT_MONOSPACE as usize, 9, 15.0);
         assert_eq!(get_inst_f64(custom_f, "pointSize"), 15.0);
@@ -873,28 +891,23 @@ mod tests {
         let win_cls = object_getClass(win as *const c_void);
         let from_pt_sel = intern_sel("convertPointFromScreen:");
         let to_pt_sel = intern_sel("convertPointToScreen:");
-        let from_pt_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) -> CGPoint =
+        let from_pt_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) -> CGPoint =
             unsafe { std::mem::transmute(class_getMethodImplementation(win_cls, from_pt_sel)) };
-        let to_pt_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) -> CGPoint =
+        let to_pt_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) -> CGPoint =
             unsafe { std::mem::transmute(class_getMethodImplementation(win_cls, to_pt_sel)) };
         assert_eq!(from_pt_imp(win, from_pt_sel, 120.0, 80.0), CGPoint { x: 120.0, y: 80.0 });
         assert_eq!(to_pt_imp(win, to_pt_sel, 120.0, 80.0), CGPoint { x: 120.0, y: 80.0 });
 
-        let mut out_rect = CGRect::new(0.0, 0.0, 0.0, 0.0);
-        obuntu_abi_objc::dispatch::objc_msgSend_stret(
-            &mut out_rect as *mut CGRect as *mut c_void,
-            win,
-            intern_sel("convertRectFromScreen:"),
-            0, 0, 0,
-        );
-        assert_eq!((out_rect.size.width, out_rect.size.height), (640.0, 480.0));
-        obuntu_abi_objc::dispatch::objc_msgSend_stret(
-            &mut out_rect as *mut CGRect as *mut c_void,
-            win,
-            intern_sel("convertRectToScreen:"),
-            0, 0, 0,
-        );
-        assert_eq!((out_rect.size.width, out_rect.size.height), (640.0, 480.0));
+        window::set_frame(win as usize, CGRect::new(100.0, 50.0, 640.0, 480.0));
+        let convert = |m: &str, r: CGRect| {
+            let f: extern "C-unwind" fn(*mut c_void, *const c_char, CGRect) -> CGRect =
+                unsafe { std::mem::transmute(class_getMethodImplementation(win_cls, intern_sel(m))) };
+            f(win, intern_sel(m), r)
+        };
+        let inside = CGRect::new(10.0, 20.0, 30.0, 40.0);
+        let outside = convert("convertRectToScreen:", inside);
+        assert_eq!(outside, CGRect::new(110.0, 70.0, 30.0, 40.0));
+        assert_eq!(convert("convertRectFromScreen:", outside), inside);
         objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
     }
 
@@ -932,7 +945,7 @@ mod tests {
         assert_eq!(objc_msgSend(img, intern_sel("isValid"), 0, 0, 0, 0) as usize, 1);
 
         let inst_cls = object_getClass(img as *const c_void);
-        let size_imp: extern "C" fn(*mut c_void, *const c_char) -> CGSize =
+        let size_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGSize =
             unsafe { std::mem::transmute(class_getMethodImplementation(inst_cls, intern_sel("size"))) };
         assert_eq!(size_imp(img, intern_sel("size")), CGSize { width: 48.0, height: 32.0 });
 
@@ -954,7 +967,7 @@ mod tests {
         assert!(!objc_msgSend(rep, intern_sel("bitmapData"), 0, 0, 0, 0).is_null());
 
         let rep_cls = object_getClass(rep as *const c_void);
-        let rep_size_imp: extern "C" fn(*mut c_void, *const c_char) -> CGSize =
+        let rep_size_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGSize =
             unsafe { std::mem::transmute(class_getMethodImplementation(rep_cls, intern_sel("size"))) };
         assert_eq!(rep_size_imp(rep, intern_sel("size")), CGSize { width: 48.0, height: 32.0 });
 
@@ -993,11 +1006,11 @@ mod tests {
 
         // initWithSize: + setSize: via x86_64 xmm0/xmm1 ABI
         let sized_raw = class_createInstance(img_cls, 0);
-        let init_sz_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
+        let init_sz_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(inst_cls, intern_sel("initWithSize:"))) };
         let sized = init_sz_imp(sized_raw, intern_sel("initWithSize:"), 64.0, 40.0);
         assert_eq!(size_imp(sized, intern_sel("size")), CGSize { width: 64.0, height: 40.0 });
-        let set_sz_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) =
+        let set_sz_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) =
             unsafe { std::mem::transmute(class_getMethodImplementation(inst_cls, intern_sel("setSize:"))) };
         set_sz_imp(sized, intern_sel("setSize:"), 96.0, 80.0);
         assert_eq!(size_imp(sized, intern_sel("size")), CGSize { width: 96.0, height: 80.0 });
@@ -1046,41 +1059,41 @@ mod tests {
             std::mem::take(&mut *g)
         }
 
-        extern "C" fn on_will_move_sv(_: *mut c_void, _: *const c_char, sv: usize) {
+        extern "C-unwind" fn on_will_move_sv(_: *mut c_void, _: *const c_char, sv: usize) {
             rec(if sv != 0 { "willMoveToSuperview:nonnil" } else { "willMoveToSuperview:nil" });
         }
-        extern "C" fn on_will_move_win(_: *mut c_void, _: *const c_char, w: usize) {
+        extern "C-unwind" fn on_will_move_win(_: *mut c_void, _: *const c_char, w: usize) {
             rec(if w != 0 { "willMoveToWindow:nonnil" } else { "willMoveToWindow:nil" });
         }
-        extern "C" fn on_did_move_sv(_: *mut c_void, _: *const c_char) {
+        extern "C-unwind" fn on_did_move_sv(_: *mut c_void, _: *const c_char) {
             rec("didMoveToSuperview");
         }
-        extern "C" fn on_did_move_win(obj: *mut c_void, _: *const c_char) {
+        extern "C-unwind" fn on_did_move_win(obj: *mut c_void, _: *const c_char) {
             let w = objc_msgSend(obj, intern_sel("window"), 0, 0, 0, 0);
             rec(if !w.is_null() { "didMoveToWindow:nonnil" } else { "didMoveToWindow:nil" });
         }
-        extern "C" fn on_did_add_sub(_: *mut c_void, _: *const c_char, _sub: usize) {
+        extern "C-unwind" fn on_did_add_sub(_: *mut c_void, _: *const c_char, _sub: usize) {
             rec("didAddSubview");
         }
-        extern "C" fn on_resize_subs(_: *mut c_void, _: *const c_char, _w: f64, _h: f64) {
+        extern "C-unwind" fn on_resize_subs(_: *mut c_void, _: *const c_char, _w: f64, _h: f64) {
             rec("resizeSubviewsWithOldSize");
         }
-        extern "C" fn on_layout(_: *mut c_void, _: *const c_char) {
+        extern "C-unwind" fn on_layout(_: *mut c_void, _: *const c_char) {
             rec("layout");
         }
-        extern "C" fn on_notif_occ(_: *mut c_void, _: *const c_char, _n: usize) {
+        extern "C-unwind" fn on_notif_occ(_: *mut c_void, _: *const c_char, _n: usize) {
             rec("notif:occlusion");
         }
-        extern "C" fn on_notif_key(_: *mut c_void, _: *const c_char, _n: usize) {
+        extern "C-unwind" fn on_notif_key(_: *mut c_void, _: *const c_char, _n: usize) {
             rec("notif:becomeKey");
         }
-        extern "C" fn on_notif_frame(_: *mut c_void, _: *const c_char, _n: usize) {
+        extern "C-unwind" fn on_notif_frame(_: *mut c_void, _: *const c_char, _n: usize) {
             rec("notif:frameDidChange");
         }
-        extern "C" fn on_del_occ(_: *mut c_void, _: *const c_char, _n: usize) {
+        extern "C-unwind" fn on_del_occ(_: *mut c_void, _: *const c_char, _n: usize) {
             rec("delegate:windowDidChangeOcclusionState");
         }
-        extern "C" fn on_del_key(_: *mut c_void, _: *const c_char, _n: usize) {
+        extern "C-unwind" fn on_del_key(_: *mut c_void, _: *const c_char, _n: usize) {
             rec("delegate:windowDidBecomeKey");
         }
 
@@ -1153,7 +1166,7 @@ mod tests {
         // setFrameSize: posts NSViewFrameDidChangeNotification + resizeSubviewsWithOldSize: + layout
         objc_msgSend(nc, add_obs, observer as usize, intern_sel("onFrame:") as usize, nsstring_from_str("NSViewFrameDidChangeNotification") as usize, child as usize);
         let set_sz_sel = intern_sel("setFrameSize:");
-        let set_sz_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) =
+        let set_sz_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) =
             unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(child as *const c_void), set_sz_sel)) };
         set_sz_imp(child, set_sz_sel, 320.0, 240.0);
         let resize_ev = take_events();
@@ -1258,7 +1271,7 @@ mod tests {
         let scr_inst_cls = object_getClass(main_scr as *const c_void);
         let get_scr_f64 = |sel_name: &str| -> f64 {
             let sel = intern_sel(sel_name);
-            let imp: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+            let imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
                 unsafe { std::mem::transmute(class_getMethodImplementation(scr_inst_cls, sel)) };
             imp(main_scr, sel)
         };
@@ -1380,7 +1393,7 @@ mod tests {
         let c_inst_cls = object_getClass(c1 as *const c_void);
         let get_f64 = |obj: *mut c_void, sel_name: &str| -> f64 {
             let sel = intern_sel(sel_name);
-            let imp: extern "C" fn(*mut c_void, *const c_char) -> f64 =
+            let imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 =
                 unsafe { std::mem::transmute(class_getMethodImplementation(c_inst_cls, sel)) };
             imp(obj, sel)
         };
@@ -1390,14 +1403,14 @@ mod tests {
         assert!((get_f64(c1, "alphaComponent") - 0.8).abs() < 1e-5);
 
         let with_alpha_sel = intern_sel("colorWithAlphaComponent:");
-        let with_alpha_imp: extern "C" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
+        let with_alpha_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(c_inst_cls, with_alpha_sel)) };
         let c_half = with_alpha_imp(c1, with_alpha_sel, 0.5);
         assert!((get_f64(c_half, "alphaComponent") - 0.5).abs() < 1e-5);
 
         let c2 = make_color(1.0, 1.0, 1.0, 1.0);
         let blend_sel = intern_sel("blendedColorWithFraction:ofColor:");
-        let blend_imp: extern "C" fn(*mut c_void, *const c_char, f64, *mut c_void) -> *mut c_void =
+        let blend_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, *mut c_void) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(c_inst_cls, blend_sel)) };
         let mid = blend_imp(c1, blend_sel, 0.5, c2);
         assert!((get_f64(mid, "redComponent") - 0.6).abs() < 1e-5);
@@ -1511,9 +1524,9 @@ mod tests {
         let v_inst_cls = object_getClass(child as *const c_void);
         let conv_to_sel = intern_sel("convertRect:toView:");
         let conv_from_sel = intern_sel("convertRect:fromView:");
-        let conv_to_imp: extern "C" fn(*mut c_void, *const c_char, CGRect, *mut c_void) -> CGRect =
+        let conv_to_imp: extern "C-unwind" fn(*mut c_void, *const c_char, CGRect, *mut c_void) -> CGRect =
             unsafe { std::mem::transmute(class_getMethodImplementation(v_inst_cls, conv_to_sel)) };
-        let conv_from_imp: extern "C" fn(*mut c_void, *const c_char, CGRect, *mut c_void) -> CGRect =
+        let conv_from_imp: extern "C-unwind" fn(*mut c_void, *const c_char, CGRect, *mut c_void) -> CGRect =
             unsafe { std::mem::transmute(class_getMethodImplementation(v_inst_cls, conv_from_sel)) };
 
         let win_rect = conv_to_imp(child, conv_to_sel, CGRect::new(0.0, 0.0, 120.0, 80.0), std::ptr::null_mut());
@@ -1525,9 +1538,9 @@ mod tests {
 
         let pt_to_sel = intern_sel("convertPoint:toView:");
         let pt_from_sel = intern_sel("convertPoint:fromView:");
-        let pt_to_imp: extern "C" fn(*mut c_void, *const c_char, CGPoint, *mut c_void) -> CGPoint =
+        let pt_to_imp: extern "C-unwind" fn(*mut c_void, *const c_char, CGPoint, *mut c_void) -> CGPoint =
             unsafe { std::mem::transmute(class_getMethodImplementation(v_inst_cls, pt_to_sel)) };
-        let pt_from_imp: extern "C" fn(*mut c_void, *const c_char, CGPoint, *mut c_void) -> CGPoint =
+        let pt_from_imp: extern "C-unwind" fn(*mut c_void, *const c_char, CGPoint, *mut c_void) -> CGPoint =
             unsafe { std::mem::transmute(class_getMethodImplementation(v_inst_cls, pt_from_sel)) };
         let win_pt = pt_to_imp(child, pt_to_sel, CGPoint { x: 5.0, y: 7.0 }, std::ptr::null_mut());
         assert_eq!(win_pt, CGPoint { x: 65.0, y: 67.0 });
@@ -1589,9 +1602,9 @@ mod tests {
         assert_eq!(objc_msgSend(win, intern_sel("standardWindowButton:"), 0, 0, 0, 0), close_btn);
 
         let w_cls = object_getClass(win as *const c_void);
-        let set_min_imp: extern "C" fn(*mut c_void, *const c_char, f64, f64) =
+        let set_min_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64, f64) =
             unsafe { std::mem::transmute(class_getMethodImplementation(w_cls, intern_sel("setContentMinSize:"))) };
-        let get_min_imp: extern "C" fn(*mut c_void, *const c_char) -> CGSize =
+        let get_min_imp: extern "C-unwind" fn(*mut c_void, *const c_char) -> CGSize =
             unsafe { std::mem::transmute(class_getMethodImplementation(w_cls, intern_sel("contentMinSize"))) };
         set_min_imp(win, intern_sel("setContentMinSize:"), 320.0, 240.0);
         assert_eq!(get_min_imp(win, intern_sel("contentMinSize")), CGSize { width: 320.0, height: 240.0 });
@@ -1621,14 +1634,14 @@ mod tests {
         let font_cls = syms["_OBJC_CLASS_$_NSFont"] as *mut c_void;
         let font_meta = object_getClass(font_cls as *const c_void);
         let tt_sel = intern_sel("toolTipsFontOfSize:");
-        let tt_imp: extern "C" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
+        let tt_imp: extern "C-unwind" fn(*mut c_void, *const c_char, f64) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(font_meta, tt_sel)) };
         assert!(!tt_imp(font_cls, tt_sel, 11.0).is_null());
 
         let rep = objc_alloc_init(syms["_OBJC_CLASS_$_NSBitmapImageRep"] as *const ObjcClass);
         assert!(!objc_msgSend(rep, intern_sel("colorSpace"), 0, 0, 0, 0).is_null());
         let rep_draw_sel = intern_sel("drawInRect:fromRect:operation:fraction:respectFlipped:hints:");
-        let rep_draw_imp: extern "C" fn(*mut c_void, *const c_char, CGRect, CGRect, usize, f64, bool, *mut c_void) -> bool =
+        let rep_draw_imp: extern "C-unwind" fn(*mut c_void, *const c_char, CGRect, CGRect, usize, f64, bool, *mut c_void) -> bool =
             unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(rep), rep_draw_sel)) };
         let mut ctx = obuntu_bridge_cg::CGContext::new(16, 16);
         let gfx_cls = syms["_OBJC_CLASS_$_NSGraphicsContext"] as *mut c_void;
@@ -1663,7 +1676,7 @@ mod tests {
         register_symbols(&mut syms);
 
         static TICKS: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn on_vsync(_: *mut c_void, _: *const c_char, _dl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn on_vsync(_: *mut c_void, _: *const c_char, _dl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             TICKS.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
@@ -2058,17 +2071,17 @@ mod tests {
         static AUTH_AWAKE: AtomicUsize = AtomicUsize::new(0);
         static AUTH_WIN_DID_LOAD: AtomicUsize = AtomicUsize::new(0);
 
-        extern "C" fn auth_init_coder(obj: *mut c_void, _: *const c_char, coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn auth_init_coder(obj: *mut c_void, _: *const c_char, coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             AUTH_CODER_INIT.fetch_add(1, Ordering::Relaxed);
             assert_ne!(coder, 0, "initWithCoder: must receive a real NSCoder");
             assert_eq!(objc_msgSend(coder as *mut c_void, intern_sel("allowsKeyedCoding"), 0, 0, 0, 0) as usize, 1);
             obj
         }
-        extern "C" fn auth_awake(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn auth_awake(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             AUTH_AWAKE.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
-        extern "C" fn auth_win_did_load(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn auth_win_did_load(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             AUTH_WIN_DID_LOAD.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
@@ -2185,15 +2198,15 @@ mod tests {
         static VC_LOADED: AtomicUsize = AtomicUsize::new(0);
         static VC_WILL_APPEAR: AtomicUsize = AtomicUsize::new(0);
         static VC_DID_APPEAR: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn test_vc_did_load(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn test_vc_did_load(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             VC_LOADED.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
-        extern "C" fn test_vc_will_appear(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn test_vc_will_appear(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             VC_WILL_APPEAR.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }
-        extern "C" fn test_vc_did_appear(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn test_vc_did_appear(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             VC_DID_APPEAR.fetch_add(1, Ordering::Relaxed);
             std::ptr::null_mut()
         }

@@ -29,16 +29,16 @@ fn world_object(name: World) -> Id {
 pub fn world_of(o: Id) -> World {
     unsafe { payload_ref::<World>(o) }.cloned().flatten()
 }
-extern "C" fn page_world(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn page_world(_: Id, _: Sel) -> Id {
     world_object(None)
 }
-extern "C" fn client_world(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn client_world(_: Id, _: Sel) -> Id {
     world_object(Some("obuntu-client".into()))
 }
-extern "C" fn named_world(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn named_world(_: Id, _: Sel, name: Id) -> Id {
     world_object(Some(format!("obuntu-world-{}", text(name))))
 }
-extern "C" fn world_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn world_name(this: Id, _: Sel) -> Id {
     world_of(this).and_then(|n| Some(ns(n.strip_prefix("obuntu-world-")?))).unwrap_or(NIL)
 }
 
@@ -52,23 +52,23 @@ pub struct UserScript {
     pub world: World,
 }
 
-extern "C" fn script_init_world(this: Id, _: Sel, source: Id, time: usize, main_only: u64, world: Id) -> Id {
+extern "C-unwind" fn script_init_world(this: Id, _: Sel, source: Id, time: usize, main_only: u64, world: Id) -> Id {
     set_payload(this, UserScript { source: text(source), at_end: time == 1, main_frame_only: main_only as u8 != 0, world: world_of(world) });
     this
 }
-extern "C" fn script_init(this: Id, s: Sel, source: Id, time: usize, main_only: u64) -> Id {
+extern "C-unwind" fn script_init(this: Id, s: Sel, source: Id, time: usize, main_only: u64) -> Id {
     script_init_world(this, s, source, time, main_only, NIL)
 }
 fn script(o: Id) -> Option<&'static UserScript> {
     unsafe { payload_ref::<UserScript>(o) }
 }
-extern "C" fn script_source(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn script_source(this: Id, _: Sel) -> Id {
     script(this).map_or(NIL, |s| ns(&s.source))
 }
-extern "C" fn script_time(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn script_time(this: Id, _: Sel) -> usize {
     script(this).map_or(0, |s| s.at_end as usize)
 }
-extern "C" fn script_main_only(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn script_main_only(this: Id, _: Sel) -> u64 {
     script(this).map_or(0, |s| s.main_frame_only as u64)
 }
 
@@ -115,7 +115,7 @@ fn change(this: Id, f: impl FnOnce(&mut Content) -> Vec<usize>) {
     gone.into_iter().for_each(|o| objc_release(o as Id));
 }
 
-extern "C" fn ucc_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ucc_init(this: Id, _: Sel) -> Id {
     set_payload(this, ContentController { content: Mutex::default(), version: AtomicU64::new(1) });
     this
 }
@@ -133,13 +133,13 @@ fn add_handler(this: Id, object: Id, world: World, name: Id, replies: bool) {
         Vec::new()
     });
 }
-extern "C" fn ucc_add_handler(this: Id, _: Sel, object: Id, name: Id) {
+extern "C-unwind" fn ucc_add_handler(this: Id, _: Sel, object: Id, name: Id) {
     add_handler(this, object, None, name, false);
 }
-extern "C" fn ucc_add_handler_world(this: Id, _: Sel, object: Id, world: Id, name: Id) {
+extern "C-unwind" fn ucc_add_handler_world(this: Id, _: Sel, object: Id, world: Id, name: Id) {
     add_handler(this, object, world_of(world), name, false);
 }
-extern "C" fn ucc_add_handler_reply(this: Id, _: Sel, object: Id, world: Id, name: Id) {
+extern "C-unwind" fn ucc_add_handler_reply(this: Id, _: Sel, object: Id, world: Id, name: Id) {
     add_handler(this, object, world_of(world), name, true);
 }
 fn remove_handlers(this: Id, which: impl Fn(&Handler) -> bool) {
@@ -149,22 +149,22 @@ fn remove_handlers(this: Id, which: impl Fn(&Handler) -> bool) {
         gone
     });
 }
-extern "C" fn ucc_remove_handler(this: Id, _: Sel, name: Id) {
+extern "C-unwind" fn ucc_remove_handler(this: Id, _: Sel, name: Id) {
     let n = text(name);
     remove_handlers(this, |h| h.name == n && h.world.is_none());
 }
-extern "C" fn ucc_remove_handler_world(this: Id, _: Sel, name: Id, world: Id) {
+extern "C-unwind" fn ucc_remove_handler_world(this: Id, _: Sel, name: Id, world: Id) {
     let (n, w) = (text(name), world_of(world));
     remove_handlers(this, |h| h.name == n && h.world == w);
 }
-extern "C" fn ucc_remove_handlers_in(this: Id, _: Sel, world: Id) {
+extern "C-unwind" fn ucc_remove_handlers_in(this: Id, _: Sel, world: Id) {
     let w = world_of(world);
     remove_handlers(this, |h| h.world == w);
 }
-extern "C" fn ucc_remove_handlers(this: Id, _: Sel) {
+extern "C-unwind" fn ucc_remove_handlers(this: Id, _: Sel) {
     remove_handlers(this, |_| true);
 }
-extern "C" fn ucc_add_script(this: Id, _: Sel, o: Id) {
+extern "C-unwind" fn ucc_add_script(this: Id, _: Sel, o: Id) {
     if let Some(s) = script(o) {
         objc_retain(o);
         change(this, |c| {
@@ -173,10 +173,10 @@ extern "C" fn ucc_add_script(this: Id, _: Sel, o: Id) {
         });
     }
 }
-extern "C" fn ucc_remove_scripts(this: Id, _: Sel) {
+extern "C-unwind" fn ucc_remove_scripts(this: Id, _: Sel) {
     change(this, |c| c.scripts.drain(..).map(|(o, _)| o).collect());
 }
-extern "C" fn ucc_scripts(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ucc_scripts(this: Id, _: Sel) -> Id {
     let items = controller(this).map(|c| c.content.lock().unwrap_or_else(|e| e.into_inner()).scripts.iter().map(|s| s.0 as Id).collect());
     auto(obuntu_abi_foundation::collections::nsarray_from_vec(items.unwrap_or_default()))
 }
@@ -194,7 +194,7 @@ const SCALARS: [(&str, Option<&str>, u64); 5] = [
 ];
 
 /// The parts of a configuration are made when first asked for.
-extern "C" fn config_part(this: Id, sel: Sel) -> Id {
+extern "C-unwind" fn config_part(this: Id, sel: Sel) -> Id {
     let name = unsafe { std::ffi::CStr::from_ptr(sel) }.to_string_lossy();
     let Some(key) = OBJECTS.into_iter().find(|k| *k == name) else { return NIL };
     let known = load(this, key) as Id;
@@ -216,7 +216,7 @@ extern "C" fn config_part(this: Id, sel: Sel) -> Id {
     objc_release(o);
     o
 }
-extern "C" fn config_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn config_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let n = new_object("WKWebViewConfiguration");
     for k in OBJECTS {
         store(n, k, Kind::Strong, send(this, k, &[]) as u64);

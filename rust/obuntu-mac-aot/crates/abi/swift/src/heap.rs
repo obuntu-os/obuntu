@@ -3,7 +3,8 @@
 use obuntu_abi_objc::runtime::{
     is_objc_deallocating, is_objc_instance, objc_release, objc_retain, objc_try_retain,
 };
-use std::collections::{BTreeMap, HashMap};
+use obuntu_abi_darwin::fast::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
@@ -49,8 +50,6 @@ fn is_valid_heap_ptr(obj: *const SwiftHeapObject) -> bool {
 
 extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
-    fn free(ptr: *mut c_void);
-    fn mincore(addr: *mut c_void, length: usize, vec: *mut u8) -> i32;
 }
 
 /// Verifies that the memory range `[ptr, ptr + 48)` is mapped in the Linux page tables before
@@ -61,17 +60,14 @@ fn is_mapped_readable(ptr: *const c_void) -> bool {
     if addr < 0x10000 || (addr & 7) != 0 || (addr >> 48) != 0 {
         return false;
     }
-    let page = (addr & !4095) as *mut c_void;
-    let off = addr & 4095;
-    let len = if off + 48 > 4096 { 8192 } else { 4096 };
-    let mut vec = [0u8; 2];
-    unsafe { mincore(page, len, vec.as_mut_ptr()) == 0 }
+    const HEAD: usize = 48;
+    obuntu_abi_darwin::mach_sys::is_readable(addr, HEAD)
 }
 
 static SWIFT_ALLOCATED_OBJECTS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
 
 fn allocated_objects() -> &'static Mutex<HashMap<usize, usize>> {
-    SWIFT_ALLOCATED_OBJECTS.get_or_init(|| Mutex::new(HashMap::new()))
+    SWIFT_ALLOCATED_OBJECTS.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 pub fn is_swift_allocated_object(ptr: *const c_void) -> bool {
@@ -117,9 +113,7 @@ fn free_if_swift_allocated(obj: *mut SwiftHeapObject) {
         clear_swift_weak_refs(obj);
         unregister_swift_weak_slots_in_range(obj as usize, size);
         obuntu_abi_objc::weak::unregister_weak_slots_in_range(obj as usize, size);
-        unsafe {
-            free(obj as *mut c_void);
-        }
+        obuntu_abi_darwin::marks::free(obj as usize);
     }
 }
 
@@ -134,7 +128,7 @@ fn weak_table() -> &'static Mutex<SwiftWeakTable> {
     SWIFT_WEAK.get_or_init(|| {
         Mutex::new(SwiftWeakTable {
             slot_to_obj: BTreeMap::new(),
-            obj_to_slots: HashMap::new(),
+            obj_to_slots: HashMap::default(),
         })
     })
 }
@@ -170,7 +164,8 @@ pub extern "C" fn swift_allocObject(
         }
     }
     let align = (required_align_mask.min(4095) + 1).max(16).next_power_of_two();
-    let size = (required_size.max(32) + align - 1) & !(align - 1);
+    use obuntu_abi_darwin::marks;
+    let size = (marks::room(required_size.max(32)) + align - 1) & !(align - 1);
     let ptr = unsafe { aligned_alloc(align, size) } as *mut SwiftHeapObject;
     if !ptr.is_null() {
         unsafe {
@@ -178,6 +173,7 @@ pub extern "C" fn swift_allocObject(
             (*ptr).metadata = metadata;
             (*ptr).refcounts = AtomicU64::new(STRONG_RC_ONE);
         }
+        marks::put(ptr as usize, required_size.max(32), "an object");
         allocated_objects().lock().unwrap().insert(ptr as usize, size);
     }
     ptr
@@ -247,6 +243,10 @@ pub extern "C" fn swift_deallocPartialClassInstance(
     free_if_swift_allocated(obj);
 }
 
+fn gone(obj: *mut SwiftHeapObject, how: &str) {
+    obuntu_abi_darwin::marks::used(obj as usize, how, |md| crate::rt::type_name(md as u64));
+}
+
 pub extern "C" fn swift_retain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapObject {
     if !is_valid_heap_ptr(obj) {
         return obj;
@@ -271,6 +271,8 @@ pub extern "C" fn swift_retain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapObjec
                 (*obj).refcounts.fetch_add(STRONG_RC_ONE, Ordering::Relaxed);
             }
         }
+    } else {
+        gone(obj, "held");
     }
     obj
 }
@@ -338,7 +340,7 @@ pub type HeapDestroyer = fn(obj: *mut SwiftHeapObject);
 
 fn heap_destroyers() -> &'static Mutex<HashMap<usize, HeapDestroyer>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HeapDestroyer>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers the destroyer for objects allocated with `metadata` (runtime-defined boxes).
@@ -407,6 +409,7 @@ pub extern "C" fn swift_release(obj: *mut SwiftHeapObject) {
         }
     }
     if !is_swift_allocated_object(obj as *const c_void) {
+        gone(obj, "let go of");
         return;
     }
     if release_strong_inline(obj, 1) {
@@ -425,6 +428,7 @@ pub extern "C" fn swift_release_n(obj: *mut SwiftHeapObject, n: u32) {
         return;
     }
     if !is_swift_allocated_object(obj as *const c_void) {
+        gone(obj, "let go of");
         return;
     }
     if release_strong_inline(obj, n as u64) {

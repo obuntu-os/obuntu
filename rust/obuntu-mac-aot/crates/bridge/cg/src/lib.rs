@@ -15,6 +15,7 @@ pub mod ca_transform;
 pub mod cg_colorspace;
 pub mod cg_drawing;
 pub mod cg_extra;
+mod cg_extras2;
 pub mod cg_path;
 pub mod cg_pdf;
 mod blend;
@@ -366,7 +367,7 @@ fn objc_font_size(font: *const c_void) -> Option<f64> {
     if imp.is_null() {
         return Some(13.0);
     }
-    let f: extern "C" fn(*const c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
+    let f: extern "C-unwind" fn(*const c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
     let sz = f(font, sel);
     Some(if sz.is_finite() && sz > 0.0 { sz } else { 13.0 })
 }
@@ -654,6 +655,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     ct_more::register(syms);
     font_catalog::register(syms);
     core_text::register_symbols(syms);
+    cg_extras2::register(syms);
 }
 
 #[cfg(test)]

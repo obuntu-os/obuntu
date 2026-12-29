@@ -285,7 +285,7 @@ fn content_size(p: Id) -> CGSize {
     let or = |a: f64, b: f64| if a > 1.0 { a } else { b };
     CGSize { width: or(needs.0, now.width), height: or(needs.1, now.height) }
 }
-extern "C" fn po_size(p: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn po_size(p: Id, _: Sel) -> CGSize {
     content_size(p)
 }
 extern "C-unwind" fn po_set_size(p: Id, _: Sel, s: CGSize) {
@@ -512,7 +512,7 @@ fn outline(size: CGSize, side: usize, tip: f64) -> CGPath {
     p.close_subpath();
     p
 }
-extern "C" fn skin_draw(v: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn skin_draw(v: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let size = view_bounds_rect(v as usize).size;
     let p = outline(size, props::load(v, "side") as usize, f64::from_bits(props::load(v, "tip")));
@@ -530,7 +530,7 @@ extern "C" fn skin_draw(v: Id, _: Sel, _: CGRect) {
     replay_path_into_context(c, &p);
     c.stroke_path();
 }
-extern "C" fn skin_flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn skin_flipped(_: Id, _: Sel) -> bool {
     true
 }
 extern "C-unwind" fn po_close(p: Id, _: Sel) {
@@ -559,10 +559,10 @@ extern "C-unwind" fn po_perform_close(p: Id, s: Sel, _: Id) {
         po_close(p, s);
     }
 }
-extern "C" fn po_is_shown(p: Id, _: Sel) -> bool {
+extern "C-unwind" fn po_is_shown(p: Id, _: Sel) -> bool {
     is_shown(p)
 }
-extern "C" fn po_around(p: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn po_around(p: Id, _: Sel) -> CGRect {
     with::<Around, _>(props::companion::<Around>(p, "around"), |a| a.0)
 }
 extern "C-unwind" fn po_set_around(p: Id, _: Sel, r: CGRect) {
@@ -590,7 +590,7 @@ pub(crate) fn register() {
     let v = subclass("_ObuntuPopoverView", "NSView");
     replace(v, &[("drawRect:", skin_draw as P), ("isFlipped", skin_flipped as P)]);
 }
-extern "C" fn get<const K: usize>(p: Id, _: Sel) -> Id {
+extern "C-unwind" fn get<const K: usize>(p: Id, _: Sel) -> Id {
     props::load(p, ["contentViewController", "delegate"][K]) as Id
 }
 

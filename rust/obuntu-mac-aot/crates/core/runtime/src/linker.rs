@@ -16,12 +16,13 @@ use obuntu_abi_darwin::posix::{darwin_tlv_get_addr, TlvDescriptor};
 use obuntu_abi_darwin::xnu_syscall;
 use obuntu_aot_arm64::context::Arm64Context;
 use obuntu_aot_arm64::AOT_EXIT_SENTINEL;
-use obuntu_macho::exports::parse_exports;
 use obuntu_macho::fat::{select_slice, ArchPreference};
-use obuntu_macho::fixups::analyze_fixups;
+use obuntu_macho::fixups::analyze_fixups_with;
 use obuntu_macho::{Arch, MachOImage};
 use obuntu_telemetry::TelemetrySink;
-use std::collections::{HashMap, HashSet};
+use crate::exports::{Exports, Library};
+use crate::prelinked;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,20 +32,34 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
     fn munmap(addr: *mut u8, len: usize) -> i32;
-    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
     fn pthread_key_create(key: *mut u32, dtor: *const c_void) -> c_int;
     fn sigaction(sig: c_int, act: *const u8, old: *mut u8) -> c_int;
 }
 
 /// Hint Linux transparent huge pages (2 MiB TLB entries) for large anonymous mappings.
 #[inline]
-fn advise_hugepages(ptr: *mut u8, len: usize) {
-    const MADV_HUGEPAGE: i32 = 14;
-    if len >= 2 * 1024 * 1024 && !ptr.is_null() {
-        unsafe { madvise(ptr, len, MADV_HUGEPAGE); }
+/// Puts a part of a file where a segment is to be. Its pages are the file's own until they are
+/// written to: all processes of an app have its code in memory once, and what is not used is not
+/// read. False if it does not begin at a page of the file.
+fn map_from_file(file: &fs::File, from: usize, to: *mut u8, len: usize) -> bool {
+    use std::os::fd::AsRawFd;
+    const PAGE: usize = 4096;
+    if from % PAGE != 0 || to as usize % PAGE != 0 {
+        return false;
     }
+    const PRIVATE_FIXED: i32 = 0x02 | MAP_FIXED;
+    // SAFETY: within the room that was set aside for the segment.
+    let p = unsafe { mmap(to, len, PROT_READ | PROT_WRITE, PRIVATE_FIXED, file.as_raw_fd(), from as i64) };
+    if p != to {
+        return false;
+    }
+    let rest = page_align(len) - len;
+    if rest > 0 {
+        // What follows in the file is not the segment's.
+        unsafe { std::ptr::write_bytes(to.add(len), 0, rest) };
+    }
+    true
 }
-
 extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8) {
     if crate::arm64_nest::answer_fault(sig, info, uctx.cast_mut()) {
         return;
@@ -72,7 +87,16 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
         }
     }
     if sig == 6 {
-        abort_backtrace_without_malloc();
+        abort_report_without_malloc(rip, rsp);
+        unsafe {
+            extern "C" {
+                fn _exit(code: c_int) -> !;
+            }
+            _exit(134);
+        }
+    }
+    if std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some() {
+        abort_report_without_malloc(rip, rsp);
     }
     eprintln!("[obuntu-mac-aot] CRASH sig={sig} rip={rip:#018x} ret0={ret0_imm:#018x} si_addr={si_addr:#018x} rsp={rsp:#018x} r14={r14:#018x} r15={r15:#018x}");
     if let Ok(imgs) = loaded_img_info().try_lock() {
@@ -85,10 +109,11 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             static etext: u8;
         }
         let (start, end) = (&raw const __executable_start as u64, &raw const etext as u64);
-        let found = (0..192usize)
+        // Values of nested types are copied by functions that call each other deep down.
+        let found = (0..1536usize)
             .map(|k| unsafe { *((rsp as *const u64).add(k)) })
             .filter(|w| (start..end).contains(w))
-            .take(24)
+            .take(120)
             .map(|w| format!("{:#x}", w - start))
             .collect::<Vec<_>>();
         eprintln!("[obuntu-mac-aot]   host stack: {}", found.join(" "));
@@ -237,6 +262,7 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             eprintln!("[obuntu-mac-aot]   {}", v.join("  "));
         }
         eprintln!("[obuntu-mac-aot]   called from {}", describe_pc(x[30]));
+        tell_last_calls();
     }
     if let Ok(reg) = arm64_reg().try_lock() {
         for r in reg.iter() {
@@ -274,40 +300,67 @@ impl std::fmt::Write for StackFmt {
     }
 }
 
-/// Prints the aborting thread's DWARF backtrace (guest Mach-O images by unslid VA, host
-/// objects by file offset) without touching the heap.
-fn abort_backtrace_without_malloc() {
+/// Prints the aborting thread's host stack frames and recent ARM64 library calls without
+/// touching the heap (glibc holds the arena lock during `free()` corruption aborts).
+fn abort_report_without_malloc(rip: u64, rsp: u64) {
     use std::fmt::Write as _;
-    #[repr(C)]
-    struct DlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
     extern "C" {
-        fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int;
-        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+        static __executable_start: u8;
+        static etext: u8;
         fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
     }
-    let mut frames = [std::ptr::null_mut::<c_void>(); 40];
-    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as c_int) }.max(0) as usize;
-    let imgs = loaded_img_info().try_lock().ok();
-    for (i, pc) in frames.iter().take(n).enumerate() {
-        let pc = *pc as u64;
+    let emit = |f: &StackFmt| unsafe {
+        let _ = write(2, f.buf.as_ptr().cast(), f.len);
+    };
+    let mut f = StackFmt { buf: [0; 512], len: 0 };
+    let _ = writeln!(f, "[obuntu-mac-aot] ABORT sig=6 rip={rip:#018x} rsp={rsp:#018x}");
+    emit(&f);
+    if rsp >= 0x1000 {
+        let (start, end) = (&raw const __executable_start as u64, &raw const etext as u64);
         let mut f = StackFmt { buf: [0; 512], len: 0 };
-        let _ = write!(f, "[obuntu-mac-aot]   abort#{i} {pc:#x}");
-        let guest = imgs.as_ref().and_then(|v| {
-            v.iter().find(|(_, base, span, _)| pc >= *base as u64 && pc < (*base + *span) as u64)
-        });
-        if let Some((name, _, _, slide)) = guest {
-            let short = name.rsplit('/').next().unwrap_or(name);
-            let _ = write!(f, " {short} unslid_va={:#x}", pc.wrapping_sub(*slide as u64));
-        } else {
-            let mut dli = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
-            if unsafe { dladdr(pc as *const c_void, &mut dli) } != 0 && !dli.fname.is_null() {
-                let fname = unsafe { std::ffi::CStr::from_ptr(dli.fname) }.to_str().unwrap_or("?");
-                let _ = write!(f, " {fname}+{:#x}", pc.wrapping_sub(dli.fbase as u64));
+        let _ = write!(f, "[obuntu-mac-aot]   host stack:");
+        let mut found = 0usize;
+        for k in 0..512usize {
+            let w = unsafe { *((rsp as *const u64).add(k)) };
+            if (start..end).contains(&w) {
+                let _ = write!(f, " {:#x}", w - start);
+                found += 1;
+                if found >= 24 {
+                    break;
+                }
             }
         }
         let _ = f.write_str("\n");
-        unsafe { write(2, f.buf.as_ptr().cast(), f.len) };
+        emit(&f);
     }
+    if let Some(x) = crate::arm64_nest::registers() {
+        let mut f = StackFmt { buf: [0; 512], len: 0 };
+        let _ = writeln!(f, "[obuntu-mac-aot]   arm64 lr={:#x} x0={:#x} x1={:#x} x2={:#x}", x[30], x[0], x[1], x[2]);
+        emit(&f);
+        tell_last_calls_no_malloc();
+    }
+}
+
+fn tell_last_calls_no_malloc() {
+    use std::fmt::Write as _;
+    extern "C" {
+        fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+    }
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        let regs = arm64_reg().try_lock().ok();
+        for k in n.saturating_sub(LAST)..n {
+            let (name, x) = unsafe { (*l.calls.get())[k % LAST] };
+            let mut f = StackFmt { buf: [0; 512], len: 0 };
+            let _ = write!(f, "[obuntu-mac-aot]   called {name}({:#x}, {:#x}, {:#x}, {:#x}) from ", x[0], x[1], x[2], x[3]);
+            if let Some(r) = regs.as_ref().and_then(|v| v.iter().find(|r| (r.va_start..r.va_end).contains(&x[4]))) {
+                let _ = writeln!(f, "img{} + {:#x}", r.image_id, x[4] - r.guest_base);
+            } else {
+                let _ = writeln!(f, "{:#x}", x[4]);
+            }
+            unsafe { write(2, f.buf.as_ptr().cast(), f.len) };
+        }
+    });
 }
 
 /// `OBUNTU_MAC_SAMPLE_MAIN_AT=<secs>[,<secs>...]`: at each time, prints where the main thread
@@ -604,8 +657,8 @@ fn publish_fast_arm64_range(va_start: u64, va_end: u64, image_id: usize) {
 static EXEC_PATH_GLOBAL: OnceLock<Mutex<String>> = OnceLock::new();
 static LOADED_IMAGE_NAMES: OnceLock<Mutex<Vec<CString>>> = OnceLock::new();
 static LOADED_IMAGE_INFO: OnceLock<Mutex<Vec<(String, usize, usize, i64)>>> = OnceLock::new();
-static GLOBAL_EXPORTS: OnceLock<Mutex<HashMap<String, ResolvedTarget>>> = OnceLock::new();
-static DLOPEN_HANDLES: OnceLock<Mutex<HashMap<usize, HashMap<String, usize>>>> = OnceLock::new();
+/// What was opened, and first of it the library that was asked for.
+static DLOPEN_HANDLES: Mutex<BTreeMap<usize, Exports>> = Mutex::new(BTreeMap::new());
 static DLOPEN_KEEPALIVE: OnceLock<Mutex<Vec<MappedImage>>> = OnceLock::new();
 static MAIN_ARCH_GLOBAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static MAIN_EXEC_HEADER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -685,13 +738,23 @@ fn loaded_img_info() -> &'static Mutex<Vec<(String, usize, usize, i64)>> {
     LOADED_IMAGE_INFO.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn global_exports() -> &'static Mutex<HashMap<String, ResolvedTarget>> {
-    GLOBAL_EXPORTS.get_or_init(|| Mutex::new(HashMap::new()))
+fn global_exports() -> &'static Mutex<Exports> {
+    static ALL: Mutex<Exports> = Mutex::new(Exports::new());
+    &ALL
+}
+fn target_of(l: &Library, at: usize) -> ResolvedTarget {
+    match l.arch {
+        Arch::X86_64 => ResolvedTarget::GuestX64 { live_addr: at },
+        Arch::Arm64 => ResolvedTarget::GuestArm64 { image_id: l.image, live_va: at as u64 },
+    }
+}
+fn exported(all: &Exports, name: &str) -> Option<ResolvedTarget> {
+    all.find(name).map(|(l, at)| target_of(l, at))
 }
 
-/// Every image that is loaded, by its path, and how far it was moved.
-fn loaded_at() -> &'static Mutex<HashMap<PathBuf, i64>> {
-    static ALL: OnceLock<Mutex<HashMap<PathBuf, i64>>> = OnceLock::new();
+/// Every image that is loaded, by its path.
+fn loaded_at() -> &'static Mutex<HashSet<PathBuf>> {
+    static ALL: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     ALL.get_or_init(Default::default)
 }
 /// The program's own folder and where it says its libraries are, which hold for what it loads
@@ -743,7 +806,7 @@ pub fn dlopen_macho_image(path: &Path) -> Option<usize> {
 /// Whether a library is loaded already.
 pub fn is_loaded(path: &Path) -> bool {
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    opened().lock().unwrap().contains_key(&canon) || loaded_at().lock().unwrap().contains_key(&canon)
+    opened().lock().unwrap().contains_key(&canon) || loaded_at().lock().unwrap().contains(&canon)
 }
 /// The handles of all that was opened and is ready.
 fn opened() -> &'static Mutex<HashMap<PathBuf, usize>> {
@@ -754,8 +817,10 @@ fn load_image(canon: &Path) -> Option<usize> {
     let canon = canon.to_path_buf();
     let path = canon.as_path();
     // A library the program was started with, or that came with another, is there already.
-    let there = loaded_at().lock().unwrap().get(&canon).copied();
-    let raw = fs::read(&canon).ok()?;
+    let there = loaded_at().lock().unwrap().contains(&canon);
+    // Looked at where it is: a browser's library is hundreds of megabytes.
+    let file = MmapFile::open(&canon).ok()?;
+    let raw = file.as_slice();
     if raw.len() < 4 {
         return None;
     }
@@ -769,17 +834,14 @@ fn load_image(canon: &Path) -> Option<usize> {
         2 => ArchPreference::X86_64,
         _ => ArchPreference::Auto,
     };
-    if let Some(slide) = there {
-        let sel = select_slice(&raw, pref).ok()?;
-        let slice = &raw[sel.offset..sel.offset + sel.size];
-        let symbols = MachOImage::parse(slice).ok()?.parse_symtab(slice);
-        const KIND: u8 = 0x0e;
-        let all = symbols.into_iter().filter(|s| !s.name.is_empty() && s.n_value != 0 && s.n_type & KIND == KIND);
-        let all = all.map(|s| (s.name, s.n_value.wrapping_add_signed(slide) as usize)).collect();
+    if there {
+        let mut own = Exports::new();
+        let l = global_exports().lock().unwrap().at(&canon).cloned()?;
+        own.share(l);
         // Handles count from here by their images; those without a new one count down.
         static ALREADY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x4f42_444c_0000_ffff);
         let handle = ALREADY.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        DLOPEN_HANDLES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(handle, all);
+        DLOPEN_HANDLES.lock().unwrap().insert(handle, own);
         opened().lock().unwrap().insert(canon.clone(), handle);
         return Some(handle);
     }
@@ -793,31 +855,24 @@ fn load_image(canon: &Path) -> Option<usize> {
         rpaths: main_rpaths,
         visited: HashSet::new(),
         images: Vec::new(),
-        exports: HashMap::new(),
+        exports: Exports::new(),
         telemetry: &tel,
     };
-    let idx = loader.load_recursive(&canon).ok()?;
-    let mut handle_syms = HashMap::new();
+    loader.load_recursive(&canon).ok()?;
     {
         let gexp = global_exports().lock().unwrap();
         for img in &mut loader.images {
             for r in &img.rebases {
                 let live_addr = r.address.wrapping_add(img.slide as u64);
-                let high8 = r.target_va & 0xff00_0000_0000_0000;
-                let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
-                    & 0x00ff_ffff_ffff_ffff;
-                let live_target = high8 | low56;
+                let live_target = prelinked::moved(r.target_va, img.slide as u64);
                 if in_image_bounds(img, live_addr) {
                     unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 }
             }
             for b in &img.binds {
                 let slot_addr = b.address.wrapping_add(img.slide as u64);
-                let target = loader
-                    .exports
-                    .get(&b.symbol)
-                    .or_else(|| gexp.get(&b.symbol))
-                    .cloned()
+                let target = exported(&loader.exports, &b.symbol)
+                    .or_else(|| exported(&gexp, &b.symbol))
                     .or_else(|| {
                         abi_host::resolve_symbol(&b.symbol).map(|addr| ResolvedTarget::HostNative {
                             addr,
@@ -921,7 +976,9 @@ fn load_image(canon: &Path) -> Option<usize> {
                 let prot = if img.arch == Arch::X86_64 { PROT_READ | PROT_EXEC } else { PROT_READ };
                 unsafe { mprotect(start as *mut u8, len, prot); }
             }
-            crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.unwind_info, img.eh_frame);
+            crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.span_size, img.unwind_info, img.eh_frame);
+            // Done with: a browser has a million of these.
+            img.let_go_of_tables();
         }
     }
     for img in &loader.images {
@@ -964,60 +1021,26 @@ fn load_image(canon: &Path) -> Option<usize> {
             obuntu_abi_darwin::guest_call::call_c(f as usize, &[0, 0, 0, 0]);
         }
     }
-    // Extract direct exports of ONLY the newly opened image(s)
-    {
-        let mut gexp = global_exports().lock().unwrap();
-        for (name, target) in &loader.exports {
-            gexp.entry(name.clone()).or_insert_with(|| target.clone());
-            let addr = match target {
-                ResolvedTarget::HostNative { addr, .. } => *addr,
-                ResolvedTarget::GuestX64 { live_addr } => *live_addr,
-                ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
-            };
-            if addr != 0 {
-                handle_syms.insert(name.clone(), addr);
-            }
-        }
-    }
-    if let Ok(sel) = select_slice(&raw, pref) {
-        let sl = &raw[sel.offset..sel.offset + sel.size];
-        if let Ok(mo) = MachOImage::parse(sl) {
-            let slide = loader.images[idx].slide;
-            for sym in mo.parse_symtab(sl) {
-                if !sym.name.is_empty() && sym.n_value != 0 && (sym.n_type & 0x0e) == 0x0e {
-                    let live = sym.n_value.wrapping_add(slide as u64) as usize;
-                    handle_syms.entry(sym.name).or_insert(live);
-                }
-            }
-        }
-    }
+    global_exports().lock().unwrap().add_all(&loader.exports);
+    let mut own = Exports::new();
+    let asked = loader.exports.at(&canon).cloned();
+    asked.into_iter().chain(loader.exports.all().iter().filter(|l| l.path != canon).cloned()).for_each(|l| own.share(l));
     let mut keep = DLOPEN_KEEPALIVE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
     let handle = 0x4f42_444c_0001_0000usize + keep.len() + 1;
     keep.extend(loader.images);
-    DLOPEN_HANDLES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap().insert(handle, handle_syms);
+    DLOPEN_HANDLES.lock().unwrap().insert(handle, own);
     opened().lock().unwrap().insert(canon.clone(), handle);
     Some(handle)
 }
 
 pub fn dlsym_macho_handle(handle: usize, sym: &str) -> Option<usize> {
-    let prefixed = format!("_{sym}");
-    if let Some(map) = DLOPEN_HANDLES.get() {
-        let g = map.lock().unwrap();
-        if let Some(syms) = g.get(&handle) {
-            if let Some(&addr) = syms.get(&prefixed).or_else(|| syms.get(sym)) {
-                return Some(addr);
-            }
-        }
-    }
-    let gexp = global_exports().lock().unwrap();
-    if let Some(t) = gexp.get(&prefixed).or_else(|| gexp.get(sym)) {
-        return Some(match t {
-            ResolvedTarget::HostNative { addr, .. } => *addr,
-            ResolvedTarget::GuestX64 { live_addr } => *live_addr,
-            ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
-        });
-    }
-    None
+    let names = [&format!("_{sym}"), sym];
+    let own = DLOPEN_HANDLES.lock().unwrap().get(&handle).cloned().unwrap_or_default();
+    let in_own = names.iter().find_map(|n| Some(own.find(n)?.1));
+    in_own.or_else(|| names.iter().find_map(|n| own.all().first()?.symbol(n))).or_else(|| {
+        let all = global_exports().lock().unwrap();
+        names.iter().find_map(|n| Some(all.find(n)?.1))
+    })
 }
 
 fn arm64_reg() -> &'static Mutex<Vec<Arm64ImageRuntime>> {
@@ -1160,39 +1183,8 @@ pub fn guest_dladdr(addr: usize) -> Option<(*const c_char, usize, *const c_char,
         let mut m = NAMES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
         m.entry(name.clone()).or_insert_with(|| CString::new(name).unwrap_or_default()).as_ptr()
     };
-    // Symbol names handed out through `dli_sname` must stay valid forever, so each name is
-    // interned once and the index only holds references to the interned strings.
-    static INTERNED: OnceLock<Mutex<HashMap<String, &'static std::ffi::CStr>>> = OnceLock::new();
-    static INDEX: OnceLock<Mutex<(usize, Vec<(usize, &'static std::ffi::CStr)>)>> = OnceLock::new();
-    let mut idx = INDEX.get_or_init(|| Mutex::new((0, Vec::new()))).lock().unwrap();
-    let total = global_exports().lock().map(|g| g.len()).unwrap_or(0);
-    if idx.0 != total {
-        let mut interned = INTERNED.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-        let mut v: Vec<(usize, &'static std::ffi::CStr)> = global_exports()
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(n, t)| {
-                let a = match t {
-                    ResolvedTarget::GuestX64 { live_addr } => *live_addr,
-                    ResolvedTarget::GuestArm64 { live_va, .. } => *live_va as usize,
-                    ResolvedTarget::HostNative { .. } => return None,
-                };
-                let name = n.strip_prefix('_').unwrap_or(n);
-                let c = *interned.entry(name.to_string()).or_insert_with(|| {
-                    Box::leak(CString::new(name).unwrap_or_default().into_boxed_c_str())
-                });
-                Some((a, c))
-            })
-            .collect();
-        v.sort_by_key(|(a, _)| *a);
-        *idx = (total, v);
-    }
-    let pos = idx.1.partition_point(|(a, _)| *a <= addr);
-    let (sname, saddr) = match pos.checked_sub(1).map(|i| idx.1[i]) {
-        Some((a, n)) if a >= base && a < base + span => (n.as_ptr(), a),
-        _ => (std::ptr::null(), 0),
-    };
+    let near = global_exports().lock().unwrap().nearest(base, addr).filter(|n| n.0 < base + span);
+    let (saddr, sname) = near.map_or((0, std::ptr::null()), |(at, name)| (at, name.as_ptr()));
     Some((fname, base, sname, saddr))
 }
 
@@ -1307,11 +1299,7 @@ fn adopt_external_swift_stdlib() {
     {
         let gexp = global_exports().lock().unwrap();
         obuntu_abi_swift::stdlib::adopt_external_stdlib(|sym| {
-            gexp.get(sym).and_then(|t| match t {
-                ResolvedTarget::GuestX64 { live_addr } => Some(*live_addr as u64),
-                ResolvedTarget::GuestArm64 { live_va, .. } => Some(*live_va),
-                _ => None,
-            })
+            gexp.find(sym).map(|(_, at)| at as u64)
         });
     }
 }
@@ -1401,7 +1389,7 @@ pub fn load_macho_program(
         rpaths: Vec::new(),
         visited: HashSet::new(),
         images: Vec::new(),
-        exports: HashMap::new(),
+        exports: Exports::new(),
         telemetry,
     };
 
@@ -1455,14 +1443,13 @@ pub fn load_macho_program(
     let mut unresolved_set = HashSet::<String>::new();
     let mut rebases_applied = 0usize;
 
+    // Images ask for much the same names.
+    let mut known: HashMap<String, Option<ResolvedTarget>> = HashMap::new();
     for img in &mut loader.images {
         // 1. Apply internal pointer rebases
         for r in &img.rebases {
             let live_addr = r.address.wrapping_add(img.slide as u64);
-            let high8 = r.target_va & 0xff00_0000_0000_0000;
-            let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
-                & 0x00ff_ffff_ffff_ffff;
-            let live_target = high8 | low56;
+            let live_target = prelinked::moved(r.target_va, img.slide as u64);
             if in_image_bounds(img, live_addr) {
                 unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 rebases_applied += 1;
@@ -1471,7 +1458,17 @@ pub fn load_macho_program(
 
         // 2. Resolve and write all symbol binds (data/GOT slots + ARM64 slot table)
         for b in &img.binds {
-            let resolved = resolve_linked_symbol(&b.symbol, &loader.exports);
+            let resolved = match known.get(&b.symbol) {
+                Some(k) => k.clone(),
+                None => {
+                    let new = resolve_linked_symbol(&b.symbol, &loader.exports);
+                    // What is not there yet may be made by looking for another.
+                    if new.is_some() {
+                        known.insert(b.symbol.clone(), new.clone());
+                    }
+                    new
+                }
+            };
             if let Some(ref target) = resolved {
                 let raw_val: u64 = match target {
                     ResolvedTarget::HostNative { addr, .. } => (*addr as isize).wrapping_add(b.addend as isize) as u64,
@@ -1598,11 +1595,16 @@ pub fn load_macho_program(
             unsafe { mprotect(start as *mut u8, len, prot); }
         }
         // 6. Register Mach-O `__TEXT,__unwind_info` + `__TEXT,__eh_frame` with `libgcc_s` so C++ try/catch works!
-        crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.unwind_info, img.eh_frame);
+        crate::unwind_mac::register_sections(img.arch, img.base_ptr as u64, img.span_size, img.unwind_info, img.eh_frame);
     }
 
     let mut unresolved_symbols: Vec<String> = unresolved_set.into_iter().collect();
     unresolved_symbols.sort();
+
+    // Done with: a browser has a million of these.
+    for img in &mut loader.images {
+        img.let_go_of_tables();
+    }
 
     let load_ms = t_all.elapsed_ns() as f64 / 1_000_000.0;
     Ok(LinkedProgram {
@@ -1822,7 +1824,7 @@ struct RecursiveLinker<'a> {
     rpaths: Vec<String>,
     visited: HashSet<PathBuf>,
     images: Vec<MappedImage>,
-    exports: HashMap<String, ResolvedTarget>,
+    exports: Exports,
     telemetry: &'a TelemetrySink,
 }
 
@@ -1831,6 +1833,7 @@ struct RecursiveLinker<'a> {
 struct MmapFile {
     ptr: *mut u8,
     len: usize,
+    file: fs::File,
 }
 
 impl MmapFile {
@@ -1842,14 +1845,14 @@ impl MmapFile {
             .map_err(|e| format!("stat {}: {e}", path.display()))?
             .len() as usize;
         if len == 0 {
-            return Ok(Self { ptr: std::ptr::null_mut(), len: 0 });
+            return Ok(Self { ptr: std::ptr::null_mut(), len: 0, file });
         }
         const MAP_PRIVATE: i32 = 0x02;
         let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
         if ptr.is_null() || ptr as isize == -1 {
             return Err(format!("mmap {}: failed", path.display()));
         }
-        Ok(Self { ptr, len })
+        Ok(Self { ptr, len, file })
     }
 
     fn as_slice(&self) -> &[u8] {
@@ -1875,7 +1878,7 @@ impl<'a> RecursiveLinker<'a> {
         if let Some(idx) = self.images.iter().position(|i| i.path == canon) {
             return Ok(idx);
         }
-        if !self.visited.insert(canon.clone()) || loaded_at().lock().unwrap().contains_key(&canon) {
+        if !self.visited.insert(canon.clone()) || loaded_at().lock().unwrap().contains(&canon) {
             return Ok(0);
         }
 
@@ -1900,7 +1903,9 @@ impl<'a> RecursiveLinker<'a> {
 
         // Recursively load non-system dylib dependencies FIRST (topological order!)
         for dep in &macho.dylibs {
-            if cfg!(target_arch = "x86_64") && matches!(macho.arch, Arch::X86_64 | Arch::Arm64) {
+            // Only an app for this processor can run Apple's library: one for ARM would be given
+            // functions it cannot call. It has the engine's own.
+            if cfg!(target_arch = "x86_64") && macho.arch == Arch::X86_64 {
                 if let Some(swift_path) = find_swift_runtime_dylib(&dep.path) {
                     let _ = self.load_recursive(&swift_path)?;
                     continue;
@@ -1920,7 +1925,7 @@ impl<'a> RecursiveLinker<'a> {
         }
 
         // Now map this image contiguously!
-        let mapped = self.map_single_image(&canon, &macho, slice)?;
+        let mapped = self.map_single_image(&canon, &macho, slice, (&mapped_file.file, sel.offset))?;
         let idx = self.images.len();
         if let Ok(mut names) = LOADED_IMAGE_NAMES.get_or_init(|| Mutex::new(Vec::new())).lock() {
             if let Ok(cs) = CString::new(canon.to_string_lossy().as_ref()) {
@@ -1936,7 +1941,7 @@ impl<'a> RecursiveLinker<'a> {
                 mapped.entry_va
             );
         }
-        loaded_at().lock().unwrap().insert(canon, mapped.slide);
+        loaded_at().lock().unwrap().insert(canon);
         self.images.push(mapped);
         Ok(idx)
     }
@@ -1960,14 +1965,10 @@ impl<'a> RecursiveLinker<'a> {
 
         // Search sibling & explicit library directories (handles @@HOMEBREW_PREFIX@@ / @@HOMEBREW_CELLAR@@!)
         candidates.push(loader_dir.join(base_name.as_ref()));
-        for dir in &self.search_dirs {
-            candidates.push(dir.join(base_name.as_ref()));
-            if let Some(found) = find_file_recursive(dir, &base_name, 4) {
-                candidates.push(found);
-            }
-        }
-
-        candidates.into_iter().find(|p| p.is_file())
+        // Folders are only gone through for what is not where it should be.
+        candidates.into_iter().find(|p| p.is_file()).or_else(|| {
+            self.search_dirs.iter().find_map(|dir| Some(dir.join(base_name.as_ref())).filter(|p| p.is_file()).or_else(|| find_file_recursive(dir, &base_name, 4)))
+        })
     }
 
     fn map_single_image(
@@ -1975,9 +1976,8 @@ impl<'a> RecursiveLinker<'a> {
         path: &Path,
         macho: &MachOImage,
         slice: &[u8],
+        (file, slice_at): (&fs::File, usize),
     ) -> Result<MappedImage, String> {
-        let fixups = analyze_fixups(macho, slice).map_err(|e| e.to_string())?;
-        abi_host::note_called(fixups.stubs.iter().map(|s| s.symbol.as_str()));
         let preferred_base = macho.preferred_base();
 
         // Compute contiguous VM span across all non-PAGEZERO segments
@@ -1994,7 +1994,20 @@ impl<'a> RecursiveLinker<'a> {
             return Err(format!("{}: no loadable segments", path.display()));
         }
         let span = page_align((max_vm - min_vm) as usize);
-        let base_ptr = unsafe { mmap(std::ptr::null_mut(), span, PROT_NONE, MAP_PRIVATE_ANON, -1, 0) };
+        let place = |r: prelinked::Ready| r.reserve(span).map(|at| (r, at));
+        let before = prelinked::find(path, file, slice_at);
+        // One that is there but has no room here is not made again.
+        let known = before.is_some();
+        let mut ready = before.and_then(place);
+        let mut fixups = analyze_fixups_with(macho, slice, ready.is_none()).map_err(|e| e.to_string())?;
+        if !known {
+            ready = prelinked::make(path, file, slice_at, macho, slice, &fixups.rebases, min_vm).and_then(place);
+            if ready.is_some() {
+                fixups.rebases = Vec::new();
+            }
+        }
+        abi_host::note_called(fixups.stubs.iter().map(|s| s.symbol.as_str()));
+        let base_ptr = ready.as_ref().map_or_else(|| unsafe { mmap(std::ptr::null_mut(), span, PROT_NONE, MAP_PRIVATE_ANON, -1, 0) }, |r| r.1);
         if base_ptr.is_null() || base_ptr as isize == -1 {
             return Err(format!("mmap reserve({span}) failed for {}", path.display()));
         }
@@ -2015,10 +2028,16 @@ impl<'a> RecursiveLinker<'a> {
                 unsafe { munmap(base_ptr, span); }
                 return Err(format!("mmap(MAP_FIXED) failed for segment {}", seg.name));
             }
-            advise_hugepages(seg_ptr, seg_len);
+            if let Some((from, at, len)) = ready.as_ref().and_then(|r| r.0.part(seg.vmaddr)) {
+                if !map_from_file(from, at, seg_ptr, len.min(seg_len)) {
+                    unsafe { munmap(base_ptr, span); }
+                    return Err(format!("{}: segment {} could not be shown", path.display(), seg.name));
+                }
+                continue;
+            }
             let foff = seg.fileoff as usize;
             let flen = (seg.filesize as usize).min(slice.len().saturating_sub(foff)).min(seg_len);
-            if flen > 0 {
+            if flen > 0 && !map_from_file(file, slice_at + foff, seg_ptr, flen) {
                 unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr().add(foff), seg_ptr, flen); }
             }
             if seg.name == "__TEXT" {
@@ -2028,46 +2047,7 @@ impl<'a> RecursiveLinker<'a> {
 
         let image_id = NEXT_IMAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        // Register all exported symbols from LC_DYLD_EXPORTS_TRIE (and defined symtab entries)
-        let mut exported_syms = parse_exports(macho, slice);
-        if exported_syms.is_empty() {
-            for s in macho.parse_symtab(slice) {
-                let kind_bits = s.n_type & 0x0e;
-                if !s.name.is_empty()
-                    && (s.n_type & 0x01) != 0
-                    && (kind_bits == 0x0e || kind_bits == 0x02)
-                {
-                    exported_syms.push(obuntu_macho::ExportEntry {
-                        name: s.name,
-                        kind: if kind_bits == 0x02 {
-                            obuntu_macho::ExportKind::Absolute
-                        } else {
-                            obuntu_macho::ExportKind::Regular
-                        },
-                        address: s.n_value,
-                        other: 0,
-                        import_name: None,
-                    });
-                }
-            }
-        }
-        for exp in exported_syms {
-            if exp.kind == obuntu_macho::ExportKind::Reexport
-                || (exp.kind != obuntu_macho::ExportKind::Absolute && exp.address == 0)
-            {
-                continue;
-            }
-            let live_va = if exp.kind == obuntu_macho::ExportKind::Absolute {
-                exp.address
-            } else {
-                exp.address.wrapping_add(slide as u64)
-            };
-            let target = match macho.arch {
-                Arch::X86_64 => ResolvedTarget::GuestX64 { live_addr: live_va as usize },
-                Arch::Arm64 => ResolvedTarget::GuestArm64 { image_id, live_va },
-            };
-            self.exports.entry(exp.name).or_insert(target);
-        }
+        self.exports.add(Library::new(path, macho, slice, image_id, base_ptr as usize, slide));
 
         // Build ARM64 AOT code + stub table if arm64, or check raw x86_64 syscalls
         let mut sym_to_slot = HashMap::<String, u32>::new();
@@ -2159,8 +2139,7 @@ impl<'a> RecursiveLinker<'a> {
         } else if let Some(sec) = macho.section("__TEXT", "__text") {
             let start = sec.offset as usize;
             let end = start.saturating_add(sec.size as usize).min(slice.len());
-            let rep = obuntu_aot_arm64::analyze_x64_text(&slice[start..end], sec.addr, 0);
-            has_raw_x64_syscalls = rep.has_raw_syscalls();
+            has_raw_x64_syscalls = obuntu_aot_arm64::may_have_raw_syscalls(&slice[start..end]);
         }
 
         let mut objc_sections = Vec::new();
@@ -2248,6 +2227,18 @@ impl<'a> RecursiveLinker<'a> {
     }
 }
 
+impl MappedImage {
+    /// Once it is linked: a browser has a million of these.
+    fn let_go_of_tables(&mut self) {
+        (self.rebases, self.binds, self.sym_to_slot, self.arm64_got_slots) = Default::default();
+        if self.image_id < FAST_ARM64_MAX_IMAGES {
+            // Its imports are in the table that calls go by.
+            if let Some(rt) = arm64_reg().lock().unwrap().iter_mut().find(|r| r.image_id == self.image_id) {
+                rt.got_slots = Vec::new();
+            }
+        }
+    }
+}
 fn in_image_bounds(img: &MappedImage, addr: u64) -> bool {
     let lo = img.base_ptr as u64;
     let hi = lo + img.span_size as u64;
@@ -2367,11 +2358,14 @@ fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<P
     }
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() && p.file_name().and_then(|s| s.to_str()) == Some(filename) {
-            return Some(p);
+        // The folder says what most entries are; only where a link leads has to be looked up.
+        let kind = entry.file_type().ok().filter(|t| !t.is_symlink());
+        let is = |of_kind: fn(&fs::FileType) -> bool, of_path: fn(&Path) -> bool| kind.map_or_else(|| of_path(&entry.path()), |k| of_kind(&k));
+        if entry.file_name().to_str() == Some(filename) && is(fs::FileType::is_file, Path::is_file) {
+            return Some(entry.path());
         }
-        if p.is_dir() {
+        if is(fs::FileType::is_dir, Path::is_dir) {
+            let p = entry.path();
             if let Some(found) = find_file_recursive(&p, filename, max_depth - 1) {
                 return Some(found);
             }
@@ -2380,7 +2374,7 @@ fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<P
     None
 }
 
-fn resolve_linked_symbol(sym: &str, exports: &HashMap<String, ResolvedTarget>) -> Option<ResolvedTarget> {
+fn resolve_linked_symbol(sym: &str, exports: &Exports) -> Option<ResolvedTarget> {
     // Route opaque-type metadata/conformance queries through our host dispatcher first so
     // host-synthesized SwiftUI `QOMQ` descriptors resolve through our opaque resolvers while
     // guest opaque descriptors forward to `libswiftCore.dylib`.
@@ -2395,8 +2389,8 @@ fn resolve_linked_symbol(sym: &str, exports: &HashMap<String, ResolvedTarget>) -
             return Some(ResolvedTarget::HostNative { addr, symbol: sym.to_owned() });
         }
     }
-    if let Some(t) = exports.get(sym) {
-        return Some(t.clone());
+    if let Some(t) = exported(exports, sym) {
+        return Some(t);
     }
     if let Some(addr) = abi_host::resolve_symbol(sym) {
         return Some(ResolvedTarget::HostNative { addr, symbol: sym.to_owned() });
@@ -2782,7 +2776,8 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
     let target = match slot {
         Some((_, Some(target))) => target,
         missing => {
-            let symbol = missing.map_or_else(|| format!("import {import_idx}"), |(s, _)| s);
+            let known = fast_arm64_slot(cur_image_id as usize, import_idx as usize).map(|s| s.symbol.to_owned());
+            let symbol = missing.map(|m| m.0).or(known).unwrap_or_else(|| format!("import {import_idx}"));
             eprintln!("[obuntu-mac-aot] the app called {symbol}, which this version does not provide (image {cur_image_id})");
             std::process::abort();
         }
@@ -2817,7 +2812,40 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
     }
 }
 
+/// The last library functions arm64 code called, for when it crashes: name, first four
+/// arguments and where from. A thread can be cut off at any point of writing one.
+const LAST: usize = 32;
+struct LastCalls {
+    at: std::cell::Cell<usize>,
+    calls: std::cell::UnsafeCell<[(&'static str, [u64; 5]); LAST]>,
+}
+thread_local! {
+    static LAST_CALLS: LastCalls = const { LastCalls { at: std::cell::Cell::new(0), calls: std::cell::UnsafeCell::new([("", [0; 5]); LAST]) } };
+}
+fn remember_call(c: &Arm64Context, symbol: &str) {
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        // SAFETY: only this thread's own code writes here; the name is only read as long as the
+        // image it is in is loaded, which it is while its code runs.
+        unsafe { (*l.calls.get())[n % LAST] = (std::mem::transmute::<&str, &'static str>(symbol), [c.x[0], c.x[1], c.x[2], c.x[3], c.x[30]]) };
+        l.at.set(n + 1);
+    });
+}
+fn tell_last_calls() {
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        for k in n.saturating_sub(LAST)..n {
+            let (name, x) = unsafe { (*l.calls.get())[k % LAST] };
+            eprintln!("[obuntu-mac-aot]   called {name}({:#x}, {:#x}, {:#x}, {:#x}) from {}", x[0], x[1], x[2], x[3], describe_pc(x[4]));
+        }
+    });
+}
+
 fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
+    remember_call(c, symbol);
+    if obuntu_abi_darwin::marks::is_on() {
+        obuntu_abi_darwin::marks::caller(c.x[30]);
+    }
     if symbol.is_empty() && call_block_method(c, fn_addr) {
         return;
     }

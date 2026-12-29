@@ -49,18 +49,14 @@ struct NotifMsgTypes {
     notifications_iter_desc: u64,
     notifications_iter_meta: u64,
     notifications_iter_mc: u64,
-    posix_err_desc: u64,
-    posix_err_meta: u64,
-    url_err_desc: u64,
-    url_err_meta: u64,
-    url_err_code_desc: u64,
-    url_err_code_meta: u64,
     affine_desc: u64,
     affine_meta: u64,
     loc_str_res_desc: u64,
     loc_str_res_meta: u64,
     loc_str_bundle_desc: u64,
     loc_str_bundle_meta: u64,
+    ax_announce_meta: u64,
+    ax_announce_wp: u64,
 }
 
 static TYPES: OnceLock<NotifMsgTypes> = OnceLock::new();
@@ -96,53 +92,23 @@ fn build_base_msg_id(desc: *const c_void, key: &[usize]) -> *const c_void {
     crate::tuple_meta::host_struct_metadata(desc, key, &[known_type("Si") as usize])
 }
 
-extern "C" fn notif_iter_store_none(out: u64) {
+extern "C" fn body_notifications_iter_next(f: &mut SwiftFrame) {
+    let out = f.arg(0);
     if out >= 0x1000 {
         let notif = crate::foundation_overlay::foundation_types().t_notification.meta as u64;
         store_nil(notif, out, true);
     }
+    crate::concurrency::abi::finish(f.async_ctx, &[], 0);
 }
+crate::swift_async_entry!(obuntu_aot_notifications_iter_next, body_notifications_iter_next);
 
 /// Builds a Darwin `AsyncFunctionPointer` (`{ rel32 fn_offset, u32 context_size }`) paired
-/// with a `swiftasynccc` entry that writes `Optional<Notification>.none` to `%rdi`, clears
-/// the error register `%r12`, and tail-jumps to `child_ctx->ResumeParent` (`8(%r14)`).
+/// with a `swiftasynccc` entry that writes `Optional<Notification>.none` to `arg0`, clears
+/// the async error register (`%r13` / `x20`), and tail-jumps to `child_ctx->ResumeParent`.
 fn notifications_iter_next_afp() -> u64 {
     static AFP: OnceLock<u64> = OnceLock::new();
     *AFP.get_or_init(|| {
-        #[cfg(target_arch = "x86_64")]
-        {
-            let mem = crate::arena::alloc_exec(48, 16);
-            let fn_addr = mem + 16;
-            let helper = notif_iter_store_none as *const () as usize as u64;
-            let mut code = [0u8; 26];
-            // pushq %rbp                   (1)
-            code[0] = 0x55;
-            // movq %rsp, %rbp              (3)
-            code[1..4].copy_from_slice(&[0x48, 0x89, 0xe5]);
-            // movabs $helper, %rax         (10)
-            code[4..6].copy_from_slice(&[0x48, 0xb8]);
-            code[6..14].copy_from_slice(&helper.to_le_bytes());
-            // callq *%rax                  (2)
-            code[14..16].copy_from_slice(&[0xff, 0xd0]);
-            // popq %rbp                    (1)
-            code[16] = 0x5d;
-            // xorl %r12d, %r12d            (3)
-            code[17..20].copy_from_slice(&[0x45, 0x31, 0xe4]);
-            // movq 8(%r14), %rax           (4)
-            code[20..24].copy_from_slice(&[0x49, 0x8b, 0x46, 0x08]);
-            // jmpq *%rax                   (2)
-            code[24..26].copy_from_slice(&[0xff, 0xe0]);
-            unsafe {
-                std::ptr::copy_nonoverlapping(code.as_ptr(), fn_addr as *mut u8, code.len());
-                *(mem as *mut i32) = 16; // relative offset from &afp to fn_addr
-                *((mem + 4) as *mut u32) = 32; // expected async context size
-            }
-            mem
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            0
-        }
+        crate::concurrency::abi::function_pointer(crate::swift_entry_addr!(obuntu_aot_notifications_iter_next)) as u64
     })
 }
 
@@ -297,12 +263,11 @@ fn types() -> &'static NotifMsgTypes {
             let (m, _) = intern_mangled_type(mangled, kind, size, align, d as *const c_void);
             (d, m as u64)
         };
-        let (posix_err_desc, posix_err_meta) = make_val("10Foundation10POSIXErrorV", "POSIXError", KIND_STRUCT, 8, 8);
-        let (url_err_desc, url_err_meta) = make_val("10Foundation8URLErrorV", "URLError", KIND_STRUCT, 8, 8);
-        let (url_err_code_desc, url_err_code_meta) = make_val("10Foundation8URLErrorV4CodeV", "Code", KIND_STRUCT, 8, 8);
         let (affine_desc, affine_meta) = make_val("10Foundation15AffineTransformV", "AffineTransform", KIND_STRUCT, 48, 8);
         let (loc_str_res_desc, loc_str_res_meta) = make_val("10Foundation23LocalizedStringResourceV", "LocalizedStringResource", KIND_STRUCT, 16, 8);
         let (loc_str_bundle_desc, loc_str_bundle_meta) = make_val("10Foundation23LocalizedStringResourceV17BundleDescriptionO", "BundleDescription", KIND_ENUM, 16, 8);
+        let (_, ax_announce_meta) = make_val("13Accessibility0A12NotificationO12AnnouncementV", "Announcement", KIND_STRUCT, 8, 8);
+        let ax_announce_wp = Box::leak(Box::new([0u64; 4])).as_ptr() as u64;
 
         NotifMsgTypes {
             token_desc,
@@ -331,18 +296,14 @@ fn types() -> &'static NotifMsgTypes {
             notifications_iter_desc,
             notifications_iter_meta,
             notifications_iter_mc,
-            posix_err_desc,
-            posix_err_meta,
-            url_err_desc,
-            url_err_meta,
-            url_err_code_desc,
-            url_err_code_meta,
             affine_desc,
             affine_meta,
             loc_str_res_desc,
             loc_str_res_meta,
             loc_str_bundle_desc,
             loc_str_bundle_meta,
+            ax_announce_meta,
+            ax_announce_wp,
         }
     })
 }
@@ -361,12 +322,21 @@ def_ma!(ma_defaults, defaults_meta);
 def_ma!(ma_metadata_query, metadata_query_meta);
 def_ma!(ma_notifications, notifications_meta);
 def_ma!(ma_notifications_iter, notifications_iter_meta);
-def_ma!(ma_posix_err, posix_err_meta);
-def_ma!(ma_url_err, url_err_meta);
-def_ma!(ma_url_err_code, url_err_code_meta);
 def_ma!(ma_affine, affine_meta);
 def_ma!(ma_loc_str_res, loc_str_res_meta);
 def_ma!(ma_loc_str_bundle, loc_str_bundle_meta);
+def_ma!(ma_ax_announce, ax_announce_meta);
+
+extern "C" fn body_ax_announce_init(f: &mut SwiftFrame) {
+    crate::heap::swift_bridgeObjectRelease(f.arg(1) as *mut c_void);
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, 0);
+    }
+}
+crate::swift_entry!(obuntu_aot_ax_announce_init, body_ax_announce_init);
+
+extern "C" fn body_ax_announce_post(_f: &mut SwiftFrame) {}
+crate::swift_entry!(obuntu_aot_ax_announce_post, body_ax_announce_post);
 
 // --- Entry points ---
 
@@ -429,58 +399,6 @@ extern "C" fn body_notifications_make_iter(f: &mut SwiftFrame) {
     }
 }
 crate::swift_entry!(obuntu_aot_notifications_make_iter, body_notifications_make_iter);
-
-// LocalizedStringResource.init(stringLiteral:) -> LocalizedStringResource (indirect 16B SwiftString)
-extern "C" fn body_loc_str_init(f: &mut SwiftFrame) {
-    if f.indirect >= 0x1000 {
-        let s = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) };
-        let copy = SwiftString::from_bytes(s.to_utf8_string().as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init, body_loc_str_init);
-
-// LocalizedStringResource.init(_ keyAndValue: String.LocalizationValue, table:locale:bundle:comment:)
-extern "C" fn body_loc_str_init_lv(f: &mut SwiftFrame) {
-    let lv_ptr = f.arg(0) as usize;
-    let text = if lv_ptr >= 0x1000 {
-        let s = SwiftString { count_and_flags: rd64(lv_ptr as u64), object: rd64(lv_ptr as u64 + 8) };
-        s.to_utf8_string()
-    } else {
-        String::new()
-    };
-    if f.indirect >= 0x1000 {
-        let copy = SwiftString::from_bytes(text.as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init_lv, body_loc_str_init_lv);
-
-// LocalizedStringResource.init(_ key: StaticString, defaultValue: String.LocalizationValue, table:locale:bundle:comment:)
-extern "C" fn body_loc_str_init_key_dv(f: &mut SwiftFrame) {
-    let dv_ptr = f.arg(3) as usize;
-    let text = if dv_ptr >= 0x1000 {
-        let s = SwiftString { count_and_flags: rd64(dv_ptr as u64), object: rd64(dv_ptr as u64 + 8) };
-        s.to_utf8_string()
-    } else {
-        let ptr = f.arg(0) as usize;
-        let len = f.arg(1) as usize;
-        if ptr >= 0x1000 && len < 65536 {
-            let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
-            String::from_utf8_lossy(bytes).into_owned()
-        } else {
-            String::new()
-        }
-    };
-    if f.indirect >= 0x1000 {
-        let copy = SwiftString::from_bytes(text.as_bytes());
-        wr64(f.indirect, copy.count_and_flags);
-        wr64(f.indirect + 8, copy.object);
-    }
-}
-crate::swift_entry!(obuntu_aot_loc_str_init_key_dv, body_loc_str_init_key_dv);
 
 extern "C" fn body_loc_str_set_locale(_f: &mut SwiftFrame) {}
 crate::swift_entry!(obuntu_aot_loc_str_set_locale, body_loc_str_set_locale);
@@ -561,15 +479,6 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$sSo20NSNotificationCenterC10FoundationE13NotificationsC17makeAsyncIteratorAE0G0VyF", crate::swift_entry_addr!(obuntu_aot_notifications_make_iter));
 
     // Common Foundation resilient types
-    syms.insert("_$s10Foundation10POSIXErrorVMa", ma_posix_err as *const () as usize);
-    syms.insert("_$s10Foundation10POSIXErrorVMn", t.posix_err_desc as usize);
-    syms.insert("_$s10Foundation10POSIXErrorVN", t.posix_err_meta as usize);
-    syms.insert("_$s10Foundation8URLErrorVMa", ma_url_err as *const () as usize);
-    syms.insert("_$s10Foundation8URLErrorVMn", t.url_err_desc as usize);
-    syms.insert("_$s10Foundation8URLErrorVN", t.url_err_meta as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVMa", ma_url_err_code as *const () as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVMn", t.url_err_code_desc as usize);
-    syms.insert("_$s10Foundation8URLErrorV4CodeVN", t.url_err_code_meta as usize);
     syms.insert("_$s10Foundation15AffineTransformVMa", ma_affine as *const () as usize);
     syms.insert("_$s10Foundation15AffineTransformVMn", t.affine_desc as usize);
     syms.insert("_$s10Foundation15AffineTransformVN", t.affine_meta as usize);
@@ -578,11 +487,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s10Foundation23LocalizedStringResourceVN", t.loc_str_res_meta as usize);
     syms.insert("_$s10Foundation23LocalizedStringResourceV17BundleDescriptionOMa", ma_loc_str_bundle as *const () as usize);
     syms.insert("_$s10Foundation23LocalizedStringResourceV17BundleDescriptionOMn", t.loc_str_bundle_desc as usize);
-    syms.insert("_$s10Foundation23LocalizedStringResourceV13stringLiteralACSS_tcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init));
-    syms.insert("_$s10Foundation23LocalizedStringResourceV_5table6locale6bundle7commentACSSAAE17LocalizationValueV_SSSgAA6LocaleVAC17BundleDescriptionOs06StaticC0VSgtcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init_lv));
-    syms.insert("_$s10Foundation23LocalizedStringResourceV_12defaultValue5table6locale6bundle7commentACs06StaticC0V_SSAAE012LocalizationF0VSSSgAA6LocaleVAC17BundleDescriptionOAJSgtcfC", crate::swift_entry_addr!(obuntu_aot_loc_str_init_key_dv));
     syms.insert("_$s10Foundation23LocalizedStringResourceV6localeAA6LocaleVvs", crate::swift_entry_addr!(obuntu_aot_loc_str_set_locale));
     syms.insert("_$sSS10FoundationE9localizedSSAA23LocalizedStringResourceV_tcfC", crate::swift_entry_addr!(obuntu_aot_string_init_loc_res));
+    syms.insert("_$s13Accessibility0A12NotificationO12AnnouncementVMa", ma_ax_announce as *const () as usize);
+    syms.insert("_$s13Accessibility0A12NotificationO12AnnouncementVyAESScfC", crate::swift_entry_addr!(obuntu_aot_ax_announce_init));
+    syms.insert("_$s13Accessibility0A12NotificationO12AnnouncementVAA01_A13NotificationsAAWP", t.ax_announce_wp as usize);
+    syms.insert("_$s13Accessibility01_A13NotificationsPAAE4postyyF", crate::swift_entry_addr!(obuntu_aot_ax_announce_post));
 
     for &(sym, tag) in &[
         ("_$s10Foundation23LocalizedStringResourceV17BundleDescriptionO4mainyA2EmFWC", 0u32),
@@ -624,5 +534,43 @@ mod tests {
         assert_ne!(t1, t2);
         let eq = syms["_$sSo20NSNotificationCenterC10FoundationE16ObservationTokenVSQACMc"];
         assert_ne!(eq, 0);
+    }
+
+    #[test]
+    fn notifications_iterator_next_returns_none_with_zero_error() {
+        let mut syms = HashMap::new();
+        register_symbols(&mut syms);
+        let afp = notifications_iter_next_afp();
+        assert!(afp >= 0x1000);
+        let notif_ty = crate::foundation_overlay::foundation_types().t_notification.meta as u64;
+        let opt_ty = optional_of(notif_ty);
+        let out = alloc(size_of(opt_ty).max(16), align_mask_of(opt_ty).max(7));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+        let done2 = done.clone();
+        crate::concurrency::abi::run_chain(crate::swiftcc::SwiftCall::default());
+        // Drive `call_async` directly to confirm `error == 0` (r13/x20 cleared) and `Optional<Notification>.none` written.
+        crate::concurrency::abi::call_async(
+            afp,
+            0,
+            0xdead_beef, // non-zero incoming `self_` in r13/x20 must be cleared to 0 error on resume
+            &[out],
+            Box::new(move |outcome| {
+                done2.store(outcome.error, Ordering::SeqCst);
+            }),
+        );
+        // Pump the queued tail call chain.
+        let mut tail = crate::concurrency::abi::AsyncTail::default();
+        if crate::concurrency::abi::obuntu_aot_take_async_tail(&raw mut tail) == 1 {
+            crate::concurrency::abi::run_chain(crate::swiftcc::SwiftCall {
+                func: tail.func,
+                ints: [tail.ints[0], tail.ints[1], tail.ints[2], tail.ints[3], 0, 0],
+                self_: tail.self_,
+                async_ctx: tail.async_ctx,
+                ..Default::default()
+            });
+        }
+        assert_eq!(done.load(Ordering::SeqCst), 0);
+        assert!(is_nil(notif_ty, out));
+        dealloc(out);
     }
 }

@@ -47,6 +47,42 @@ pub struct CGContext {
 
 unsafe impl Send for CGContext {}
 
+/// Lays a row of pixels over another, both red, green, blue and alpha.
+fn over(row: &mut [u8], from: &[u8]) {
+    if from.chunks_exact(4).all(|p| p[3] == 255) {
+        row.copy_from_slice(from);
+        return;
+    }
+    for (s, d) in from.chunks_exact(4).zip(row.chunks_exact_mut(4)) {
+        let sa = s[3];
+        match sa {
+            0 => {}
+            255 => d.copy_from_slice(s),
+            _ if d[3] == 255 => {
+                let a = sa as u32;
+                let inv = 255 - a;
+                d[0] = ((s[0] as u32 * a + d[0] as u32 * inv + 127) / 255) as u8;
+                d[1] = ((s[1] as u32 * a + d[1] as u32 * inv + 127) / 255) as u8;
+                d[2] = ((s[2] as u32 * a + d[2] as u32 * inv + 127) / 255) as u8;
+            }
+            _ => {
+                let saf = sa as f32 * (1.0 / 255.0);
+                let inv = 1.0 - saf;
+                let daf = d[3] as f32 * (1.0 / 255.0);
+                let da_inv = daf * inv;
+                let oa = (saf + da_inv).clamp(0.0, 1.0);
+                if oa > 0.0 {
+                    let inv_oa = 1.0 / oa;
+                    d[0] = ((s[0] as f32 * saf + d[0] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                    d[1] = ((s[1] as f32 * saf + d[1] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                    d[2] = ((s[2] as f32 * saf + d[2] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
+                }
+                d[3] = (oa * 255.0) as u8;
+            }
+        }
+    }
+}
+
 impl CGContext {
     pub fn new(width: u32, height: u32) -> Self {
         unsafe { Self::from_raw(std::ptr::null_mut(), width, height, 0) }
@@ -417,6 +453,23 @@ impl CGContext {
         }
     }
 
+    /// Draws a row of pixels (red, green, blue, alpha) that fall exactly on the context's.
+    pub fn blend_row(&mut self, x: i32, y: i32, rgba: &[u8]) {
+        let g = &self.gstate;
+        if self.format != PixelFormat::RGBA || g.blend_mode != 0 || g.clip_mask.is_some() || g.alpha < 0.999 {
+            for (i, p) in rgba.chunks_exact(4).enumerate() {
+                self.blend_pixel(x + i as i32, y, [0, 1, 2, 3].map(|c| p[c] as f32 / 255.0), 1.0);
+            }
+            return;
+        }
+        let (x0, y0, x1, y1) = self.clip_bounds(x, y, x + (rgba.len() / 4) as i32, y + 1);
+        if x0 < x1 && y0 < y1 {
+            let at = y as usize * self.bytes_per_row + x0 as usize * 4;
+            let from = &rgba[(x0 - x) as usize * 4..(x1 - x) as usize * 4];
+            over(&mut self.pixels_mut()[at..at + from.len()], from);
+        }
+    }
+
     /// Porter-Duff Source-Over alpha blend a single pixel at device coordinates `(x, y)`.
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: [f32; 4], coverage: f32) {
@@ -511,8 +564,8 @@ impl CGContext {
             self.cast(&shape, s);
             (self.gstate.clip_rect, self.gstate.clip_mask) = (None, None);
         }
-        for (i, p) in sheet.chunks_exact(4).enumerate().filter(|(_, p)| p[3] != 0) {
-            self.blend_pixel((i % w) as i32, (i / w) as i32, [0, 1, 2, 3].map(|c| p[c] as f32 / 255.0), 1.0);
+        for (y, row) in sheet.chunks_exact(w.max(1) * 4).enumerate().filter(|(_, r)| r.chunks_exact(4).any(|p| p[3] != 0)) {
+            self.blend_row(0, y as i32, row);
         }
         (self.gstate.clip_rect, self.gstate.clip_mask) = clip;
     }
@@ -566,6 +619,28 @@ impl CGContext {
     fn fill_box_fast(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: [f32; 4]) {
         let (x0, y0, x1, y1) = self.clip_bounds(x0, y0, x1, y1);
         if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // What was there does not count when the colour is solid, or put in place of all.
+        const CLEAR: i32 = 16;
+        const COPY: i32 = 17;
+        let own = (color[3] * self.gstate.alpha).clamp(0.0, 1.0);
+        let mode = self.gstate.blend_mode;
+        if self.gstate.clip_mask.is_none() && (mode == CLEAR || mode == COPY || mode == 0 && own >= 0.999 && self.format != PixelFormat::RGBA) {
+            let mut one = [0u8; 16];
+            let n = self.format.bytes;
+            if mode != CLEAR && own > 0.0 {
+                let c = [0, 1, 2].map(|i: usize| color[i].clamp(0.0, 1.0));
+                self.format.write(&mut one[..n], [c[0], c[1], c[2], own]);
+            } else {
+                self.format.write(&mut one[..n], [0.0; 4]);
+            }
+            let bpr = self.bytes_per_row;
+            let buf = self.pixels_mut();
+            for y in y0 as usize..y1 as usize {
+                let row = &mut buf[y * bpr + x0 as usize * n..y * bpr + x1 as usize * n];
+                row.chunks_exact_mut(n).for_each(|p| p.copy_from_slice(&one[..n]));
+            }
             return;
         }
         if self.gstate.clip_mask.is_some() || self.gstate.blend_mode != 0 || self.format != PixelFormat::RGBA {
@@ -903,39 +978,7 @@ impl CGContext {
             }
             let from = &img.rgba[(v as usize * img.width as usize + (x0 + shift) as usize) * 4..][..(x1 - x0) as usize * 4];
             let at = y as usize * bpr + x0 as usize * 4;
-            if from.chunks_exact(4).all(|p| p[3] == 255) {
-                self.pixels_mut()[at..at + from.len()].copy_from_slice(from);
-                continue;
-            }
-            let dst_row = &mut self.pixels_mut()[at..at + from.len()];
-            for (s, d) in from.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
-                let sa = s[3];
-                match sa {
-                    0 => {}
-                    255 => d.copy_from_slice(s),
-                    _ if d[3] == 255 => {
-                        let a = sa as u32;
-                        let inv = 255 - a;
-                        d[0] = ((s[0] as u32 * a + d[0] as u32 * inv + 127) / 255) as u8;
-                        d[1] = ((s[1] as u32 * a + d[1] as u32 * inv + 127) / 255) as u8;
-                        d[2] = ((s[2] as u32 * a + d[2] as u32 * inv + 127) / 255) as u8;
-                    }
-                    _ => {
-                        let saf = sa as f32 * (1.0 / 255.0);
-                        let inv = 1.0 - saf;
-                        let daf = d[3] as f32 * (1.0 / 255.0);
-                        let da_inv = daf * inv;
-                        let oa = (saf + da_inv).clamp(0.0, 1.0);
-                        if oa > 0.0 {
-                            let inv_oa = 1.0 / oa;
-                            d[0] = ((s[0] as f32 * saf + d[0] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
-                            d[1] = ((s[1] as f32 * saf + d[1] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
-                            d[2] = ((s[2] as f32 * saf + d[2] as f32 * da_inv) * inv_oa).clamp(0.0, 255.0) as u8;
-                        }
-                        d[3] = (oa * 255.0) as u8;
-                    }
-                }
-            }
+            over(&mut self.pixels_mut()[at..at + from.len()], from);
         }
         true
     }

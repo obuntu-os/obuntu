@@ -125,7 +125,15 @@ pub(crate) fn fit(v: Id) {
     }
     let (p, i) = (laid_out(v), inset(v));
     let (least, most) = sizes(v, |s| (s.least, s.most));
-    let up = view(s.superview as Id).filter(|_| is_a(s.superview as Id, "NSClipView")).map_or(CGSize::default(), |c| c.frame.size);
+    let up = view(s.superview as Id)
+        .filter(|_| is_a(s.superview as Id, "NSClipView"))
+        .map_or(CGSize::default(), |c| {
+            let [top, left, bottom, right] = crate::scrolling::insets_of(s.superview as Id);
+            CGSize {
+                width: (c.frame.size.width - left - right).max(0.0),
+                height: (c.frame.size.height - top - bottom).max(0.0),
+            }
+        });
     let most = most.unwrap_or(CGSize { width: 1e7, height: 1e7 });
     let mut size = s.frame.size;
     if yes(v, "isVerticallyResizable") {
@@ -133,6 +141,8 @@ pub(crate) fn fit(v: Id) {
     }
     if yes(v, "isHorizontallyResizable") {
         size.width = (p.lines.width + 2.0 * (p.padding + i.width)).max(least.width).max(up.width).min(most.width.max(least.width));
+    } else if up.width > 0.0 && yes(container(v), "widthTracksTextView") {
+        size.width = up.width;
     }
     if (size.width - s.frame.size.width).abs() > 0.01 || (size.height - s.frame.size.height).abs() > 0.01 {
         set_view_frame(v, CGRect { origin: s.frame.origin, size });
@@ -209,7 +219,7 @@ fn show(v: Id, r: NSRange) {
     let foot = (b.1 + b.2).max(y + h);
     // Room for the caret on both sides.
     let rect = CGRect::new((x + i.width - 2.0).max(0.0), y + i.height, 5.0, foot - y);
-    let f: extern "C" fn(Id, Sel, CGRect) -> bool = unsafe { std::mem::transmute(method(v, "scrollRectToVisible:")) };
+    let f: extern "C-unwind" fn(Id, Sel, CGRect) -> bool = unsafe { std::mem::transmute(method(v, "scrollRectToVisible:")) };
     f(v, obuntu_abi_objc::selector::intern_sel("scrollRectToVisible:"), rect);
 }
 fn is_word(c: char) -> bool {
@@ -416,6 +426,13 @@ fn remember(v: Id, r: NSRange, added: usize, goes_on: bool) {
         send(undo, "setActionName:", &[text("Typing") as usize]);
     }
 }
+/// What is typed next is a step of its own to undo.
+extern "C-unwind" fn tv_break(this: Id, _: Sel) {
+    let _old = editor(this, |e| std::mem::take(&mut e.typed));
+}
+extern "C-unwind" fn tv_goes_on(this: Id, _: Sel) -> bool {
+    editor(this, |e| !e.typed.get().is_null())
+}
 extern "C-unwind" fn tv_put_back(this: Id, _: Sel, d: Id) {
     let of = |k: &str| send(d, "objectForKey:", &[text(k) as usize]);
     let (at, long, old) = (number(of("at"), "unsignedIntegerValue"), number(of("long"), "unsignedIntegerValue"), of("old"));
@@ -432,6 +449,42 @@ extern "C-unwind" fn tv_put_back(this: Id, _: Sel, d: Id) {
 }
 extern "C-unwind" fn tv_may_change(this: Id, _: Sel, r: NSRange, new: Id) -> bool {
     may_change(this, r, new)
+}
+extern "C-unwind" fn tv_may_change_ranges(this: Id, _: Sel, ranges: Id, strings: Id) -> bool {
+    if !yes(this, "isEditable") {
+        return false;
+    }
+    let d = send(this, "delegate", &[]);
+    if !editor(this, |e| std::mem::replace(&mut e.began, true)) {
+        if responds(d, "textShouldBeginEditing:") && !asks(d, "textShouldBeginEditing:", &[this as usize]) {
+            editor(this, |e| e.began = false);
+            return false;
+        }
+        tell(this, "NSTextDidBeginEditingNotification", "textDidBeginEditing:");
+    }
+    let plural = "textView:shouldChangeTextInRanges:replacementStrings:";
+    if responds(d, plural) {
+        return asks(d, plural, &[this as usize, ranges as usize, strings as usize]);
+    }
+    if ranges.is_null() {
+        return true;
+    }
+    let count = number(ranges, "count");
+    let str_count = if strings.is_null() { 0 } else { number(strings, "count") };
+    for i in 0..count {
+        let val = send(ranges, "objectAtIndex:", &[i]);
+        let r: NSRange = if val.is_null() {
+            range(0, 0)
+        } else {
+            let f: extern "C-unwind" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(method(val, "rangeValue")) };
+            f(val, obuntu_abi_objc::selector::intern_sel("rangeValue"))
+        };
+        let s = if i < str_count { send(strings, "objectAtIndex:", &[i]) } else { NIL };
+        if !may_change(this, r, s) {
+            return false;
+        }
+    }
+    true
 }
 extern "C-unwind" fn tv_changed(this: Id, _: Sel) {
     crate::bindings::typed(this);
@@ -680,7 +733,7 @@ extern "C-unwind" fn tv_all(this: Id, _: Sel, _: Id) {
     let n = length(this);
     select(this, range(0, n), 0);
 }
-extern "C" fn tv_validate(this: Id, _: Sel, item: Id) -> bool {
+extern "C-unwind" fn tv_validate(this: Id, _: Sel, item: Id) -> bool {
     let action = send(item, "action", &[]);
     let name = if action.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(action as *const _) }.to_string_lossy().into_owned() };
     match name.as_str() {
@@ -699,7 +752,7 @@ extern "C-unwind" fn tv_redo(this: Id, _: Sel, _: Id) {
     send(send(this, "undoManager", &[]), "redo", &[]);
 }
 /// The menu of a click with the right button, when the app has none of its own.
-extern "C" fn tv_menu_for(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn tv_menu_for(this: Id, _: Sel, _: Id) -> Id {
     let own = send(this, "menu", &[]);
     if !own.is_null() {
         return own;
@@ -718,7 +771,7 @@ fn is_focused(v: Id) -> bool {
     let w = send(v, "window", &[]);
     !w.is_null() && send(w, "firstResponder", &[]) == v
 }
-extern "C" fn tv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn tv_draw(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize);
     if yes(this, "drawsBackground") {
@@ -761,7 +814,7 @@ extern "C" fn tv_draw(this: Id, _: Sel, _: CGRect) {
 
 // ---------------------------------------------------------------- Its properties
 
-extern "C" fn tv_init(this: Id, _: Sel, frame: CGRect) -> Id {
+extern "C-unwind" fn tv_init(this: Id, _: Sel, frame: CGRect) -> Id {
     new_state(this, frame);
     sizes(this, |s| s.least = CGSize { width: 0.0, height: frame.size.height });
     container(this);
@@ -787,20 +840,20 @@ fn init_with_frame(this: Id, frame: CGRect) -> Id {
     );
     u64::from_le_bytes(made.try_into().unwrap_or_default()) as Id
 }
-extern "C" fn tv_init_plain(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_init_plain(this: Id, _: Sel) -> Id {
     init_with_frame(this, CGRect::default())
 }
-extern "C" fn tv_init_container(this: Id, _: Sel, frame: CGRect, c: Id) -> Id {
+extern "C-unwind" fn tv_init_container(this: Id, _: Sel, frame: CGRect, c: Id) -> Id {
     new_state(this, frame);
     if !c.is_null() {
         adopt(this, c);
     }
     this
 }
-extern "C" fn tv_flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn tv_flipped(_: Id, _: Sel) -> bool {
     true
 }
-extern "C" fn tv_focusable(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn tv_focusable(this: Id, _: Sel) -> bool {
     yes(this, "isSelectable") || yes(this, "isEditable")
 }
 extern "C-unwind" fn tv_focus(this: Id, _: Sel) -> bool {
@@ -820,7 +873,7 @@ extern "C-unwind" fn tv_leave(this: Id, _: Sel) -> bool {
     mark_window_of_view_dirty(this as usize);
     true
 }
-extern "C" fn tv_string(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_string(this: Id, _: Sel) -> Id {
     send(storage(this), "string", &[])
 }
 extern "C-unwind" fn tv_set_string(this: Id, _: Sel, s: Id) {
@@ -839,19 +892,19 @@ extern "C-unwind" fn tv_replace(this: Id, _: Sel, r: NSRange, s: Id) {
     let new = styled(s, if r.length > 0 { send(storage(this), "attributesAtIndex:effectiveRange:", &[r.location, 0]) } else { typing(this) });
     send(storage(this), "replaceCharactersInRange:withAttributedString:", &[r.location, r.length, new as usize]);
 }
-extern "C" fn tv_container(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_container(this: Id, _: Sel) -> Id {
     container(this)
 }
-extern "C" fn tv_set_container(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn tv_set_container(this: Id, _: Sel, c: Id) {
     adopt(this, c);
 }
-extern "C" fn tv_manager(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_manager(this: Id, _: Sel) -> Id {
     manager(this)
 }
-extern "C" fn tv_storage(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_storage(this: Id, _: Sel) -> Id {
     storage(this)
 }
-extern "C" fn tv_selected(this: Id, _: Sel) -> NSRange {
+extern "C-unwind" fn tv_selected(this: Id, _: Sel) -> NSRange {
     editor(this, |e| e.selected)
 }
 extern "C-unwind" fn tv_select(this: Id, _: Sel, r: NSRange) {
@@ -860,21 +913,21 @@ extern "C-unwind" fn tv_select(this: Id, _: Sel, r: NSRange) {
 extern "C-unwind" fn tv_select_more(this: Id, _: Sel, r: NSRange, _affinity: usize, _still: bool) {
     select(this, r, r.location);
 }
-extern "C" fn tv_ranges(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_ranges(this: Id, _: Sel) -> Id {
     let r = editor(this, |e| e.selected);
     array(vec![send(class("NSValue"), "valueWithRange:", &[r.location, r.length])])
 }
 extern "C-unwind" fn tv_select_ranges(this: Id, _: Sel, all: Id) {
     if let Some(&v) = list(all).first() {
-        let f: extern "C" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(method(v, "rangeValue")) };
+        let f: extern "C-unwind" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(method(v, "rangeValue")) };
         let r = f(v, obuntu_abi_objc::selector::intern_sel("rangeValue"));
         select(this, r, r.location);
     }
 }
-extern "C" fn tv_typing(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_typing(this: Id, _: Sel) -> Id {
     typing(this)
 }
-extern "C" fn tv_set_typing(this: Id, _: Sel, a: Id) {
+extern "C-unwind" fn tv_set_typing(this: Id, _: Sel, a: Id) {
     let a = Held::new(objc_autorelease(send(a, "copy", &[])));
     editor(this, |e| e.typing = a);
 }
@@ -886,14 +939,14 @@ fn over_all(v: Id, name: &str, o: Id) {
     }
     editor(v, |e| e.typing = Held::default());
 }
-extern "C" fn tv_font(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_font(this: Id, _: Sel) -> Id {
     if length(this) > 0 { send(storage(this), "attribute:atIndex:effectiveRange:", &[text("NSFont") as usize, 0, 0]) } else { own_font(this) }
 }
 extern "C-unwind" fn tv_set_font(this: Id, _: Sel, f: Id) {
     props::store(this, "ownFont", Kind::Strong, f as u64);
     over_all(this, "NSFont", f);
 }
-extern "C" fn tv_color(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_color(this: Id, _: Sel) -> Id {
     own_color(this)
 }
 extern "C-unwind" fn tv_set_color(this: Id, _: Sel, c: Id) {
@@ -914,7 +967,7 @@ extern "C-unwind" fn tv_set_font_in(this: Id, _: Sel, f: Id, r: NSRange) {
 extern "C-unwind" fn tv_set_color_in(this: Id, _: Sel, c: Id, r: NSRange) {
     over_range(this, "NSColor", c, r);
 }
-extern "C" fn tv_alignment(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn tv_alignment(this: Id, _: Sel) -> usize {
     props::load_or(this, "ownAlignment", 4) as usize
 }
 extern "C-unwind" fn tv_set_alignment(this: Id, _: Sel, a: usize) {
@@ -923,51 +976,51 @@ extern "C-unwind" fn tv_set_alignment(this: Id, _: Sel, a: usize) {
     send(p, "setAlignment:", &[a]);
     over_all(this, "NSParagraphStyle", p);
 }
-extern "C" fn tv_inset(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn tv_inset(this: Id, _: Sel) -> CGSize {
     inset(this)
 }
-extern "C" fn tv_set_inset(this: Id, _: Sel, s: CGSize) {
+extern "C-unwind" fn tv_set_inset(this: Id, _: Sel, s: CGSize) {
     sizes(this, |x| x.inset = s);
     track(this);
     fit(this);
 }
-extern "C" fn tv_origin(this: Id, _: Sel) -> CGPoint {
+extern "C-unwind" fn tv_origin(this: Id, _: Sel) -> CGPoint {
     let i = inset(this);
     CGPoint { x: i.width, y: i.height }
 }
-extern "C" fn tv_least(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn tv_least(this: Id, _: Sel) -> CGSize {
     sizes(this, |s| s.least)
 }
 pub(crate) fn set_least(v: Id, s: CGSize) {
     sizes(v, |x| x.least = s);
 }
-extern "C" fn tv_set_least(this: Id, _: Sel, v: CGSize) {
+extern "C-unwind" fn tv_set_least(this: Id, _: Sel, v: CGSize) {
     sizes(this, |s| s.least = v);
 }
-extern "C" fn tv_most(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn tv_most(this: Id, _: Sel) -> CGSize {
     sizes(this, |s| s.most.unwrap_or(CGSize { width: 1e7, height: 1e7 }))
 }
-extern "C" fn tv_set_most(this: Id, _: Sel, v: CGSize) {
+extern "C-unwind" fn tv_set_most(this: Id, _: Sel, v: CGSize) {
     sizes(this, |s| s.most = Some(v));
 }
-extern "C" fn tv_fit(this: Id, _: Sel) {
+extern "C-unwind" fn tv_fit(this: Id, _: Sel) {
     fit(this);
 }
-extern "C" fn tv_layout(this: Id, _: Sel) {
+extern "C-unwind" fn tv_layout(this: Id, _: Sel) {
     track(this);
     fit(this);
 }
-extern "C" fn tv_show(this: Id, _: Sel, r: NSRange) {
+extern "C-unwind" fn tv_show(this: Id, _: Sel, r: NSRange) {
     show(this, r);
 }
-extern "C" fn tv_index(this: Id, _: Sel, p: CGPoint) -> usize {
+extern "C-unwind" fn tv_index(this: Id, _: Sel, p: CGPoint) -> usize {
     let i = inset(this);
     laid_out(this).at(CGPoint { x: p.x - i.width, y: p.y - i.height })
 }
-extern "C" fn tv_marked(this: Id, _: Sel) -> NSRange {
+extern "C-unwind" fn tv_marked(this: Id, _: Sel) -> NSRange {
     editor(this, |e| e.marked.unwrap_or(range(NOT_FOUND, 0)))
 }
-extern "C" fn tv_has_marked(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn tv_has_marked(this: Id, _: Sel) -> bool {
     editor(this, |e| e.marked.is_some())
 }
 extern "C-unwind" fn tv_mark(this: Id, _: Sel, new: Id, within: NSRange, instead: NSRange) {
@@ -980,10 +1033,10 @@ extern "C-unwind" fn tv_mark(this: Id, _: Sel, new: Id, within: NSRange, instead
         editor(this, |e| e.marked = (n > 0).then_some(range(r.location, n)));
     }
 }
-extern "C" fn tv_unmark(this: Id, _: Sel) {
+extern "C-unwind" fn tv_unmark(this: Id, _: Sel) {
     editor(this, |e| e.marked = None);
 }
-extern "C" fn tv_part(this: Id, _: Sel, r: NSRange, out: *mut NSRange) -> Id {
+extern "C-unwind" fn tv_part(this: Id, _: Sel, r: NSRange, out: *mut NSRange) -> Id {
     let n = length(this);
     if r.location > n {
         return NIL;
@@ -994,7 +1047,7 @@ extern "C" fn tv_part(this: Id, _: Sel, r: NSRange, out: *mut NSRange) -> Id {
     }
     send(storage(this), "attributedSubstringFromRange:", &[r.location, r.length])
 }
-extern "C" fn r_undo(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn r_undo(this: Id, _: Sel) -> Id {
     if is_a(this, "NSWindow") {
         let d = send(this, "delegate", &[]);
         if responds(d, "windowWillReturnUndoManager:") {
@@ -1002,6 +1055,10 @@ extern "C" fn r_undo(this: Id, _: Sel) -> Id {
             if !u.is_null() {
                 return u;
             }
+        }
+        let of_document = send(crate::documents::of_window(this), "undoManager", &[]);
+        if !of_document.is_null() {
+            return of_document;
         }
         let own = props::load(this, "undoManager") as Id;
         if !own.is_null() {
@@ -1021,7 +1078,7 @@ extern "C" fn r_undo(this: Id, _: Sel) -> Id {
     if next.is_null() { NIL } else { send(next, "undoManager", &[]) }
 }
 /// A text view that scrolls, made as most are.
-extern "C" fn tv_scrollable(cls: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_scrollable(cls: Id, _: Sel) -> Id {
     let target = if cls.is_null() { class("NSTextView") } else { cls };
     let s = objc_autorelease(send(send(class("NSScrollView"), "alloc", &[]), "init", &[]));
     let v = objc_autorelease(init_with_frame(send(target, "alloc", &[]), CGRect::default()));
@@ -1134,6 +1191,7 @@ pub fn register() {
         ("scrollRangeToVisible:", tv_show as P),
         ("characterIndexForInsertionAtPoint:", tv_index as P),
         ("shouldChangeTextInRange:replacementString:", tv_may_change as P),
+        ("shouldChangeTextInRanges:replacementStrings:", tv_may_change_ranges as P),
         ("didChangeText", tv_changed as P),
         ("insertText:replacementRange:", tv_insert as P),
         ("insertText:", tv_insert_plain as P),
@@ -1141,6 +1199,8 @@ pub fn register() {
         ("insertLineBreak:", tv_new_line as P),
         ("insertNewlineIgnoringFieldEditor:", tv_new_line as P),
         ("insertTab:", tv_tab as P),
+        ("breakUndoCoalescing", tv_break as P),
+        ("isCoalescingUndo", tv_goes_on as P),
         ("_obuntuPutBack:", tv_put_back as P),
         ("doCommandBySelector:", tv_command as P),
         ("keyDown:", tv_key as P),
@@ -1255,5 +1315,17 @@ mod tests {
             std::hint::black_box(junk * std::hint::black_box(1.0));
             assert_eq!(asks_real(tv_font(v, std::ptr::null()), "pointSize"), 12.0);
         }
+    }
+
+    #[test]
+    fn should_change_text_in_ranges_respects_editable() {
+        let v = new();
+        send(v, "setString:", &[text("hello world") as usize]);
+        let r = send(class("NSValue"), "valueWithRange:", &[6, 5]);
+        let ranges = array(vec![r]);
+        let strings = array(vec![text("obuntu")]);
+        assert!(asks(v, "shouldChangeTextInRanges:replacementStrings:", &[ranges as usize, strings as usize]));
+        send(v, "setEditable:", &[0]);
+        assert!(!asks(v, "shouldChangeTextInRanges:replacementStrings:", &[ranges as usize, strings as usize]));
     }
 }

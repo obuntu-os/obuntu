@@ -16,7 +16,7 @@ mod locals;
 pub(crate) mod protocols;
 mod sequences;
 pub(crate) mod stream;
-pub(crate) mod task;
+pub mod task;
 #[cfg(test)]
 mod tests;
 

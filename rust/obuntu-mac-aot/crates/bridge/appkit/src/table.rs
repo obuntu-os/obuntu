@@ -518,7 +518,7 @@ fn choose(t: Id, wanted: BTreeSet<usize>, by_user: bool) {
 }
 fn show_row(t: Id, r: usize) {
     if r < count(t) {
-        let f: extern "C" fn(Id, Sel, CGRect) -> bool = unsafe { std::mem::transmute(method(t, "scrollRectToVisible:")) };
+        let f: extern "C-unwind" fn(Id, Sel, CGRect) -> bool = unsafe { std::mem::transmute(method(t, "scrollRectToVisible:")) };
         f(t, intern_sel("scrollRectToVisible:"), row_rect(t, r));
     }
 }
@@ -637,7 +637,7 @@ extern "C-unwind" fn tv_drag(this: Id, _: Sel, event: Id) {
 extern "C-unwind" fn tv_drag_mask(this: Id, _: Sel, _session: Id, inside: usize) -> usize {
     if inside != 0 { props::load_or(this, "dragMaskInside", crate::dragging::EVERY as u64) as usize } else { props::load(this, "dragMaskOutside") as usize }
 }
-extern "C" fn tv_set_drag_mask(this: Id, _: Sel, mask: usize, inside: bool) {
+extern "C-unwind" fn tv_set_drag_mask(this: Id, _: Sel, mask: usize, inside: bool) {
     props::store(this, if inside { "dragMaskInside" } else { "dragMaskOutside" }, Kind::Int, mask as u64);
 }
 fn tell_drag(t: Id, m: [&str; 2], ints: &[u64], p: CGPoint) {
@@ -763,7 +763,7 @@ extern "C-unwind" fn ov_set_drop(this: Id, _: Sel, item: Id, child: isize) {
     table(this, |t| t.drop = Some(at));
 }
 /// The row a menu is for is the one under the pointer.
-extern "C" fn tv_menu(this: Id, _: Sel, event: Id) -> Id {
+extern "C-unwind" fn tv_menu(this: Id, _: Sel, event: Id) -> Id {
     let p = crate::indicators::pointer(this, event);
     let at = (row_at(this, p), column_at(this, p.x));
     table(this, |t| t.clicked = Some(at));
@@ -863,7 +863,7 @@ extern "C-unwind" fn tv_enter(this: Id, _: Sel, _: Id) {
         send(this, "sendAction:to:", &[twice as usize, number(this, "target")]);
     }
 }
-extern "C" fn tv_yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn tv_yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C-unwind" fn tv_focus(this: Id, _: Sel) -> bool {
@@ -1167,10 +1167,10 @@ extern "C-unwind" fn tv_rows(this: Id, _: Sel) -> isize {
     ensure(this);
     count(this) as isize
 }
-extern "C" fn tv_columns(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_columns(this: Id, _: Sel) -> Id {
     array(columns(this))
 }
-extern "C" fn tv_column_count(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tv_column_count(this: Id, _: Sel) -> isize {
     table(this, |t| t.columns.len() as isize)
 }
 extern "C-unwind" fn tv_add_column(this: Id, _: Sel, c: Id) {
@@ -1193,13 +1193,13 @@ fn columns_changed(t: Id) {
         fill(t);
     }
 }
-extern "C" fn tv_column_named(this: Id, _: Sel, name: Id) -> isize {
+extern "C-unwind" fn tv_column_named(this: Id, _: Sel, name: Id) -> isize {
     columns(this).into_iter().position(|c| is_same(send(c, "identifier", &[]), name)).map_or(-1, |i| i as isize)
 }
-extern "C" fn tv_column_with(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tv_column_with(this: Id, _: Sel, name: Id) -> Id {
     columns(this).into_iter().find(|&c| is_same(send(c, "identifier", &[]), name)).unwrap_or(NIL)
 }
-extern "C" fn tv_spacing(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn tv_spacing(this: Id, _: Sel) -> CGSize {
     spacing(this)
 }
 extern "C-unwind" fn tv_set_spacing(this: Id, _: Sel, s: CGSize) {
@@ -1208,7 +1208,7 @@ extern "C-unwind" fn tv_set_spacing(this: Id, _: Sel, s: CGSize) {
         tv_heights(this, std::ptr::null(), NIL);
     }
 }
-extern "C" fn tv_height(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn tv_height(this: Id, _: Sel) -> f64 {
     real(this, "rowHeight", 17.0)
 }
 extern "C-unwind" fn tv_set_height(this: Id, _: Sel, h: f64) {
@@ -1217,17 +1217,17 @@ extern "C-unwind" fn tv_set_height(this: Id, _: Sel, h: f64) {
         tv_heights(this, std::ptr::null(), NIL);
     }
 }
-extern "C" fn tv_row_at(this: Id, _: Sel, p: CGPoint) -> isize {
+extern "C-unwind" fn tv_row_at(this: Id, _: Sel, p: CGPoint) -> isize {
     row_at(this, p) as isize
 }
-extern "C" fn tv_column_at(this: Id, _: Sel, p: CGPoint) -> isize {
+extern "C-unwind" fn tv_column_at(this: Id, _: Sel, p: CGPoint) -> isize {
     column_at(this, p.x)
 }
 extern "C-unwind" fn tv_row_rect(this: Id, _: Sel, r: isize) -> CGRect {
     ensure(this);
     row_rect(this, r as usize)
 }
-extern "C" fn tv_column_rect(this: Id, _: Sel, i: isize) -> CGRect {
+extern "C-unwind" fn tv_column_rect(this: Id, _: Sel, i: isize) -> CGRect {
     let h = view_bounds_rect(this as usize).size.height;
     across(this).into_iter().find(|c| c.0 as isize == i).map_or(CGRect::default(), |c| CGRect::new(c.2, 0.0, c.3, h))
 }
@@ -1274,10 +1274,10 @@ fn within(t: Id, v: Id) -> Option<(usize, Id)> {
     }
     None
 }
-extern "C" fn tv_row_for(this: Id, _: Sel, v: Id) -> isize {
+extern "C-unwind" fn tv_row_for(this: Id, _: Sel, v: Id) -> isize {
     within(this, v).map_or(-1, |r| r.0 as isize)
 }
-extern "C" fn tv_column_for(this: Id, _: Sel, v: Id) -> isize {
+extern "C-unwind" fn tv_column_for(this: Id, _: Sel, v: Id) -> isize {
     within(this, v).filter(|r| !r.1.is_null()).map_or(-1, |r| props::load_or(r.1, "tableColumn", u64::MAX) as isize)
 }
 extern "C-unwind" fn tv_each_row(this: Id, _: Sel, block: Id) {
@@ -1306,7 +1306,7 @@ extern "C-unwind" fn tv_make(this: Id, _: Sel, name: Id, owner: Id) -> Id {
     }
     v
 }
-extern "C" fn tv_register(this: Id, _: Sel, nib: Id, name: Id) {
+extern "C-unwind" fn tv_register(this: Id, _: Sel, nib: Id, name: Id) {
     let n = string(name).unwrap_or_default();
     table(this, |t| if nib.is_null() { drop(t.nibs.remove(&n)) } else { drop(t.nibs.insert(n, Held::new(nib))) });
 }
@@ -1340,30 +1340,30 @@ extern "C-unwind" fn tv_deselect(this: Id, _: Sel, r: isize) {
     new.remove(&(r as usize));
     choose(this, new, false);
 }
-extern "C" fn tv_chosen(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tv_chosen(this: Id, _: Sel) -> isize {
     // The row chosen last, or the first of them.
     table(this, |t| if t.chosen.contains(&t.anchor) { t.anchor as isize } else { t.chosen.first().map_or(-1, |&r| r as isize) })
 }
-extern "C" fn tv_all_chosen(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tv_all_chosen(this: Id, _: Sel) -> Id {
     index_set(&table(this, |t| t.chosen.clone()))
 }
-extern "C" fn tv_chosen_count(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tv_chosen_count(this: Id, _: Sel) -> isize {
     table(this, |t| t.chosen.len() as isize)
 }
-extern "C" fn tv_is_chosen(this: Id, _: Sel, r: isize) -> bool {
+extern "C-unwind" fn tv_is_chosen(this: Id, _: Sel, r: isize) -> bool {
     table(this, |t| t.chosen.contains(&(r as usize)))
 }
 extern "C-unwind" fn tv_show_row(this: Id, _: Sel, r: isize) {
     ensure(this);
     show_row(this, r as usize);
 }
-extern "C" fn tv_clicked_row(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tv_clicked_row(this: Id, _: Sel) -> isize {
     table(this, |t| t.clicked.map_or(-1, |c| c.0 as isize))
 }
-extern "C" fn tv_clicked_column(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tv_clicked_column(this: Id, _: Sel) -> isize {
     table(this, |t| t.clicked.map_or(-1, |c| c.1))
 }
-extern "C" fn tv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn tv_draw(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize);
     let own = props::load(this, "backgroundColor") as Id;
@@ -1418,7 +1418,7 @@ fn draw_part(row: Id, m: &str) {
     let r = obuntu_abi_darwin::guest_call::GuestRect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height };
     obuntu_abi_darwin::guest_call::call_c_with_rect(method(row, m), &[row as u64, intern_sel(m) as u64], r);
 }
-extern "C" fn rv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn rv_draw(this: Id, _: Sel, _: CGRect) {
     let t = props::load(this, "ofTable") as Id;
     draw_part(this, "drawBackgroundInRect:");
     const NO_HIGHLIGHT: usize = usize::MAX;
@@ -1430,14 +1430,14 @@ extern "C" fn rv_draw(this: Id, _: Sel, _: CGRect) {
         draw_triangle(t, props::load(this, "row") as usize);
     }
 }
-extern "C" fn rv_background(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn rv_background(this: Id, _: Sel, _: CGRect) {
     let own = props::load(this, "backgroundColor") as Id;
     if let Some(c) = context().filter(|_| !own.is_null()) {
         c.gstate.fill_color = colour(own);
         c.fill_rect(view_bounds_rect(this as usize));
     }
 }
-extern "C" fn rv_selection(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn rv_selection(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize);
     let t = props::load(this, "ofTable") as Id;
@@ -1445,23 +1445,23 @@ extern "C" fn rv_selection(this: Id, _: Sel, _: CGRect) {
     c.gstate.fill_color = semantic(if yes(this, "isEmphasized") { "selectedContentBackgroundColor" } else { "unemphasizedSelectedContentBackgroundColor" });
     c.fill_rounded_rect(CGRect::new(by, 0.0, b.size.width - 2.0 * by, b.size.height), if by > 0.0 { 5.0 } else { 0.0 });
 }
-extern "C" fn rv_separator(_: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn rv_separator(_: Id, _: Sel, _: CGRect) {
     // Lines between rows are the table's.
 }
-extern "C" fn rv_cell(this: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn rv_cell(this: Id, _: Sel, i: isize) -> Id {
     cell_of(this, i as usize)
 }
-extern "C" fn rv_columns(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn rv_columns(this: Id, _: Sel) -> isize {
     list(send(this, "subviews", &[])).len() as isize
 }
 fn set_flag(o: Id, key: &'static str, on: bool) {
     props::store(o, key, Kind::Int, on as u64);
     mark_window_of_view_dirty(o as usize);
 }
-extern "C" fn rv_set_selected(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn rv_set_selected(this: Id, _: Sel, on: bool) {
     set_flag(this, "selected", on);
 }
-extern "C" fn rv_set_emphasized(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn rv_set_emphasized(this: Id, _: Sel, on: bool) {
     set_flag(this, "emphasized", on);
 }
 extern "C-unwind" fn cv_set_style(this: Id, _: Sel, style: usize) {
@@ -1474,10 +1474,10 @@ extern "C-unwind" fn cv_set_style(this: Id, _: Sel, style: usize) {
     }
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn yes_down(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes_down(_: Id, _: Sel) -> bool {
     true
 }
-extern "C" fn tc_init(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tc_init(this: Id, _: Sel, name: Id) -> Id {
     props::store(this, "identifier", Kind::Copy, name as u64);
     this
 }
@@ -1490,7 +1490,7 @@ extern "C-unwind" fn tc_set_width(this: Id, _: Sel, w: f64) {
         fill(t);
     }
 }
-extern "C" fn tc_width(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn tc_width(this: Id, _: Sel) -> f64 {
     real(this, "width", 100.0)
 }
 extern "C-unwind" fn tc_set_hidden(this: Id, _: Sel, on: bool) {
@@ -1508,7 +1508,7 @@ extern "C-unwind" fn tc_set_title(this: Id, _: Sel, s: Id) {
         mark_window_of_view_dirty(h as usize);
     }
 }
-extern "C" fn tc_header_cell(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tc_header_cell(this: Id, _: Sel) -> Id {
     let own = props::load(this, "headerCell") as Id;
     if !own.is_null() {
         return own;
@@ -1525,7 +1525,7 @@ extern "C-unwind" fn hc_set(this: Id, _: Sel, s: Id) {
         send(c, "setTitle:", &[s as usize]);
     }
 }
-extern "C" fn hc_get(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn hc_get(this: Id, _: Sel) -> Id {
     let c = props::load(this, "column") as Id;
     let s = if c.is_null() { props::load(this, "stringValue") as Id } else { send(c, "title", &[]) };
     if s.is_null() { text("") } else { s }
@@ -1557,7 +1557,7 @@ extern "C-unwind" fn tv_set_header(this: Id, _: Sel, h: Id) {
         send(s, "tile", &[]);
     }
 }
-extern "C" fn hv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn hv_draw(this: Id, _: Sel, _: CGRect) {
     let t = props::load(this, "tableView") as Id;
     let (Some(c), false) = (context(), t.is_null()) else { return };
     let b = view_bounds_rect(this as usize);
@@ -1864,13 +1864,13 @@ mod tests {
     use super::*;
 
     static TREE: [&[&str]; 3] = [&["Fruit", "Tools"], &["Apple", "Pear"], &["Saw"]];
-    extern "C" fn rows(_: Id, _: Sel, _: Id) -> isize {
+    extern "C-unwind" fn rows(_: Id, _: Sel, _: Id) -> isize {
         100
     }
-    extern "C" fn value(_: Id, _: Sel, _: Id, _: Id, r: isize) -> Id {
+    extern "C-unwind" fn value(_: Id, _: Sel, _: Id, _: Id, r: isize) -> Id {
         text(&format!("Row {r}"))
     }
-    extern "C" fn may(_: Id, _: Sel, _: Id, r: isize) -> bool {
+    extern "C-unwind" fn may(_: Id, _: Sel, _: Id, r: isize) -> bool {
         r != 3
     }
     fn under(item: Id) -> usize {
@@ -1881,16 +1881,16 @@ mod tests {
             _ => 9,
         }
     }
-    extern "C" fn children_of(_: Id, _: Sel, _: Id, item: Id) -> isize {
+    extern "C-unwind" fn children_of(_: Id, _: Sel, _: Id, item: Id) -> isize {
         TREE.get(under(item)).map_or(0, |t| t.len() as isize)
     }
-    extern "C" fn child_of(_: Id, _: Sel, _: Id, i: isize, item: Id) -> Id {
+    extern "C-unwind" fn child_of(_: Id, _: Sel, _: Id, i: isize, item: Id) -> Id {
         text(TREE[under(item)][i as usize])
     }
-    extern "C" fn opens(_: Id, _: Sel, _: Id, item: Id) -> bool {
+    extern "C-unwind" fn opens(_: Id, _: Sel, _: Id, item: Id) -> bool {
         under(item) < 9
     }
-    extern "C" fn item_value(_: Id, _: Sel, _: Id, _: Id, item: Id) -> Id {
+    extern "C-unwind" fn item_value(_: Id, _: Sel, _: Id, _: Id, item: Id) -> Id {
         item
     }
     fn shown(class_name: &str) -> Id {

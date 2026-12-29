@@ -51,12 +51,12 @@ extern "C" fn delayed_fire(timer: *mut c_void, _info: *mut c_void) {
     }
 }
 
-extern "C" fn perform_after_delay(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64) {
+extern "C-unwind" fn perform_after_delay(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64) {
     perform_after_delay_modes(obj, s, sel, arg, delay, std::ptr::null());
 }
 
 /// In the modes of a list, or the default one.
-extern "C" fn perform_after_delay_modes(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64, modes: *const c_void) {
+extern "C-unwind" fn perform_after_delay_modes(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void, delay: f64, modes: *const c_void) {
     if sel.is_null() {
         return;
     }
@@ -103,11 +103,11 @@ fn cancel_where(f: impl Fn(&Pending) -> bool) {
     }
 }
 
-extern "C" fn cancel_target(_cls: *const ObjcClass, _sel: *const c_char, target: *mut c_void) {
+extern "C-unwind" fn cancel_target(_cls: *const ObjcClass, _sel: *const c_char, target: *mut c_void) {
     cancel_where(|e| e.target == target as usize);
 }
 
-extern "C" fn cancel_target_sel_obj(_cls: *const ObjcClass, _sel: *const c_char, target: *mut c_void, sel: *const c_char, arg: *mut c_void) {
+extern "C-unwind" fn cancel_target_sel_obj(_cls: *const ObjcClass, _sel: *const c_char, target: *mut c_void, sel: *const c_char, arg: *mut c_void) {
     let eq = |a: usize| {
         a == arg as usize
             || (a != 0 && !arg.is_null() && crate::payload::objc_objects_equal(a as *mut c_void, arg))
@@ -130,11 +130,11 @@ extern "C" fn perform(ctx: *mut c_void) {
     }
 }
 
-extern "C" fn perform_on_main(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool) {
+extern "C-unwind" fn perform_on_main(obj: *mut c_void, s: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool) {
     perform_on_main_modes(obj, s, sel, arg, wait, runloop::common_modes());
 }
 
-extern "C" fn perform_on_main_modes(obj: *mut c_void, _: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool, modes: *const c_void) {
+extern "C-unwind" fn perform_on_main_modes(obj: *mut c_void, _: *const c_char, sel: *const c_char, arg: *mut c_void, wait: bool, modes: *const c_void) {
     use crate::support::{class, send};
     if !sel.is_null() {
         let main = send(class("NSThread"), "mainThread", &[]);
@@ -142,7 +142,7 @@ extern "C" fn perform_on_main_modes(obj: *mut c_void, _: *const c_char, sel: *co
     }
 }
 
-extern "C" fn perform_in_background(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void) {
+extern "C-unwind" fn perform_in_background(obj: *mut c_void, _sel: *const c_char, sel: *const c_char, arg: *mut c_void) {
     if sel.is_null() {
         return;
     }
@@ -164,15 +164,20 @@ fn class_name(obj: *const c_void) -> String {
     if n.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(n) }.to_string_lossy().into_owned() }
 }
 
-extern "C" fn obj_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn obj_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     objc_autorelease(nsstring_from_str(&format!("<{}: {:p}>", class_name(obj), obj)))
 }
 
-extern "C" fn obj_class_for_coder(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+/// What a debugger shows is what the object says of itself, unless its class knows more.
+extern "C-unwind" fn obj_debug_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    crate::support::send(obj, "description", &[])
+}
+
+extern "C-unwind" fn obj_class_for_coder(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     object_getClass(obj) as *mut c_void
 }
 
-extern "C" fn retain_count(o: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn retain_count(o: *const c_void, _: *const c_char) -> usize {
     obuntu_abi_objc::runtime::objc_retain_count(o).max(0) as usize
 }
 
@@ -220,6 +225,6 @@ pub fn register() {
     add_class_method(o, "cancelPreviousPerformRequestsWithTarget:", cancel_target as *const c_void);
     add_class_method(o, "cancelPreviousPerformRequestsWithTarget:selector:object:", cancel_target_sel_obj as *const c_void);
     add_method(o, "description", obj_description as *const c_void);
-    add_method(o, "debugDescription", obj_description as *const c_void);
+    add_method(o, "debugDescription", obj_debug_description as *const c_void);
     add_method(o, "classForCoder", obj_class_for_coder as *const c_void);
 }

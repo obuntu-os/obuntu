@@ -32,39 +32,39 @@ fn copy_style(from: Id, class_name: &str) -> Id {
     props::store(new, "tabStops", Kind::Copy, props::load(from, "tabStops"));
     new
 }
-extern "C" fn ps_copy(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn ps_copy(this: Id, _: Sel, _: Id) -> Id {
     copy_style(this, "NSParagraphStyle")
 }
-extern "C" fn ps_mutable_copy(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn ps_mutable_copy(this: Id, _: Sel, _: Id) -> Id {
     copy_style(this, "NSMutableParagraphStyle")
 }
-extern "C" fn ps_become(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn ps_become(this: Id, _: Sel, other: Id) {
     let c = objc_autorelease(copy_style(other, "NSParagraphStyle"));
     REALS.iter().for_each(|k| props::store(this, k, Kind::Real, props::load(c, k)));
     WHOLES.iter().for_each(|(k, _)| props::store(this, k, Kind::Int, props::load(c, k)));
     props::store(this, "tabStops", Kind::Copy, props::load(c, "tabStops"));
 }
-extern "C" fn ps_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn ps_default(_: Id, _: Sel) -> Id {
     static SHARED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SHARED.get_or_init(|| send(send(class("NSParagraphStyle"), "alloc", &[]), "init", &[]) as usize) as Id
 }
-extern "C" fn ps_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn ps_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other
         || is_a(other, "NSParagraphStyle")
             && REALS.iter().all(|k| real(this, k) == real(other, k))
             && WHOLES.iter().all(|&(k, usual)| props::load_or(this, k, usual) == props::load_or(other, k, usual))
 }
-extern "C" fn ps_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn ps_hash(this: Id, _: Sel) -> usize {
     REALS.iter().fold(0usize, |h, k| h.rotate_left(5) ^ props::load(this, k) as usize)
 }
-extern "C" fn ps_add_tab(this: Id, _: Sel, tab: Id) {
+extern "C-unwind" fn ps_add_tab(this: Id, _: Sel, tab: Id) {
     let old = props::load(this, "tabStops") as Id;
     let mut all = list(old);
     all.push(tab);
     all.sort_by(|a, b| real(*a, "location").total_cmp(&real(*b, "location")));
     props::store(this, "tabStops", Kind::Copy, array(all) as u64);
 }
-extern "C" fn tab_init(this: Id, _: Sel, align: usize, at: f64, options: Id) -> Id {
+extern "C-unwind" fn tab_init(this: Id, _: Sel, align: usize, at: f64, options: Id) -> Id {
     props::store(this, "alignment", Kind::Int, align as u64);
     props::store(this, "location", Kind::Real, at.to_bits());
     props::store(this, "options", Kind::Copy, options as u64);
@@ -216,13 +216,13 @@ fn picture(a: Id) -> Id {
     let cell = props::load(a, "attachmentCell") as Id;
     if own.is_null() && !cell.is_null() && responds(cell, "image") { send(cell, "image", &[]) } else { own }
 }
-extern "C" fn at_bounds(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn at_bounds(this: Id, _: Sel) -> CGRect {
     with::<Bounds, _>(props::companion::<Bounds>(this, "place"), |b| b.0)
 }
-extern "C" fn at_set_bounds(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn at_set_bounds(this: Id, _: Sel, r: CGRect) {
     with::<Bounds, _>(props::companion::<Bounds>(this, "place"), |b| b.0 = r);
 }
-extern "C" fn at_init(this: Id, _: Sel, data: Id, kind: Id) -> Id {
+extern "C-unwind" fn at_init(this: Id, _: Sel, data: Id, kind: Id) -> Id {
     props::store(this, "contents", Kind::Copy, data as u64);
     props::store(this, "fileType", Kind::Copy, kind as u64);
     if !data.is_null() {
@@ -231,7 +231,7 @@ extern "C" fn at_init(this: Id, _: Sel, data: Id, kind: Id) -> Id {
     }
     this
 }
-extern "C" fn as_with_attachment(_: Id, _: Sel, a: Id) -> Id {
+extern "C-unwind" fn as_with_attachment(_: Id, _: Sel, a: Id) -> Id {
     let d = send(class("NSDictionary"), "dictionaryWithObject:forKey:", &[a as usize, text("NSAttachment") as usize]);
     attributed(text("\u{fffc}"), d)
 }
@@ -304,34 +304,34 @@ fn put_in(o: Id, r: CGRect, options: usize) {
     put(o, r.origin, r.size.width, r.size.height, lines);
 }
 
-extern "C" fn as_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn as_size(this: Id, _: Sel) -> CGSize {
     size(this, 0.0, 0)
 }
-extern "C" fn as_draw_at(this: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn as_draw_at(this: Id, _: Sel, p: CGPoint) {
     put(this, p, f64::INFINITY, f64::INFINITY, 0);
 }
-extern "C" fn as_draw_in(this: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn as_draw_in(this: Id, _: Sel, r: CGRect) {
     put(this, r.origin, r.size.width, r.size.height, 0);
 }
-extern "C" fn as_draw_with(this: Id, _: Sel, r: CGRect, options: usize, _: Id) {
+extern "C-unwind" fn as_draw_with(this: Id, _: Sel, r: CGRect, options: usize, _: Id) {
     put_in(this, r, options);
 }
-extern "C" fn as_bounds(this: Id, _: Sel, room: CGSize, options: usize, _: Id) -> CGRect {
+extern "C-unwind" fn as_bounds(this: Id, _: Sel, room: CGSize, options: usize, _: Id) -> CGRect {
     bounds(this, room, options)
 }
-extern "C" fn st_size(this: Id, _: Sel, a: Id) -> CGSize {
+extern "C-unwind" fn st_size(this: Id, _: Sel, a: Id) -> CGSize {
     size(attributed(this, a), 0.0, 0)
 }
-extern "C" fn st_draw_at(this: Id, s: Sel, p: CGPoint, a: Id) {
+extern "C-unwind" fn st_draw_at(this: Id, s: Sel, p: CGPoint, a: Id) {
     as_draw_at(attributed(this, a), s, p);
 }
-extern "C" fn st_draw_in(this: Id, s: Sel, r: CGRect, a: Id) {
+extern "C-unwind" fn st_draw_in(this: Id, s: Sel, r: CGRect, a: Id) {
     as_draw_in(attributed(this, a), s, r);
 }
-extern "C" fn st_draw_with(this: Id, _: Sel, r: CGRect, options: usize, a: Id, _: Id) {
+extern "C-unwind" fn st_draw_with(this: Id, _: Sel, r: CGRect, options: usize, a: Id, _: Id) {
     put_in(attributed(this, a), r, options);
 }
-extern "C" fn st_bounds(this: Id, _: Sel, room: CGSize, options: usize, a: Id, _: Id) -> CGRect {
+extern "C-unwind" fn st_bounds(this: Id, _: Sel, room: CGSize, options: usize, a: Id, _: Id) -> CGRect {
     bounds(attributed(this, a), room, options)
 }
 

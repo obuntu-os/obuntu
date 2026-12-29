@@ -5,7 +5,7 @@ use crate::runtime::{
     ObjcObject,
 };
 use crate::selector::sel_registerName;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::{Mutex, OnceLock};
 
@@ -18,7 +18,7 @@ pub struct ObjcMethod {
 static METHOD_HANDLES: OnceLock<Mutex<HashMap<(usize, usize), usize>>> = OnceLock::new();
 
 fn intern_method(cls: *mut ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
-    let map = METHOD_HANDLES.get_or_init(|| Mutex::new(HashMap::new()));
+    let map = METHOD_HANDLES.get_or_init(|| Mutex::new(HashMap::default()));
     let mut guard = map.lock().unwrap();
     let key = (cls as usize, sel as usize);
     if let Some(&ptr) = guard.get(&key) {
@@ -52,14 +52,14 @@ fn find_method_owner(cls: *const ObjcClass, sel: *const c_char) -> Option<(*mut 
     None
 }
 
-pub extern "C" fn class_getInstanceMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
+pub extern "C-unwind" fn class_getInstanceMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
     match find_method_owner(cls, sel) {
         Some((owner, matched_sel)) => intern_method(owner, matched_sel),
         None => std::ptr::null_mut(),
     }
 }
 
-pub extern "C" fn class_getClassMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
+pub extern "C-unwind" fn class_getClassMethod(cls: *const ObjcClass, sel: *const c_char) -> *mut ObjcMethod {
     if !is_known_objc_class(cls as usize) || sel.is_null() {
         return std::ptr::null_mut();
     }

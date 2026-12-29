@@ -46,7 +46,7 @@ pub(crate) fn pointer(o: Id, event: Id) -> CGPoint {
     let (x, y) = if f == 0 { (0.0, 0.0) } else { obuntu_abi_darwin::guest_call::call_c_for_pair(f, &[event as u64, sel as u64], &[]) };
     convert_point(CGPoint { x, y }, 0, o as usize)
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 fn act(o: Id) {
@@ -57,7 +57,7 @@ fn act(o: Id) {
 
 // ---------------------------------------------------------------- Values
 
-extern "C" fn value(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn value(this: Id, _: Sel) -> f64 {
     real(this, "doubleValue", 0.0)
 }
 /// A value outside of the range counts as its nearest end.
@@ -65,37 +65,37 @@ fn set(this: Id, v: f64) {
     let (low, high) = (real(this, "minValue", 0.0), real(this, "maxValue", most(this)));
     set_real(this, "doubleValue", if is_a(this, "NSProgressIndicator") { v } else { v.max(low).min(high.max(low)) });
 }
-extern "C" fn set_value(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn set_value(this: Id, _: Sel, v: f64) {
     set(this, v);
 }
-extern "C" fn float_value(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn float_value(this: Id, _: Sel) -> f32 {
     real(this, "doubleValue", 0.0) as f32
 }
-extern "C" fn set_float_value(this: Id, _: Sel, v: f32) {
+extern "C-unwind" fn set_float_value(this: Id, _: Sel, v: f32) {
     set(this, v as f64);
 }
-extern "C" fn integer_value(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn integer_value(this: Id, _: Sel) -> isize {
     real(this, "doubleValue", 0.0) as isize
 }
-extern "C" fn set_integer_value(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn set_integer_value(this: Id, _: Sel, v: isize) {
     set(this, v as f64);
 }
-extern "C" fn set_int_value(this: Id, _: Sel, v: i32) {
+extern "C-unwind" fn set_int_value(this: Id, _: Sel, v: i32) {
     set(this, v as f64);
 }
-extern "C" fn string_value(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn string_value(this: Id, _: Sel) -> Id {
     text(&real(this, "doubleValue", 0.0).to_string())
 }
-extern "C" fn least(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn least(this: Id, _: Sel) -> f64 {
     real(this, "minValue", 0.0)
 }
-extern "C" fn set_least(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn set_least(this: Id, _: Sel, v: f64) {
     set_real(this, "minValue", v);
 }
-extern "C" fn largest(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn largest(this: Id, _: Sel) -> f64 {
     real(this, "maxValue", most(this))
 }
-extern "C" fn set_largest(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn set_largest(this: Id, _: Sel, v: f64) {
     set_real(this, "maxValue", v);
 }
 fn give_values(c: Id) {
@@ -131,7 +131,7 @@ fn seconds() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
-extern "C" fn pi_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn pi_draw(this: Id, _: Sel, _dirty: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -200,19 +200,19 @@ fn rounded_path(c: &mut CGContext, r: CGRect, radius: f64) {
     c.close_path();
     c.fill_path();
 }
-extern "C" fn pi_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn pi_size(this: Id, _: Sel) -> CGSize {
     if number(this, "style") != SPINNING {
         return CGSize { width: -1.0, height: if number(this, "controlSize") == SMALL { 12.0 } else { 20.0 } };
     }
     let side = if number(this, "controlSize") == SMALL { 16.0 } else { 32.0 };
     CGSize { width: side, height: side }
 }
-extern "C" fn pi_fit(this: Id, s: Sel) {
+extern "C-unwind" fn pi_fit(this: Id, s: Sel) {
     let (Some(v), size) = (view(this), pi_size(this, s)) else { return };
     let width = if size.width < 0.0 { v.frame.size.width } else { size.width };
     set_view_frame(this, CGRect { origin: v.frame.origin, size: CGSize { width, height: size.height } });
 }
-extern "C" fn pi_start(this: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pi_start(this: Id, _: Sel, _: Id) {
     if is_turning(this) {
         return;
     }
@@ -220,7 +220,7 @@ extern "C" fn pi_start(this: Id, _: Sel, _: Id) {
     mark_window_of_view_dirty(this as usize);
     turn_again();
 }
-extern "C" fn pi_stop(this: Id, _: Sel, _: Id) {
+extern "C-unwind" fn pi_stop(this: Id, _: Sel, _: Id) {
     props::store(this, "turning", Kind::Int, 0);
     mark_window_of_view_dirty(this as usize);
 }
@@ -251,14 +251,14 @@ fn turn_again() {
     use obuntu_abi_darwin::sync::{dispatch_after_f, dispatch_get_main_queue, dispatch_time};
     dispatch_after_f(dispatch_time(0, EVERY), dispatch_get_main_queue(), NIL, step);
 }
-extern "C" fn pi_add(this: Id, _: Sel, by: f64) {
+extern "C-unwind" fn pi_add(this: Id, _: Sel, by: f64) {
     set(this, real(this, "doubleValue", 0.0) + by);
 }
-extern "C" fn pi_set_endless(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn pi_set_endless(this: Id, _: Sel, on: bool) {
     props::store(this, "indeterminate", Kind::Int, on as u64);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn pi_endless(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn pi_endless(this: Id, _: Sel) -> bool {
     props::load_or(this, "indeterminate", 1) != 0
 }
 
@@ -269,14 +269,14 @@ fn is_upright(this: Id) -> bool {
     let b = view_bounds_rect(this as usize);
     props::load_or(this, "vertical", (b.size.height > b.size.width) as u64) != 0
 }
-extern "C" fn sl_upright(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn sl_upright(this: Id, _: Sel) -> bool {
     is_upright(this)
 }
-extern "C" fn sl_set_upright(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn sl_set_upright(this: Id, _: Sel, on: bool) {
     props::store(this, "vertical", Kind::Int, on as u64);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn sl_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn sl_draw(this: Id, _: Sel, _dirty: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h, upright) = (b.size.width, b.size.height, is_upright(this));
@@ -328,18 +328,18 @@ extern "C-unwind" fn sl_up(this: Id, _: Sel, event: Id) {
         }
     }
 }
-extern "C" fn sl_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn sl_size(this: Id, _: Sel) -> CGSize {
     let across = if number(this, "numberOfTickMarks") > 0 { KNOB + 8.0 } else { KNOB };
     if is_upright(this) { CGSize { width: across, height: -1.0 } } else { CGSize { width: -1.0, height: across } }
 }
-extern "C" fn sl_with_range(c: Id, _: Sel, v: f64, low: f64, high: f64, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn sl_with_range(c: Id, _: Sel, v: f64, low: f64, high: f64, target: Id, action: Sel) -> Id {
     let s = sl_with(c, std::ptr::null(), target, action);
     set_real(s, "minValue", low);
     set_real(s, "maxValue", high);
     set(s, v);
     s
 }
-extern "C" fn sl_with(c: Id, _: Sel, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn sl_with(c: Id, _: Sel, target: Id, action: Sel) -> Id {
     let s = send(send(c, "alloc", &[]), "init", &[]);
     set_view_frame(s, CGRect::new(0.0, 0.0, 100.0, KNOB));
     send(s, "setTarget:", &[target as usize]);
@@ -349,7 +349,7 @@ extern "C" fn sl_with(c: Id, _: Sel, target: Id, action: Sel) -> Id {
 
 // ---------------------------------------------------------------- NSStepper
 
-extern "C" fn st_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn st_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(c), Some(v)) = (context(), view(this)) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -381,11 +381,11 @@ extern "C-unwind" fn st_down(this: Id, _: Sel, event: Id) {
     set_real(this, "doubleValue", if next > high { if round { low } else { high } } else if next < low { if round { high } else { low } } else { next });
     act(this);
 }
-extern "C" fn st_up(this: Id, _: Sel, _: Id) {
+extern "C-unwind" fn st_up(this: Id, _: Sel, _: Id) {
     props::store(this, "pressed", Kind::Int, 0);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn st_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn st_size(this: Id, _: Sel) -> CGSize {
     if number(this, "controlSize") == SMALL { CGSize { width: 15.0, height: 20.0 } } else { CGSize { width: 19.0, height: 24.0 } }
 }
 
@@ -394,7 +394,7 @@ extern "C" fn st_size(this: Id, _: Sel) -> CGSize {
 fn is_on(this: Id) -> bool {
     view(this).is_some_and(|v| v.control_state != 0)
 }
-extern "C" fn sw_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn sw_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(c), Some(v)) = (context(), view(this)) else { return };
     let b = view_bounds_rect(this as usize);
     let h = b.size.height.min(22.0);
@@ -404,10 +404,10 @@ extern "C" fn sw_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (d, x) = (h - 4.0, if is_on(this) { b.size.width - h + 2.0 } else { 2.0 });
     fill(c, CGRect::new(x, track.origin.y + 2.0, d, d), d * 0.5, [1.0; 4]);
 }
-extern "C" fn sw_state(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn sw_state(this: Id, _: Sel) -> isize {
     is_on(this) as isize
 }
-extern "C" fn sw_set_state(this: Id, _: Sel, on: isize) {
+extern "C-unwind" fn sw_set_state(this: Id, _: Sel, on: isize) {
     if let Some(v) = store().lock().unwrap().views.get_mut(&(this as usize)) {
         v.control_state = (on != 0) as isize;
     }
@@ -420,7 +420,7 @@ extern "C-unwind" fn sw_up(this: Id, s: Sel, event: Id) {
         sw_click(this, s, NIL);
     }
 }
-extern "C" fn sw_down(_: Id, _: Sel, _: Id) {
+extern "C-unwind" fn sw_down(_: Id, _: Sel, _: Id) {
     // What is pressed here is only decided where it is let go.
 }
 extern "C-unwind" fn sw_click(this: Id, _: Sel, _: Id) {
@@ -429,7 +429,7 @@ extern "C-unwind" fn sw_click(this: Id, _: Sel, _: Id) {
         act(this);
     }
 }
-extern "C" fn sw_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn sw_size(this: Id, _: Sel) -> CGSize {
     match number(this, "controlSize") {
         1 => CGSize { width: 32.0, height: 18.0 },
         2 => CGSize { width: 26.0, height: 15.0 },
@@ -454,7 +454,7 @@ pub(crate) fn box_outside(this: Id) -> [f64; 4] {
     let b = view_bounds_rect(this as usize);
     if b.size.width >= b.size.height { [AROUND_LINE, 0.0, AROUND_LINE, 0.0] } else { [0.0, AROUND_LINE, 0.0, AROUND_LINE] }
 }
-extern "C" fn bx_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn bx_size(this: Id, _: Sel) -> CGSize {
     let b = view_bounds_rect(this as usize);
     match box_kind(this) {
         SEPARATOR if b.size.width >= b.size.height => CGSize { width: -1.0, height: 1.0 },
@@ -469,7 +469,7 @@ const TITLE_SIZE: f64 = 11.0;
 fn title_room(this: Id) -> f64 {
     if shows_title(this) { line_height(TITLE_SIZE) + 4.0 } else { 0.0 }
 }
-extern "C" fn bx_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn bx_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(c), Some(v)) = (context(), view(this)) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -505,7 +505,7 @@ extern "C" fn bx_draw(this: Id, _: Sel, _dirty: CGRect) {
         }
     }
 }
-extern "C" fn bx_content(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn bx_content(this: Id, _: Sel) -> Id {
     let there = props::load(this, "contentView") as Id;
     if !there.is_null() || box_kind(this) == SEPARATOR {
         return there;
@@ -538,10 +538,10 @@ pub(crate) fn set_content(this: Id, new: Id) {
         view_add_subview(this, new);
     }
 }
-extern "C" fn bx_set_content(this: Id, _: Sel, new: Id) {
+extern "C-unwind" fn bx_set_content(this: Id, _: Sel, new: Id) {
     set_content(this, new);
 }
-extern "C" fn bx_fill_color(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn bx_fill_color(this: Id, _: Sel) -> Id {
     let [r, g, b, a] = view(this).map_or([0.0; 4], |v| v.bg_color);
     crate::color::make_color(r, g, b, a)
 }

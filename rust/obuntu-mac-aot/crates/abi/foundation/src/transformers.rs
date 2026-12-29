@@ -75,10 +75,10 @@ extern "C-unwind" fn back(o: Id, s: Sel, v: Id) -> Id {
         _ => forth(o, s, v),
     }
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C-unwind" fn result(_: Id, _: Sel) -> Id {

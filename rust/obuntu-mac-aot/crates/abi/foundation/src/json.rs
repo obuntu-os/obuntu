@@ -36,7 +36,7 @@ fn is_nsnull(obj: *const c_void) -> bool {
     !obj.is_null() && !cls.is_null() && objc_opt_isKindOfClass(obj, cls)
 }
 
-extern "C" fn null_singleton(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn null_singleton(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     nsnull_singleton()
 }
 
@@ -302,14 +302,11 @@ impl<'a> JsonParser<'a> {
                 }
                 0x00..=0x1F => return Err("Unescaped control character in JSON string"),
                 _ => {
-                    // Decode UTF-8 sequence starting at self.pos - 1
+                    // All up to what means something, at once.
                     let start = self.pos - 1;
-                    let s = std::str::from_utf8(&self.bytes[start..])
-                        .or_else(|e| std::str::from_utf8(&self.bytes[start..start + e.valid_up_to()]))
-                        .map_err(|_| "Invalid UTF-8 in JSON string")?;
-                    let ch = s.chars().next().ok_or("Invalid UTF-8")?;
-                    out.push(ch);
-                    self.pos = start + ch.len_utf8();
+                    let more = self.bytes[self.pos..].iter().position(|b| matches!(b, b'"' | b'\\' | 0x00..=0x1F));
+                    self.pos = more.map_or(self.bytes.len(), |n| self.pos + n);
+                    out.push_str(std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "Invalid UTF-8 in JSON string")?);
                 }
             }
         }
@@ -449,11 +446,11 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-extern "C" fn json_is_valid(_cls: *const ObjcClass, _sel: *const c_char, obj: *const c_void) -> bool {
+extern "C-unwind" fn json_is_valid(_cls: *const ObjcClass, _sel: *const c_char, obj: *const c_void) -> bool {
     is_valid_top_level_json(obj)
 }
 
-extern "C" fn json_data_with_obj(
+extern "C-unwind" fn json_data_with_obj(
     _cls: *const ObjcClass,
     _sel: *const c_char,
     obj: *const c_void,
@@ -488,7 +485,7 @@ extern "C" fn json_data_with_obj(
     }
 }
 
-extern "C" fn json_obj_with_data(
+extern "C-unwind" fn json_obj_with_data(
     _cls: *const ObjcClass,
     _sel: *const c_char,
     data: *const c_void,

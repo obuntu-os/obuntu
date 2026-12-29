@@ -205,7 +205,7 @@ fn complete(completion: Obj, outcome: Outcome) {
     });
 }
 
-extern "C" fn start(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn start(this: Id, _: Sel) -> u64 {
     let provider = send(this, "presentationContextProvider", &[]);
     let Some(s) = (unsafe { payload_mut::<SignIn>(this) }) else { return 0 };
     if s.cancel.is_some() {
@@ -232,38 +232,38 @@ fn init(this: Id, address: Id, callback: Callback, completion: Id) -> Id {
     set_payload(this, SignIn { url: url_text(address), callback, completion: keep_block(completion) as usize, private: false, cancel: None });
     this
 }
-extern "C" fn init_scheme(this: Id, _: Sel, address: Id, scheme: Id, completion: Id) -> Id {
+extern "C-unwind" fn init_scheme(this: Id, _: Sel, address: Id, scheme: Id, completion: Id) -> Id {
     init(this, address, Callback::Scheme(text(scheme)), completion)
 }
-extern "C" fn init_callback(this: Id, _: Sel, address: Id, callback: Id, completion: Id) -> Id {
+extern "C-unwind" fn init_callback(this: Id, _: Sel, address: Id, callback: Id, completion: Id) -> Id {
     let c = unsafe { payload_ref::<Callback>(callback) }.cloned().unwrap_or(Callback::Scheme(String::new()));
     init(this, address, c, completion)
 }
-extern "C" fn cancel(this: Id, _: Sel) {
+extern "C-unwind" fn cancel(this: Id, _: Sel) {
     if let Some(c) = unsafe { payload_ref::<SignIn>(this) }.and_then(|s| s.cancel.as_ref()) {
         c.store(true, Ordering::SeqCst);
     }
 }
-extern "C" fn can_start(this: Id, s: Sel) -> u64 {
+extern "C-unwind" fn can_start(this: Id, s: Sel) -> u64 {
     let unused = unsafe { payload_ref::<SignIn>(this) }.is_some_and(|x| x.cancel.is_none());
     let _ = s;
     (unused && !send(this, "presentationContextProvider", &[]).is_null()) as u64
 }
-extern "C" fn ephemeral(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn ephemeral(this: Id, _: Sel) -> u64 {
     unsafe { payload_ref::<SignIn>(this) }.is_some_and(|s| s.private) as u64
 }
-extern "C" fn set_ephemeral(this: Id, _: Sel, on: u64) {
+extern "C-unwind" fn set_ephemeral(this: Id, _: Sel, on: u64) {
     if let Some(s) = unsafe { payload_mut::<SignIn>(this) } {
         s.private = on as u8 != 0;
     }
 }
-extern "C" fn custom_scheme(_: Id, _: Sel, scheme: Id) -> Id {
+extern "C-unwind" fn custom_scheme(_: Id, _: Sel, scheme: Id) -> Id {
     auto(alloc_with_payload(get_class("ASWebAuthenticationSessionCallback"), Callback::Scheme(text(scheme))))
 }
-extern "C" fn https_host(_: Id, _: Sel, host: Id, path: Id) -> Id {
+extern "C-unwind" fn https_host(_: Id, _: Sel, host: Id, path: Id) -> Id {
     auto(alloc_with_payload(get_class("ASWebAuthenticationSessionCallback"), Callback::Https { host: text(host), path: text(path) }))
 }
-extern "C" fn matches_url(this: Id, _: Sel, u: Id) -> u64 {
+extern "C-unwind" fn matches_url(this: Id, _: Sel, u: Id) -> u64 {
     unsafe { payload_ref::<Callback>(this) }.is_some_and(|c| c.matches(&url_text(u))) as u64
 }
 

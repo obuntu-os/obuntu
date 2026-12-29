@@ -176,10 +176,12 @@ pub extern "C" fn dispatch_block_create(flags: usize, block: Block) -> Block {
     if block.is_null() {
         return std::ptr::null_mut();
     }
-    let at = unsafe { malloc(std::mem::size_of::<Literal>()) } as *mut Literal;
+    let size = std::mem::size_of::<Literal>();
+    let at = unsafe { malloc(crate::marks::room(size)) } as *mut Literal;
     if at.is_null() {
         return std::ptr::null_mut();
     }
+    crate::marks::put(at as usize, size, "a dispatch block");
     let watched = Arc::new(Watched {
         inner: block_copy(block) as usize,
         barrier: flags & BARRIER != 0,

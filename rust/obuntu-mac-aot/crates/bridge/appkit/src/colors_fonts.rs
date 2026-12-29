@@ -91,7 +91,7 @@ pub(crate) fn pattern_of(c: Id) -> Id {
 fn system_name(c: Id) -> Id {
     props::load(c, "systemName") as Id
 }
-extern "C" fn kind(c: Id, _: Sel) -> isize {
+extern "C-unwind" fn kind(c: Id, _: Sel) -> isize {
     const PLAIN: isize = 0;
     const PATTERN: isize = 1;
     const CATALOG: isize = 2;
@@ -294,7 +294,7 @@ extern "C-unwind" fn itself(f: Id, _: Sel) -> Id {
     f
 }
 /// Regular, small, mini, large, extra large.
-extern "C" fn control_size(_: Id, _: Sel, kind: usize) -> f64 {
+extern "C-unwind" fn control_size(_: Id, _: Sel, kind: usize) -> f64 {
     match kind {
         1 => 11.0,
         2 => 9.0,
@@ -451,7 +451,7 @@ pub fn register() {
         ("colorWithDeviceCyan:magenta:yellow:black:alpha:", of_ink as P), ("colorWithColorSpace:components:count:", of_components as P), ("colorFromPasteboard:", from_pasteboard as P),
     ]);
     {
-        extern "C" fn yes(_: Id, _: Sel) -> bool {
+        extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
             true
         }
         for n in ["NSColor", "NSFont", "NSFontDescriptor"] {

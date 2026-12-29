@@ -195,16 +195,16 @@ fn service(kind: u64, name: Id) -> Id {
     store(s, "name", Kind::Copy, name as u64);
     s
 }
-extern "C" fn main_app(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn main_app(_: Id, _: Sel) -> Id {
     service(APP, NIL)
 }
-extern "C" fn login_item(_: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn login_item(_: Id, _: Sel, id: Id) -> Id {
     service(LOGIN_ITEM, id)
 }
-extern "C" fn agent(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn agent(_: Id, _: Sel, name: Id) -> Id {
     service(AGENT, name)
 }
-extern "C" fn daemon(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn daemon(_: Id, _: Sel, name: Id) -> Id {
     service(DAEMON, name)
 }
 /// The entry a service would have.
@@ -282,7 +282,7 @@ fn tell(name: &str) {
         let _ = b.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", body);
     }
 }
-extern "C" fn add(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn add(this: Id, _: Sel, error: *mut Id) -> bool {
     let Some(p) = places() else { return fails(error, DOMAIN, DISK) };
     match item(this, &p) {
         Err(e) => fails(error, DOMAIN, e),
@@ -296,7 +296,7 @@ extern "C" fn add(this: Id, _: Sel, error: *mut Id) -> bool {
         }
     }
 }
-extern "C" fn remove(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn remove(this: Id, _: Sel, error: *mut Id) -> bool {
     let Some(p) = places() else { return fails(error, DOMAIN, DISK) };
     match item(this, &p) {
         Err(e) => fails(error, DOMAIN, e),
@@ -308,7 +308,7 @@ extern "C" fn remove(this: Id, _: Sel, error: *mut Id) -> bool {
         }
     }
 }
-extern "C" fn remove_then(this: Id, s: Sel, done: Id) {
+extern "C-unwind" fn remove_then(this: Id, s: Sel, done: Id) {
     let mut e = NIL;
     remove(this, s, &mut e);
     let (e, f) = (Held::new(e), keep_block(done));
@@ -318,7 +318,7 @@ extern "C" fn remove_then(this: Id, s: Sel, done: Id) {
         });
     }
 }
-extern "C" fn status(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn status(this: Id, _: Sel) -> isize {
     const OFF: isize = 0;
     const ON: isize = 1;
     const NEEDS_THE_PERSON: isize = 2;

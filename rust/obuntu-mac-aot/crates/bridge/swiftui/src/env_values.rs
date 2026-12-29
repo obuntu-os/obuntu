@@ -129,20 +129,23 @@ static KEYS: &[Key] = keys! {
     "openURL", "_$s7SwiftUI17EnvironmentValuesV7openURLAA13OpenURLActionVvpMV", || meta("7SwiftUI13OpenURLActionV"), |d| write::<u64>(d, new_box(OpenUrl) as u64);
     "locale", "_$s7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvpMV", || known("10Foundation6LocaleV"), |d| write::<u64>(d, current_locale());
     "imageScale", "_$s7SwiftUI17EnvironmentValuesV10imageScaleAA5ImageV0F0OvpMV", || meta("7SwiftUI5ImageV5ScaleO"), |d| write::<u8>(d, 1);
-    "resetFocus", "_$s7SwiftUI17EnvironmentValuesV10resetFocusAA05ResetF6ActionVvpMV", || meta("7SwiftUI16ResetFocusActionV"), |_| {};
+    "resetFocus", "_$s7SwiftUI17EnvironmentValuesV10resetFocusAA05ResetF6ActionVvpMV", || meta("7SwiftUI16ResetFocusActionV"), |d| write::<u64>(d, 0);
     "undoManager", "_$s7SwiftUI17EnvironmentValuesV11undoManagerSo06NSUndoF0CSgvpMV", object_t, |d| write::<u64>(d, 0);
     "sidebarRowSize", "_$s7SwiftUI17EnvironmentValuesV14sidebarRowSizeAA07SidebarfG0OvpMV", || meta("7SwiftUI14SidebarRowSizeO"), |d| write::<u8>(d, 1);
     "badgeProminence", "_$s7SwiftUI17EnvironmentValuesV15badgeProminenceAA05BadgeF0VvpMV", || meta("7SwiftUI15BadgeProminenceV"), |d| write::<u8>(d, 0);
-    "contentTransition", "_$s7SwiftUI17EnvironmentValuesV17contentTransitionAA07ContentF0VvpMV", || meta("7SwiftUI17ContentTransitionV"), |_| {};
+    "contentTransition", "_$s7SwiftUI17EnvironmentValuesV17contentTransitionAA07ContentF0VvpMV", || meta("7SwiftUI17ContentTransitionV"), |d| write::<u64>(d, 0);
     "_buttonBorderShape", "_$s7SwiftUI17EnvironmentValuesV18_buttonBorderShapeAA06ButtonfG0VvpMV", || meta("7SwiftUI17ButtonBorderShapeV"), |d| write::<u8>(d, 0);
     "colorSchemeContrast", "_$s7SwiftUI17EnvironmentValuesV19colorSchemeContrastAA05ColorfG0OvpMV", || meta("7SwiftUI19ColorSchemeContrastO"), |d| write::<u8>(d, 0);
     "symbolRenderingMode", "_$s7SwiftUI17EnvironmentValuesV19symbolRenderingModeAA06SymbolfG0VSgvpMV", || opt_word_type("7SwiftUI19SymbolRenderingModeV"), |d| write::<[u8; 2]>(d, [0, 1]);
     "symbolColorRenderingMode", "_$s7SwiftUI17EnvironmentValuesVAAE24symbolColorRenderingModeAA06SymbolfgH0VSgvpMV", || opt_word_type("7SwiftUI24SymbolColorRenderingModeV"), |d| write::<[u8; 2]>(d, [0, 1]);
-    "dismiss", "_$s7SwiftUI17EnvironmentValuesV7dismissAA13DismissActionVvpMV", || meta("7SwiftUI13DismissActionV"), |_| {};
+    "dismiss", "_$s7SwiftUI17EnvironmentValuesV7dismissAA13DismissActionVvpMV", || meta("7SwiftUI13DismissActionV"), |d| write::<u64>(d, new_box(Dismiss) as u64);
 };
 
 /// The action behind `OpenURLAction`.
 pub struct OpenUrl;
+
+/// The action behind `DismissAction`.
+pub struct Dismiss;
 
 fn current_locale() -> u64 {
     use obuntu_abi_objc::runtime::{objc_getClass, objc_msgSend, objc_retain};
@@ -412,9 +415,11 @@ pub fn link_environment(ptr: usize, meta_env: usize) {
     unsafe { *((ptr + size - 1) as *mut u8) = 1 };
 }
 
-/// `Environment(_ keyPath:)`: key path (owned), `Value` → `.keyPath(kp)`.
+/// `Environment(_ keyPath:)`: key path (owned) → `.keyPath(kp)`.
+/// `Value` is carried by `KeyPath`'s class metadata, so Swift omits `Value.Type`.
 extern "C" fn environment_init(f: &mut SwiftFrame) {
-    let value_type = f.arg(1) as usize;
+    let kp = f.arg(0) as usize;
+    let value_type = obuntu_abi_swift::keypath::leaf_type(kp).unwrap_or_else(|| f.arg(1) as usize);
     let content_meta = generic(ENVIRONMENT_CONTENT, &[value_type]);
     let size = obuntu_abi_swift::metadata::metadata_size(content_meta as *const c_void);
     unsafe {
@@ -749,4 +754,27 @@ crate::swift_fns! {
     "_$s7SwiftUI17EnvironmentValuesVACycfC" => obuntu_sui_ev_init: values_init,
     "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluig" => obuntu_sui_ev_custom_get: custom_get,
     "_$s7SwiftUI17EnvironmentValuesVy5ValueQzxmcAA0C3KeyRzluis" => obuntu_sui_ev_custom_set: custom_set,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismiss_action_default_is_valid_copyable_box() {
+        crate::init();
+        let idx = key_index("dismiss");
+        let ty = key_value_type(idx);
+        assert!(ty >= 0x1000);
+        // Pre-fill with a non-null bogus address to ensure read_key overwrites it with a valid box.
+        let mut slot: u64 = 0xdead_beef_cafe_0000;
+        read_key(idx, &mut slot as *mut u64 as usize);
+        assert_ne!(slot, 0xdead_beef_cafe_0000);
+        assert!(crate::boxes::get::<Dismiss>(slot as usize).is_some());
+        // Copying and destroying through Swift's VWT must not crash.
+        let copy = Value::copy_from(ty, &slot as *const u64 as usize);
+        assert_eq!(unsafe { *(copy.addr() as *const u64) }, slot);
+        drop(copy);
+        obuntu_abi_swift::metadata::value_destroy(ty as *const c_void, &mut slot as *mut u64 as *mut u8);
+    }
 }

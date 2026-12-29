@@ -25,18 +25,18 @@ fn service(name: &str, title: &str) -> Id {
     store(s, "title", Kind::Copy, text(title) as u64);
     s
 }
-extern "C" fn named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn named(_: Id, _: Sel, name: Id) -> Id {
     match string(name).as_deref() {
         Some(MAIL) => service(MAIL, "Mail"),
         // What is not here is nil, as on a Mac without it.
         _ => NIL,
     }
 }
-extern "C" fn for_items(_: Id, _: Sel, items: Id) -> Id {
+extern "C-unwind" fn for_items(_: Id, _: Sel, items: Id) -> Id {
     let all = [service(MAIL, "Mail"), service(COPY, "Copy")];
     array(all.into_iter().filter(|&s| can(s, std::ptr::null(), items)).collect())
 }
-extern "C" fn init_own(this: Id, _: Sel, title: Id, image: Id, other: Id, block: Id) -> Id {
+extern "C-unwind" fn init_own(this: Id, _: Sel, title: Id, image: Id, other: Id, block: Id) -> Id {
     store(this, "title", Kind::Copy, title as u64);
     store(this, "image", Kind::Strong, image as u64);
     store(this, "alternateImage", Kind::Strong, other as u64);
@@ -66,7 +66,7 @@ fn shared(items: Id) -> Shared {
     }
     s
 }
-extern "C" fn can(this: Id, _: Sel, items: Id) -> bool {
+extern "C-unwind" fn can(this: Id, _: Sel, items: Id) -> bool {
     let s = shared(items);
     match string(get(this, "name")).as_deref() {
         // A mail may be empty.
@@ -93,7 +93,7 @@ fn tell(this: Id, message: &str, items: Id, e: Id) {
         send(d, message, &[this as usize, items as usize, e as usize]);
     }
 }
-extern "C" fn perform(this: Id, _: Sel, items: Id) {
+extern "C-unwind" fn perform(this: Id, _: Sel, items: Id) {
     tell(this, "sharingService:willShareItems:", items, NIL);
     let (me, items) = (Held::new(this), Held::new(items));
     let done = |me: Held, items: Held, r: Result<(), Refused>| match r {
@@ -133,7 +133,7 @@ extern "C" fn perform(this: Id, _: Sel, items: Id) {
 
 // ---------------------------------------------------------------- The menu
 
-extern "C" fn picker_init(this: Id, _: Sel, items: Id) -> Id {
+extern "C-unwind" fn picker_init(this: Id, _: Sel, items: Id) -> Id {
     store(this, "items", Kind::Copy, items as u64);
     this
 }
@@ -158,7 +158,7 @@ fn choose(this: Id, s: Id) {
     }
     perform(s, std::ptr::null(), get(this, "items"));
 }
-extern "C" fn item_chosen(this: Id, _: Sel, item: Id) {
+extern "C-unwind" fn item_chosen(this: Id, _: Sel, item: Id) {
     store(this, "chosen", Kind::Int, 1);
     choose(this, send(item, "representedObject", &[]));
 }
@@ -173,7 +173,7 @@ fn menu(this: Id) -> Id {
     }
     m
 }
-extern "C" fn picker_show(this: Id, _: Sel, r: obuntu_bridge_cg::CGRect, view: Id, _edge: usize) {
+extern "C-unwind" fn picker_show(this: Id, _: Sel, r: obuntu_bridge_cg::CGRect, view: Id, _edge: usize) {
     let me = Held::new(this);
     // The menu stays until something is chosen, and whoever asked goes on.
     let at = (r.origin.x, r.origin.y);
@@ -191,7 +191,7 @@ extern "C" fn picker_show(this: Id, _: Sel, r: obuntu_bridge_cg::CGRect, view: I
         })
     });
 }
-extern "C" fn picker_item(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn picker_item(this: Id, _: Sel) -> Id {
     let i = objc_autorelease(send(send(class("NSMenuItem"), "alloc", &[]), "initWithTitle:action:keyEquivalent:", &[text("Share") as usize, 0, text("") as usize]));
     send(i, "setSubmenu:", &[menu(this) as usize]);
     i

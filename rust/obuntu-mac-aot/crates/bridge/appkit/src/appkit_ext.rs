@@ -34,24 +34,24 @@ fn app_windows() -> Vec<*mut c_void> {
 
 // --- NSView ---
 
-extern "C" fn view_is_flipped(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn view_is_flipped(_: *mut c_void, _: *const c_char) -> bool {
     false
 }
 
 /// The subview/window-move notifications are overridable hooks whose base
 /// implementations do nothing.
-extern "C" fn view_hook(_: *mut c_void, _: *const c_char, _: *mut c_void) {}
-extern "C" fn view_hook0(_: *mut c_void, _: *const c_char) {}
+extern "C-unwind" fn view_hook(_: *mut c_void, _: *const c_char, _: *mut c_void) {}
+extern "C-unwind" fn view_hook0(_: *mut c_void, _: *const c_char) {}
 
-extern "C" fn view_set_needs_display_in_rect(obj: *mut c_void, _: *const c_char, _r: CGRect) {
+extern "C-unwind" fn view_set_needs_display_in_rect(obj: *mut c_void, _: *const c_char, _r: CGRect) {
     send(obj, "setNeedsDisplay:", 1);
 }
 
-extern "C" fn view_display(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn view_display(obj: *mut c_void, _: *const c_char) {
     send(obj, "setNeedsDisplay:", 1);
 }
 
-extern "C" fn view_set_frame_origin(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
+extern "C-unwind" fn view_set_frame_origin(obj: *mut c_void, _: *const c_char, x: f64, y: f64) {
     let size = {
         let st = crate::state::store().lock().unwrap();
         st.views.get(&(obj as usize)).map(|v| v.frame.size)
@@ -63,7 +63,7 @@ extern "C" fn view_set_frame_origin(obj: *mut c_void, _: *const c_char, x: f64, 
 
 // --- NSMenu ---
 
-extern "C" fn menu_bar_height(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn menu_bar_height(obj: *mut c_void, _: *const c_char) -> f64 {
     let app = crate::app::shared_application();
     if !app.is_null() && send(app, "mainMenu", 0) == obj {
         crate::extra_classes::SYSTEM_STATUS_BAR_THICKNESS
@@ -85,7 +85,7 @@ fn app_delegate(app: *mut c_void) -> *mut c_void {
     send(app, "delegate", 0)
 }
 
-extern "C" fn app_hide(app: *mut c_void, _: *const c_char, _sender: *mut c_void) {
+extern "C-unwind" fn app_hide(app: *mut c_void, _: *const c_char, _sender: *mut c_void) {
     if HIDDEN.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -118,21 +118,21 @@ fn unhide(app: *mut c_void, activate: bool) {
     crate::state::post_notification_and_delegate("NSApplicationDidUnhideNotification", app, delegate, "applicationDidUnhide:");
 }
 
-extern "C" fn app_unhide(app: *mut c_void, _: *const c_char, _sender: *mut c_void) {
+extern "C-unwind" fn app_unhide(app: *mut c_void, _: *const c_char, _sender: *mut c_void) {
     unhide(app, true);
 }
 
-extern "C" fn app_unhide_without_activation(app: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn app_unhide_without_activation(app: *mut c_void, _: *const c_char) {
     unhide(app, false);
 }
 
-extern "C" fn app_is_hidden(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn app_is_hidden(_: *mut c_void, _: *const c_char) -> bool {
     HIDDEN.load(Ordering::Acquire)
 }
 
 /// `-updateWindows`: `NSApplicationWillUpdateNotification`, `-update` to every window,
 /// then `NSApplicationDidUpdateNotification`.
-extern "C" fn app_update_windows(app: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn app_update_windows(app: *mut c_void, _: *const c_char) {
     let delegate = app_delegate(app);
     crate::state::post_notification_and_delegate("NSApplicationWillUpdateNotification", app, delegate, "applicationWillUpdate:");
     let sel = intern_sel("update");
@@ -147,7 +147,7 @@ extern "C" fn app_update_windows(app: *mut c_void, _: *const c_char) {
 
 /// The default application icon is the bundle's `CFBundleIconFile` (or the asset named by
 /// `CFBundleIconName`).
-extern "C" fn app_icon_image(app: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn app_icon_image(app: *mut c_void, _: *const c_char) -> *mut c_void {
     let cur = load(app, "applicationIconImage") as *mut c_void;
     if !cur.is_null() {
         return cur;
@@ -222,12 +222,12 @@ pub(crate) fn theme_icon_path(name: &str) -> Option<String> {
     None
 }
 
-extern "C" fn app_set_icon_image(app: *mut c_void, _: *const c_char, img: *mut c_void) {
+extern "C-unwind" fn app_set_icon_image(app: *mut c_void, _: *const c_char, img: *mut c_void) {
     store(app, "applicationIconImage", Kind::Strong, img as u64);
 }
 
 /// The informal `NSAccessibility` attribute protocol on the application element.
-extern "C" fn app_accessibility_value(app: *mut c_void, _: *const c_char, attr: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn app_accessibility_value(app: *mut c_void, _: *const c_char, attr: *mut c_void) -> *mut c_void {
     let name = crate::state::extract_string(attr);
     let s = |v: &str| objc_autorelease(nsstring_from_str(v));
     match name.as_str() {
@@ -246,14 +246,14 @@ extern "C" fn app_accessibility_value(app: *mut c_void, _: *const c_char, attr: 
     }
 }
 
-extern "C" fn app_accessibility_names(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn app_accessibility_names(_: *mut c_void, _: *const c_char) -> *mut c_void {
     let names = ["AXRole", "AXRoleDescription", "AXTitle", "AXWindows", "AXChildren", "AXFocusedWindow", "AXMainWindow", "AXFrontmost", "AXHidden", "AXMenuBar"];
     objc_autorelease(obuntu_abi_foundation::collections::nsarray_from_vec(names.iter().map(|n| nsstring_from_str(n)).collect()))
 }
 
 /// Services registration records the pasteboard types the app can send and receive.
 /// No Services provider exists outside macOS, so nothing ever requests them.
-extern "C" fn app_register_services(app: *mut c_void, _: *const c_char, send_types: *mut c_void, return_types: *mut c_void) {
+extern "C-unwind" fn app_register_services(app: *mut c_void, _: *const c_char, send_types: *mut c_void, return_types: *mut c_void) {
     store(app, "servicesSendTypes", Kind::Copy, send_types as u64);
     store(app, "servicesReturnTypes", Kind::Copy, return_types as u64);
 }
@@ -301,6 +301,10 @@ pub fn target_for_action(action: *const c_char) -> *mut c_void {
         if responds(wc, action) {
             return wc;
         }
+        let doc = crate::documents::of_window(win);
+        if responds(doc, action) {
+            return doc;
+        }
     }
     if responds(app, action) {
         return app;
@@ -309,14 +313,18 @@ pub fn target_for_action(action: *const c_char) -> *mut c_void {
     if responds(del, action) {
         return del;
     }
+    let documents = crate::documents::controller();
+    if responds(documents, action) {
+        return documents;
+    }
     std::ptr::null_mut()
 }
 
-extern "C" fn app_target_for_action(_: *mut c_void, _: *const c_char, action: *const c_char) -> *mut c_void {
+extern "C-unwind" fn app_target_for_action(_: *mut c_void, _: *const c_char, action: *const c_char) -> *mut c_void {
     target_for_action(action)
 }
 
-extern "C" fn app_target_for_action_to_from(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, _from: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn app_target_for_action_to_from(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, _from: *mut c_void) -> *mut c_void {
     if !to.is_null() {
         return if responds(to, action) { to } else { std::ptr::null_mut() };
     }
@@ -325,7 +333,7 @@ extern "C" fn app_target_for_action_to_from(_: *mut c_void, _: *const c_char, ac
 
 /// `-sendAction:to:from:`: sends `action` with `sender` to `target`, or along the
 /// responder chain when `target` is nil. Returns whether anyone handled it.
-extern "C" fn app_send_action(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, from: *mut c_void) -> bool {
+extern "C-unwind" fn app_send_action(_: *mut c_void, _: *const c_char, action: *const c_char, to: *mut c_void, from: *mut c_void) -> bool {
     if action.is_null() {
         return false;
     }
@@ -337,7 +345,7 @@ extern "C" fn app_send_action(_: *mut c_void, _: *const c_char, action: *const c
     true
 }
 
-extern "C" fn app_try_to_perform(app: *mut c_void, _: *const c_char, action: *const c_char, obj: *mut c_void) -> bool {
+extern "C-unwind" fn app_try_to_perform(app: *mut c_void, _: *const c_char, action: *const c_char, obj: *mut c_void) -> bool {
     for t in [app, send(app, "delegate", 0)] {
         if responds(t, action) {
             objc_msgSend(t, action, obj as usize, 0, 0, 0);
@@ -352,7 +360,7 @@ extern "C" fn app_try_to_perform(app: *mut c_void, _: *const c_char, action: *co
 /// `-[NSMenu update]`: when the menu auto-enables items, enables each item whose action
 /// has a handler that accepts it via `validateMenuItem:` / `validateUserInterfaceItem:`.
 /// (The delegate's `menuNeedsUpdate:` belongs to opening the menu, not to `-update`.)
-extern "C" fn menu_update(menu: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn menu_update(menu: *mut c_void, _: *const c_char) {
     let auto = objc_msgSend(menu, intern_sel("autoenablesItems"), 0, 0, 0, 0) as usize & 0xff != 0;
     let items = obuntu_abi_foundation::collections::nsarray_to_vec(send(menu, "itemArray", 0)).unwrap_or_default();
     for item in items {
@@ -408,7 +416,7 @@ fn stop_top_modal(code: isize) {
     });
 }
 
-extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void) -> *mut c_void {
     if win.is_null() {
         return std::ptr::null_mut();
     }
@@ -423,12 +431,12 @@ extern "C" fn app_begin_modal(_: *mut c_void, _: *const c_char, win: *mut c_void
 
 /// Processes pending events and run-loop work once; `NSModalResponseContinue` until the
 /// session is stopped.
-extern "C" fn app_run_modal_session(app: *mut c_void, _: *const c_char, session: *mut c_void) -> isize {
+extern "C-unwind" fn app_run_modal_session(app: *mut c_void, _: *const c_char, session: *mut c_void) -> isize {
     pump_events_once(app, 0.0, MODAL_MODE);
     modals(|m| m.get((session as usize).wrapping_sub(1)).and_then(|s| s.response)).unwrap_or(NS_MODAL_RESPONSE_CONTINUE)
 }
 
-extern "C" fn app_end_modal(_: *mut c_void, _: *const c_char, session: *mut c_void) {
+extern "C-unwind" fn app_end_modal(_: *mut c_void, _: *const c_char, session: *mut c_void) {
     let depth = session as usize;
     modals(|m| {
         if depth >= 1 && depth <= m.len() {
@@ -474,7 +482,7 @@ pub(crate) fn is_waiting(win: *mut c_void) -> bool {
 
 /// `-runModalForWindow:`: shows the window and runs events until `-stopModal`,
 /// `-abortModal` or `-stopModalWithCode:`; returns that code.
-extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win: *mut c_void) -> isize {
+extern "C-unwind" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win: *mut c_void) -> isize {
     let session = app_begin_modal(app, sel, win);
     if session.is_null() {
         return NS_MODAL_RESPONSE_ABORT;
@@ -495,16 +503,16 @@ extern "C" fn app_run_modal_for_window(app: *mut c_void, sel: *const c_char, win
     code
 }
 
-extern "C" fn app_stop_modal(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn app_stop_modal(_: *mut c_void, _: *const c_char) {
     stop_top_modal(NS_MODAL_RESPONSE_STOP);
 }
-extern "C" fn app_abort_modal(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn app_abort_modal(_: *mut c_void, _: *const c_char) {
     stop_top_modal(NS_MODAL_RESPONSE_ABORT);
 }
-extern "C" fn app_stop_modal_with_code(_: *mut c_void, _: *const c_char, code: isize) {
+extern "C-unwind" fn app_stop_modal_with_code(_: *mut c_void, _: *const c_char, code: isize) {
     stop_top_modal(code);
 }
-extern "C" fn app_modal_window(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn app_modal_window(_: *mut c_void, _: *const c_char) -> *mut c_void {
     modals(|m| m.last().map_or(0, |s| s.window)) as *mut c_void
 }
 
@@ -512,7 +520,7 @@ extern "C" fn app_modal_window(_: *mut c_void, _: *const c_char) -> *mut c_void 
 
 /// `-[NSBundle imageForResource:]`: the named image from the bundle's resources (any image
 /// extension, or an asset), as `+[NSImage imageNamed:]` resolves it for the main bundle.
-extern "C" fn bundle_image_for_resource(bundle: *mut c_void, _: *const c_char, name: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_image_for_resource(bundle: *mut c_void, _: *const c_char, name: *mut c_void) -> *mut c_void {
     let n = crate::state::extract_string(name);
     if n.is_empty() {
         return std::ptr::null_mut();
@@ -551,7 +559,7 @@ extern "C" fn bundle_image_for_resource(bundle: *mut c_void, _: *const c_char, n
 
 /// `-[NSApplication reportException:]`: logs the exception, as AppKit does for exceptions
 /// raised while it runs the event loop.
-extern "C" fn app_report_exception(_: *mut c_void, _: *const c_char, exc: *mut c_void) {
+extern "C-unwind" fn app_report_exception(_: *mut c_void, _: *const c_char, exc: *mut c_void) {
     let text = |sel: &str| crate::state::extract_string(send(exc, sel, 0));
     eprintln!("[NSApplication reportException:] *** {}: {}", text("name"), text("reason"));
 }
@@ -578,7 +586,7 @@ fn report_runloop_exception(obj: *mut c_void) -> bool {
 
 /// The CPU type this process executes: the x86_64 slice runs natively, arm64 is
 /// translated only when the bundle has no x86_64 code.
-extern "C" fn running_app_arch(obj: *mut c_void, _: *const c_char) -> isize {
+extern "C-unwind" fn running_app_arch(obj: *mut c_void, _: *const c_char) -> isize {
     let url = send(obj, "executableURL", 0);
     let path = if url.is_null() {
         std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())
@@ -599,7 +607,6 @@ pub fn register() {
     let window = class("NSWindow");
     property(window, "sharingType", Kind::Int, None, 1);
     property(window, "opaque", Kind::Int, Some("isOpaque"), 1);
-    bool_is_properties(window, &[("documentEdited", false)]);
     properties(window, Kind::Assign, &["appearanceSource"]);
     property(window, "alphaValue", Kind::Real, None, 1.0f64.to_bits());
     properties(window, Kind::Copy, &["identifier", "representedURL", "representedFilename", "subtitle", "tabbingIdentifier", "frameAutosaveName"]);

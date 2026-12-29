@@ -232,7 +232,7 @@ fn change_units(s: Id, r: CfRange, new: &str) {
         String::from_utf16_lossy(&all)
     });
 }
-extern "C" fn append_c(s: Id, c: *const c_char, e: u32) {
+extern "C-unwind" fn append_c(s: Id, c: *const c_char, e: u32) {
     if !c.is_null() {
         let bytes = unsafe { std::ffi::CStr::from_ptr(c) }.to_bytes();
         let d = objc_autorelease(crate::values::nsdata_from_bytes(bytes));

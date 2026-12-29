@@ -231,10 +231,10 @@ fn named(o: Id) -> String {
     modern(&string(o).unwrap_or_default()).to_owned()
 }
 
-extern "C" fn it_types(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn it_types(this: Id, _: Sel) -> Id {
     array(kinds(this).iter().map(|k| text(k)).collect())
 }
-extern "C" fn it_available(this: Id, _: Sel, wanted: Id) -> Id {
+extern "C-unwind" fn it_available(this: Id, _: Sel, wanted: Id) -> Id {
     let have = kinds(this);
     list(wanted).into_iter().find(|w| have.contains(&named(*w))).unwrap_or(NIL)
 }
@@ -568,17 +568,17 @@ fn first(b: Id) -> Id {
     own(b);
     new
 }
-extern "C" fn pb_general(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn pb_general(_: Id, _: Sel) -> Id {
     board(GENERAL)
 }
-extern "C" fn pb_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn pb_named(_: Id, _: Sel, name: Id) -> Id {
     board(&string(name).unwrap_or_default())
 }
-extern "C" fn pb_unique(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn pb_unique(_: Id, _: Sel) -> Id {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     board(&format!("CFPasteboardUnique-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
 }
-extern "C" fn pb_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pb_name(this: Id, _: Sel) -> Id {
     text(&state(this, |b| b.name.clone()))
 }
 extern "C-unwind" fn pb_clear(this: Id, _: Sel) -> isize {
@@ -589,7 +589,7 @@ extern "C-unwind" fn pb_clear(this: Id, _: Sel) -> isize {
         b.count
     })
 }
-extern "C" fn pb_release(this: Id, s: Sel) {
+extern "C-unwind" fn pb_release(this: Id, s: Sel) {
     pb_clear(this, s);
 }
 extern "C-unwind" fn pb_count(this: Id, _: Sel) -> isize {

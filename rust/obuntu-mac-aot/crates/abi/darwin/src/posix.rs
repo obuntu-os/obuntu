@@ -793,12 +793,6 @@ pub extern "C" fn darwin_proc_name(pid: c_int, buf: *mut c_char, bufsize: u32) -
     n as c_int
 }
 
-pub extern "C" fn darwin_proc_listpids(_kind: u32, _typeinfo: u32, buffer: *mut c_void, buffersize: c_int) -> c_int {
-    if buffer.is_null() || buffersize < 4 { return 4; }
-    unsafe { *(buffer as *mut u32) = std::process::id(); }
-    4
-}
-
 /// Spec-accurate Darwin `struct utsname` (5 × 256-byte fields = 1280 bytes; Linux uses 65-byte fields!).
 pub extern "C" fn darwin_uname(buf: *mut u8) -> c_int {
     if buf.is_null() {
@@ -1270,7 +1264,6 @@ pub fn register_glibc_and_libm(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_proc_pidpath", darwin_proc_pidpath as *const () as usize);
     syms.insert("_proc_pidinfo", darwin_proc_pidinfo as *const () as usize);
     syms.insert("_proc_name", darwin_proc_name as *const () as usize);
-    syms.insert("_proc_listpids", darwin_proc_listpids as *const () as usize);
     syms.insert("_uname", darwin_uname as *const () as usize);
     syms.insert("_csops", darwin_csops as *const () as usize);
     syms.insert("_csops_audittoken", darwin_csops_audittoken as *const () as usize);
@@ -1813,7 +1806,13 @@ pub extern "C" fn darwin_statfs(path: *const c_char, buf: *mut DarwinStatFs) -> 
     unsafe extern "C" { fn statvfs(path: *const c_char, buf: *mut LinuxStatVfs) -> c_int; }
     let mut lv = LinuxStatVfs::default();
     let rc = unsafe { statvfs(path, &mut lv) };
-    if rc == 0 { fill_darwin_statfs(buf, &lv); }
+    if rc == 0 {
+        fill_darwin_statfs(buf, &lv);
+        let given = unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy();
+        if let Ok(real) = std::fs::canonicalize(given.as_ref()) {
+            crate::system_more::name_file_system(unsafe { &mut *buf }, &real);
+        }
+    }
     rc
 }
 
@@ -1822,7 +1821,12 @@ pub extern "C" fn darwin_fstatfs(fd: c_int, buf: *mut DarwinStatFs) -> c_int {
     unsafe extern "C" { fn fstatvfs(fd: c_int, buf: *mut LinuxStatVfs) -> c_int; }
     let mut lv = LinuxStatVfs::default();
     let rc = unsafe { fstatvfs(fd, &mut lv) };
-    if rc == 0 { fill_darwin_statfs(buf, &lv); }
+    if rc == 0 {
+        fill_darwin_statfs(buf, &lv);
+        if let Ok(real) = std::fs::read_link(format!("/proc/self/fd/{fd}")) {
+            crate::system_more::name_file_system(unsafe { &mut *buf }, &real);
+        }
+    }
     rc
 }
 

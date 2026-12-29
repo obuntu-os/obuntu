@@ -108,7 +108,7 @@ fn set<T: Default + 'static>(o: Id, name: &str, f: impl FnOnce(&mut T)) {
 
 // ---------------------------------------------------------------- Browsing
 
-extern "C" fn b_describe(of: *const c_char, _domain: *const c_char) -> Id {
+extern "C-unwind" fn b_describe(of: *const c_char, _domain: *const c_char) -> Id {
     new(BROWSE, Browse { kind: kind(&words(of)), with_text: false })
 }
 extern "C" fn b_with_text(o: Id, yes: bool) {
@@ -265,7 +265,7 @@ const NOT_THERE: u32 = 1;
 const NO_VALUE: u32 = 2;
 const EMPTY: u32 = 3;
 const FILLED: u32 = 4;
-extern "C" fn t_set(o: Id, key: *const c_char, how: u32, v: *const u8, n: usize) -> bool {
+extern "C-unwind" fn t_set(o: Id, key: *const c_char, how: u32, v: *const u8, n: usize) -> bool {
     let k = words(key);
     if !is_a(o, TOLD) || k.is_empty() || k.contains('=') {
         return false;
@@ -282,7 +282,7 @@ extern "C" fn t_set(o: Id, key: *const c_char, how: u32, v: *const u8, n: usize)
     });
     true
 }
-extern "C" fn t_access(o: Id, key: *const c_char, block: Id) -> bool {
+extern "C-unwind" fn t_access(o: Id, key: *const c_char, block: Id) -> bool {
     if !is_a(o, TOLD) || block.is_null() {
         return false;
     }
@@ -299,7 +299,7 @@ extern "C" fn t_access(o: Id, key: *const c_char, block: Id) -> bool {
 
 // ---------------------------------------------------------------- Listening
 
-extern "C" fn a_create(name: *const c_char, of: *const c_char, _domain: *const c_char) -> Id {
+extern "C-unwind" fn a_create(name: *const c_char, of: *const c_char, _domain: *const c_char) -> Id {
     new(ADVERTISE, Advertise { name: words(name), kind: kind(&words(of)), text: Held::default() })
 }
 extern "C" fn a_text(o: Id, t: Id) {

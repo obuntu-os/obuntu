@@ -23,13 +23,13 @@ struct Notification {
 pub fn notification(name: &str, object: Id, info: Id) -> Id {
     make(class("NSNotification"), Notification { name: name.into(), object: Held::new(object), info: Held::new(info) })
 }
-extern "C" fn n_new(_: Id, _: Sel, name: Id, object: Id) -> Id {
+extern "C-unwind" fn n_new(_: Id, _: Sel, name: Id, object: Id) -> Id {
     notification(&string(name).unwrap_or_default(), object, NIL)
 }
-extern "C" fn n_new_info(_: Id, _: Sel, name: Id, object: Id, info: Id) -> Id {
+extern "C-unwind" fn n_new_info(_: Id, _: Sel, name: Id, object: Id, info: Id) -> Id {
     notification(&string(name).unwrap_or_default(), object, info)
 }
-extern "C" fn n_init(this: Id, _: Sel, name: Id, object: Id, info: Id) -> Id {
+extern "C-unwind" fn n_init(this: Id, _: Sel, name: Id, object: Id, info: Id) -> Id {
     let new = Notification { name: string(name).unwrap_or_default(), object: Held::new(object), info: Held::new(info) };
     with::<Notification, _>(this, |n| *n = new);
     this
@@ -37,16 +37,16 @@ extern "C" fn n_init(this: Id, _: Sel, name: Id, object: Id, info: Id) -> Id {
 fn read(this: Id) -> Notification {
     with::<Notification, _>(this, |n| n.clone())
 }
-extern "C" fn n_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn n_name(this: Id, _: Sel) -> Id {
     text(&read(this).name)
 }
-extern "C" fn n_object(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn n_object(this: Id, _: Sel) -> Id {
     with::<Notification, _>(this, |n| n.object.get())
 }
-extern "C" fn n_info(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn n_info(this: Id, _: Sel) -> Id {
     with::<Notification, _>(this, |n| n.info.get())
 }
-extern "C" fn n_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn n_equal(this: Id, _: Sel, other: Id) -> bool {
     if this == other || !is_a(other, "NSNotification") {
         return this == other;
     }
@@ -54,10 +54,10 @@ extern "C" fn n_equal(this: Id, _: Sel, other: Id) -> bool {
     let same = |x: Id, y: Id| x == y || !x.is_null() && asks(x, "isEqual:", &[y as usize]);
     a.name == b.name && same(a.object.get(), b.object.get()) && same(a.info.get(), b.info.get())
 }
-extern "C" fn n_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn n_hash(this: Id, _: Sel) -> usize {
     read(this).name.bytes().fold(5381, |h: usize, b| h.wrapping_mul(33) ^ b as usize)
 }
-extern "C" fn n_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn n_description(this: Id, _: Sel) -> Id {
     let n = read(this);
     let say = |o: Id| string(send(o, "description", &[]));
     let object = say(n.object.get()).map_or(String::new(), |o| format!("; object = {o}"));
@@ -123,6 +123,13 @@ pub fn set_carrier(carry: Carrier, wanted: fn(&str)) {
     let _ = CARRIER.set((carry, wanted));
 }
 
+static WANTED: OnceLock<fn(&str)> = OnceLock::new();
+/// Names who is told of the names that this app listens to within itself: what brings news from
+/// elsewhere starts only when somebody wants it.
+pub fn set_wanted(f: fn(&str)) {
+    let _ = WANTED.set(f);
+}
+
 fn center(which: Reach) -> Id {
     static ALL: OnceLock<[usize; 3]> = OnceLock::new();
     let all = ALL.get_or_init(|| {
@@ -131,13 +138,13 @@ fn center(which: Reach) -> Id {
     });
     all[which as usize] as Id
 }
-extern "C" fn c_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_default(_: Id, _: Sel) -> Id {
     center(Reach::App)
 }
-extern "C" fn c_distributed(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_distributed(_: Id, _: Sel) -> Id {
     center(Reach::Session)
 }
-extern "C" fn c_of_type(_: Id, _: Sel, _kind: Id) -> Id {
+extern "C-unwind" fn c_of_type(_: Id, _: Sel, _kind: Id) -> Id {
     center(Reach::Session)
 }
 
@@ -153,6 +160,11 @@ fn add(this: Id, observer: Id, how: How, name: Option<String>, object: Id, behav
     let new = Observer { observer: observer as usize, alive, how, name: name.clone(), from, behavior };
     with::<Center, _>(this, |c| c.observers.push(new));
     match (reach, name) {
+        (Reach::App, Some(n)) => {
+            if let Some(f) = WANTED.get() {
+                f(&n);
+            }
+        }
         (Reach::Session, Some(n)) => {
             if let Some(c) = CARRIER.get() {
                 c.1(&n);
@@ -169,17 +181,17 @@ fn add(this: Id, observer: Id, how: How, name: Option<String>, object: Id, behav
         _ => {}
     }
 }
-extern "C" fn c_add(this: Id, _: Sel, observer: Id, sel: Sel, name: Id, object: Id) {
+extern "C-unwind" fn c_add(this: Id, _: Sel, observer: Id, sel: Sel, name: Id, object: Id) {
     if !observer.is_null() && !sel.is_null() {
         add(this, observer, How::Method(sel as usize), string(name), object, COALESCE);
     }
 }
-extern "C" fn c_add_behavior(this: Id, _: Sel, observer: Id, sel: Sel, name: Id, object: Id, behavior: usize) {
+extern "C-unwind" fn c_add_behavior(this: Id, _: Sel, observer: Id, sel: Sel, name: Id, object: Id, behavior: usize) {
     if !observer.is_null() && !sel.is_null() {
         add(this, observer, How::Method(sel as usize), string(name), object, behavior);
     }
 }
-extern "C" fn c_add_block(this: Id, _: Sel, name: Id, object: Id, queue: Id, block: Id) -> Id {
+extern "C-unwind" fn c_add_block(this: Id, _: Sel, name: Id, object: Id, queue: Id, block: Id) -> Id {
     if block.is_null() {
         return NIL;
     }
@@ -204,12 +216,12 @@ fn remove(this: Id, observer: usize, name: Option<String>, object: Id) {
         }
     }
 }
-extern "C" fn c_remove(this: Id, _: Sel, observer: Id) {
+extern "C-unwind" fn c_remove(this: Id, _: Sel, observer: Id) {
     if !observer.is_null() {
         remove(this, observer as usize, None, NIL);
     }
 }
-extern "C" fn c_remove_some(this: Id, _: Sel, observer: Id, name: Id, object: Id) {
+extern "C-unwind" fn c_remove_some(this: Id, _: Sel, observer: Id, name: Id, object: Id) {
     if !observer.is_null() {
         remove(this, observer as usize, string(name), object);
     }
@@ -287,7 +299,7 @@ fn pass(this: Id, n: Id, immediately: bool) {
         }
     }
 }
-extern "C" fn c_post(this: Id, _: Sel, n: Id) {
+extern "C-unwind" fn c_post(this: Id, _: Sel, n: Id) {
     if n.is_null() {
         return;
     }
@@ -333,22 +345,22 @@ fn from_xml(t: &str) -> Id {
     let d = send(text(t), "dataUsingEncoding:", &[4]);
     send(class("NSPropertyListSerialization"), "propertyListWithData:options:format:error:", &[d as usize, 0, 0, 0])
 }
-extern "C" fn c_post_name(this: Id, _: Sel, name: Id, object: Id) {
+extern "C-unwind" fn c_post_name(this: Id, _: Sel, name: Id, object: Id) {
     post(this, &string(name).unwrap_or_default(), object, NIL, false);
 }
-extern "C" fn c_post_info(this: Id, _: Sel, name: Id, object: Id, info: Id) {
+extern "C-unwind" fn c_post_info(this: Id, _: Sel, name: Id, object: Id, info: Id) {
     post(this, &string(name).unwrap_or_default(), object, info, false);
 }
-extern "C" fn c_post_now(this: Id, _: Sel, name: Id, object: Id, info: Id, immediately: bool) {
+extern "C-unwind" fn c_post_now(this: Id, _: Sel, name: Id, object: Id, info: Id, immediately: bool) {
     post(this, &string(name).unwrap_or_default(), object, info, immediately);
 }
-extern "C" fn c_post_options(this: Id, _: Sel, name: Id, object: Id, info: Id, options: usize) {
+extern "C-unwind" fn c_post_options(this: Id, _: Sel, name: Id, object: Id, info: Id, options: usize) {
     post(this, &string(name).unwrap_or_default(), object, info, options & 1 != 0);
 }
-extern "C" fn c_suspended(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn c_suspended(this: Id, _: Sel) -> bool {
     with::<Center, _>(this, |c| c.suspended)
 }
-extern "C" fn c_suspend(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn c_suspend(this: Id, _: Sel, on: bool) {
     let held = with::<Center, _>(this, |c| {
         c.suspended = on;
         if on { Vec::new() } else { std::mem::take(&mut c.held) }
@@ -461,7 +473,7 @@ mod tests {
     use std::sync::Arc;
 
     static HEARD: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn hear(_: Id, _: Sel, n: Id) {
+    extern "C-unwind" fn hear(_: Id, _: Sel, n: Id) {
         assert_eq!(string(send(n, "name", &[])).as_deref(), Some("TestGone"));
         HEARD.fetch_add(1, Ordering::SeqCst);
     }

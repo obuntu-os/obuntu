@@ -112,25 +112,25 @@ fn host_country_code() -> String {
     "USA".to_owned()
 }
 
-extern "C" fn ret_self(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ret_self(obj: Id, _sel: Sel) -> Id {
     obj
 }
-extern "C" fn ret_nil(_obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ret_nil(_obj: Id, _sel: Sel) -> Id {
     std::ptr::null_mut()
 }
-extern "C" fn ret_zero(_obj: Id, _sel: Sel) -> usize {
+extern "C-unwind" fn ret_zero(_obj: Id, _sel: Sel) -> usize {
     0
 }
-extern "C" fn ret_one(_obj: Id, _sel: Sel) -> usize {
+extern "C-unwind" fn ret_one(_obj: Id, _sel: Sel) -> usize {
     1
 }
-extern "C" fn ret_empty_array(_obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ret_empty_array(_obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
-extern "C" fn ret_empty_dict(_obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ret_empty_dict(_obj: Id, _sel: Sel) -> Id {
     nsdict_from_pairs(Vec::new())
 }
-extern "C" fn noop_1(_obj: Id, _sel: Sel, _a: usize) {}
+extern "C-unwind" fn noop_1(_obj: Id, _sel: Sel, _a: usize) {}
 
 // ============================================================================
 // StoreKit (v1)
@@ -210,7 +210,7 @@ impl Default for SkPaymentData {
     }
 }
 
-extern "C" fn sk_default_queue(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_default_queue(_cls: Id, _sel: Sel) -> Id {
     static Q: OnceLock<usize> = OnceLock::new();
     *Q.get_or_init(|| {
         let sf = make_instance::<SkStorefrontData>(payload::get_class("SKStorefront"), SkStorefrontData::default());
@@ -227,7 +227,7 @@ extern "C" fn sk_default_queue(_cls: Id, _sel: Sel) -> Id {
     }) as Id
 }
 
-extern "C" fn sk_queue_add_observer(obj: Id, _sel: Sel, obs: Id) {
+extern "C-unwind" fn sk_queue_add_observer(obj: Id, _sel: Sel, obs: Id) {
     if obs.is_null() {
         return;
     }
@@ -238,13 +238,13 @@ extern "C" fn sk_queue_add_observer(obj: Id, _sel: Sel, obs: Id) {
     }
 }
 
-extern "C" fn sk_queue_remove_observer(obj: Id, _sel: Sel, obs: Id) {
+extern "C-unwind" fn sk_queue_remove_observer(obj: Id, _sel: Sel, obs: Id) {
     if let Some(d) = unsafe { payload_mut_or_init::<SkPaymentQueueData>(obj) } {
         d.observers.retain(|&x| x != obs as usize);
     }
 }
 
-extern "C" fn sk_queue_transactions(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_queue_transactions(obj: Id, _sel: Sel) -> Id {
     if let Some(d) = unsafe { payload_ref::<SkPaymentQueueData>(obj) } {
         let raw: Vec<Id> = d.transactions.iter().map(|h| h.get()).collect();
         return arr_from_slice(&raw);
@@ -252,13 +252,13 @@ extern "C" fn sk_queue_transactions(obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
 
-extern "C" fn sk_queue_storefront(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_queue_storefront(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<SkPaymentQueueData>(obj) }
         .map(|d| d.storefront.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn sk_queue_restore(obj: Id, _sel: Sel) {
+extern "C-unwind" fn sk_queue_restore(obj: Id, _sel: Sel) {
     let observers = unsafe { payload_ref::<SkPaymentQueueData>(obj) }
         .map(|d| d.observers.clone())
         .unwrap_or_default();
@@ -271,21 +271,21 @@ extern "C" fn sk_queue_restore(obj: Id, _sel: Sel) {
     }
 }
 
-extern "C" fn sk_storefront_country(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_storefront_country(obj: Id, _sel: Sel) -> Id {
     let code = unsafe { payload_ref::<SkStorefrontData>(obj) }
         .map(|d| d.country_code.as_str())
         .unwrap_or("USA");
     nsstring_from_str(code)
 }
 
-extern "C" fn sk_storefront_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_storefront_id(obj: Id, _sel: Sel) -> Id {
     let id = unsafe { payload_ref::<SkStorefrontData>(obj) }
         .map(|d| d.identifier.as_str())
         .unwrap_or("143441");
     nsstring_from_str(id)
 }
 
-extern "C" fn sk_prod_req_init(obj: Id, _sel: Sel, ids_set: Id) -> Id {
+extern "C-unwind" fn sk_prod_req_init(obj: Id, _sel: Sel, ids_set: Id) -> Id {
     let mut ids = Vec::new();
     if !ids_set.is_null() {
         let arr = send(ids_set, "allObjects", &[]);
@@ -301,19 +301,19 @@ extern "C" fn sk_prod_req_init(obj: Id, _sel: Sel, ids_set: Id) -> Id {
     obj
 }
 
-extern "C" fn sk_prod_req_set_delegate(obj: Id, _sel: Sel, del: Id) {
+extern "C-unwind" fn sk_prod_req_set_delegate(obj: Id, _sel: Sel, del: Id) {
     if let Some(d) = unsafe { payload_mut_or_init::<SkProductsRequestData>(obj) } {
         d.delegate = del as usize;
     }
 }
 
-extern "C" fn sk_prod_req_delegate(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_prod_req_delegate(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<SkProductsRequestData>(obj) }
         .map(|d| d.delegate as Id)
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn sk_prod_req_start(obj: Id, _sel: Sel) {
+extern "C-unwind" fn sk_prod_req_start(obj: Id, _sel: Sel) {
     let (delegate, ids) = match unsafe { payload_ref::<SkProductsRequestData>(obj) } {
         Some(d) => (d.delegate as Id, d.product_ids.clone()),
         None => return,
@@ -339,7 +339,7 @@ extern "C" fn sk_prod_req_start(obj: Id, _sel: Sel) {
     objc_release(resp);
 }
 
-extern "C" fn sk_prod_resp_products(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_prod_resp_products(obj: Id, _sel: Sel) -> Id {
     if let Some(d) = unsafe { payload_ref::<SkProductsResponseData>(obj) } {
         let raw: Vec<Id> = d.products.iter().map(|h| h.get()).collect();
         return arr_from_slice(&raw);
@@ -347,7 +347,7 @@ extern "C" fn sk_prod_resp_products(obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
 
-extern "C" fn sk_prod_resp_invalid(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_prod_resp_invalid(obj: Id, _sel: Sel) -> Id {
     if let Some(d) = unsafe { payload_ref::<SkProductsResponseData>(obj) } {
         let strs: Vec<Id> = d.invalid_ids.iter().map(|s| nsstring_from_str(s)).collect();
         let arr = arr_from_slice(&strs);
@@ -359,7 +359,7 @@ extern "C" fn sk_prod_resp_invalid(obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
 
-extern "C" fn sk_payment_with_product(cls: Id, _sel: Sel, product: Id) -> Id {
+extern "C-unwind" fn sk_payment_with_product(cls: Id, _sel: Sel, product: Id) -> Id {
     let pid = if !product.is_null() {
         nsstring_to_string(send(product, "productIdentifier", &[])).unwrap_or_default()
     } else {
@@ -375,31 +375,31 @@ extern "C" fn sk_payment_with_product(cls: Id, _sel: Sel, product: Id) -> Id {
     )
 }
 
-extern "C" fn sk_payment_pid(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_payment_pid(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<SkPaymentData>(obj) }
         .map(|d| d.product_id.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn sk_payment_qty(obj: Id, _sel: Sel) -> isize {
+extern "C-unwind" fn sk_payment_qty(obj: Id, _sel: Sel) -> isize {
     unsafe { payload_ref::<SkPaymentData>(obj) }.map(|d| d.quantity).unwrap_or(1)
 }
 
-extern "C" fn sk_payment_set_qty(obj: Id, _sel: Sel, qty: isize) {
+extern "C-unwind" fn sk_payment_set_qty(obj: Id, _sel: Sel, qty: isize) {
     if let Some(d) = unsafe { payload_mut_or_init::<SkPaymentData>(obj) } {
         d.quantity = qty;
     }
 }
 
-extern "C" fn sk_payment_username(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn sk_payment_username(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<SkPaymentData>(obj) }
         .and_then(|d| d.app_username.as_deref())
         .map(nsstring_from_str)
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn sk_payment_set_username(obj: Id, _sel: Sel, name: Id) {
+extern "C-unwind" fn sk_payment_set_username(obj: Id, _sel: Sel, name: Id) {
     if let Some(d) = unsafe { payload_mut_or_init::<SkPaymentData>(obj) } {
         d.app_username = nsstring_to_string(name);
     }
@@ -453,14 +453,14 @@ impl Default for AcAccountStoreData {
     }
 }
 
-extern "C" fn ac_store_default(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_store_default(_cls: Id, _sel: Sel) -> Id {
     static STORE: OnceLock<usize> = OnceLock::new();
     *STORE.get_or_init(|| {
         make_instance::<AcAccountStoreData>(payload::get_class("ACAccountStore"), AcAccountStoreData::default()) as usize
     }) as Id
 }
 
-extern "C" fn ac_store_accounts(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_store_accounts(obj: Id, _sel: Sel) -> Id {
     if let Some(d) = unsafe { payload_ref::<AcAccountStoreData>(obj) } {
         let guard = d.accounts.lock().unwrap();
         let raw: Vec<Id> = guard.iter().map(|h| h.get()).collect();
@@ -469,7 +469,7 @@ extern "C" fn ac_store_accounts(obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
 
-extern "C" fn ac_store_type_with_id(_obj: Id, _sel: Sel, ident: Id) -> Id {
+extern "C-unwind" fn ac_store_type_with_id(_obj: Id, _sel: Sel, ident: Id) -> Id {
     let id_str = nsstring_to_string(ident).unwrap_or_else(|| "com.apple.account.AppleAccount".to_owned());
     let desc = match id_str.as_str() {
         "com.apple.account.AppleAccount" => "Apple Account".to_owned(),
@@ -486,7 +486,7 @@ extern "C" fn ac_store_type_with_id(_obj: Id, _sel: Sel, ident: Id) -> Id {
     )
 }
 
-extern "C" fn ac_store_accounts_for_type(obj: Id, _sel: Sel, acct_type: Id) -> Id {
+extern "C-unwind" fn ac_store_accounts_for_type(obj: Id, _sel: Sel, acct_type: Id) -> Id {
     let wanted = if !acct_type.is_null() {
         nsstring_to_string(send(acct_type, "identifier", &[])).unwrap_or_default()
     } else {
@@ -510,7 +510,7 @@ extern "C" fn ac_store_accounts_for_type(obj: Id, _sel: Sel, acct_type: Id) -> I
     arr_from_slice(&[])
 }
 
-extern "C" fn ac_store_save(obj: Id, _sel: Sel, account: Id, completion: Id) {
+extern "C-unwind" fn ac_store_save(obj: Id, _sel: Sel, account: Id, completion: Id) {
     if !account.is_null() {
         if let Some(d) = unsafe { payload_ref::<AcAccountStoreData>(obj) } {
             d.accounts.lock().unwrap().push(Held::new(account));
@@ -521,7 +521,7 @@ extern "C" fn ac_store_save(obj: Id, _sel: Sel, account: Id, completion: Id) {
     }
 }
 
-extern "C" fn ac_store_remove(obj: Id, _sel: Sel, account: Id, completion: Id) {
+extern "C-unwind" fn ac_store_remove(obj: Id, _sel: Sel, account: Id, completion: Id) {
     if !account.is_null() {
         if let Some(d) = unsafe { payload_ref::<AcAccountStoreData>(obj) } {
             d.accounts.lock().unwrap().retain(|h| h.get() != account);
@@ -532,21 +532,21 @@ extern "C" fn ac_store_remove(obj: Id, _sel: Sel, account: Id, completion: Id) {
     }
 }
 
-extern "C" fn ac_type_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_type_id(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AcAccountTypeData>(obj) }
         .map(|d| d.identifier.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ac_type_desc(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_type_desc(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AcAccountTypeData>(obj) }
         .map(|d| d.description.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ac_account_init_with_type(obj: Id, _sel: Sel, acct_type: Id) -> Id {
+extern "C-unwind" fn ac_account_init_with_type(obj: Id, _sel: Sel, acct_type: Id) -> Id {
     if let Some(d) = unsafe { payload_mut_or_init::<AcAccountData>(obj) } {
         d.account_type = Held::new(acct_type);
         d.identifier = format!("obuntu-ac-{:x}", obj as usize);
@@ -554,33 +554,33 @@ extern "C" fn ac_account_init_with_type(obj: Id, _sel: Sel, acct_type: Id) -> Id
     obj
 }
 
-extern "C" fn ac_account_type(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_account_type(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<AcAccountData>(obj) }
         .map(|d| d.account_type.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ac_account_username(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_account_username(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AcAccountData>(obj) }
         .map(|d| d.username.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ac_account_set_username(obj: Id, _sel: Sel, u: Id) {
+extern "C-unwind" fn ac_account_set_username(obj: Id, _sel: Sel, u: Id) {
     if let Some(d) = unsafe { payload_mut_or_init::<AcAccountData>(obj) } {
         d.username = nsstring_to_string(u).unwrap_or_default();
     }
 }
 
-extern "C" fn ac_account_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ac_account_id(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AcAccountData>(obj) }
         .map(|d| d.identifier.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ac_account_prop_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
+extern "C-unwind" fn ac_account_prop_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
     let Some(k) = nsstring_to_string(key) else {
         return std::ptr::null_mut();
     };
@@ -590,7 +590,7 @@ extern "C" fn ac_account_prop_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ac_account_set_prop(obj: Id, _sel: Sel, val: Id, key: Id) {
+extern "C-unwind" fn ac_account_set_prop(obj: Id, _sel: Sel, val: Id, key: Id) {
     let Some(k) = nsstring_to_string(key) else {
         return;
     };
@@ -619,7 +619,7 @@ impl Default for AmsPromiseData {
     }
 }
 
-extern "C" fn ams_promise_with_result(cls: Id, _sel: Sel, result: Id) -> Id {
+extern "C-unwind" fn ams_promise_with_result(cls: Id, _sel: Sel, result: Id) -> Id {
     make_instance::<AmsPromiseData>(
         cls as *const _,
         AmsPromiseData {
@@ -628,7 +628,7 @@ extern "C" fn ams_promise_with_result(cls: Id, _sel: Sel, result: Id) -> Id {
     )
 }
 
-extern "C" fn ams_promise_with_error(cls: Id, _sel: Sel, err: Id) -> Id {
+extern "C-unwind" fn ams_promise_with_error(cls: Id, _sel: Sel, err: Id) -> Id {
     make_instance::<AmsPromiseData>(
         cls as *const _,
         AmsPromiseData {
@@ -637,7 +637,7 @@ extern "C" fn ams_promise_with_error(cls: Id, _sel: Sel, err: Id) -> Id {
     )
 }
 
-extern "C" fn ams_promise_finish_result(obj: Id, _sel: Sel, result: Id) -> usize {
+extern "C-unwind" fn ams_promise_finish_result(obj: Id, _sel: Sel, result: Id) -> usize {
     if let Some(d) = unsafe { payload_ref::<AmsPromiseData>(obj) } {
         let mut st = d.state.lock().unwrap();
         if st.0 {
@@ -650,7 +650,7 @@ extern "C" fn ams_promise_finish_result(obj: Id, _sel: Sel, result: Id) -> usize
     0
 }
 
-extern "C" fn ams_promise_finish_error(obj: Id, _sel: Sel, err: Id) -> usize {
+extern "C-unwind" fn ams_promise_finish_error(obj: Id, _sel: Sel, err: Id) -> usize {
     if let Some(d) = unsafe { payload_ref::<AmsPromiseData>(obj) } {
         let mut st = d.state.lock().unwrap();
         if st.0 {
@@ -663,13 +663,13 @@ extern "C" fn ams_promise_finish_error(obj: Id, _sel: Sel, err: Id) -> usize {
     0
 }
 
-extern "C" fn ams_promise_is_finished(obj: Id, _sel: Sel) -> usize {
+extern "C-unwind" fn ams_promise_is_finished(obj: Id, _sel: Sel) -> usize {
     unsafe { payload_ref::<AmsPromiseData>(obj) }
         .map(|d| usize::from(d.state.lock().unwrap().0))
         .unwrap_or(0)
 }
 
-extern "C" fn ams_promise_result_with_error(obj: Id, _sel: Sel, out_err: *mut Id) -> Id {
+extern "C-unwind" fn ams_promise_result_with_error(obj: Id, _sel: Sel, out_err: *mut Id) -> Id {
     if let Some(d) = unsafe { payload_ref::<AmsPromiseData>(obj) } {
         let st = d.state.lock().unwrap();
         if !out_err.is_null() && !st.2.get().is_null() {
@@ -684,7 +684,7 @@ extern "C" fn ams_promise_result_with_error(obj: Id, _sel: Sel, out_err: *mut Id
     std::ptr::null_mut()
 }
 
-extern "C" fn ams_promise_add_finish_block(obj: Id, _sel: Sel, block: Id) {
+extern "C-unwind" fn ams_promise_add_finish_block(obj: Id, _sel: Sel, block: Id) {
     if block.is_null() {
         return;
     }
@@ -699,7 +699,7 @@ extern "C" fn ams_promise_add_finish_block(obj: Id, _sel: Sel, block: Id) {
     }
 }
 
-extern "C" fn ams_promise_add_success_block(obj: Id, _sel: Sel, block: Id) {
+extern "C-unwind" fn ams_promise_add_success_block(obj: Id, _sel: Sel, block: Id) {
     if block.is_null() {
         return;
     }
@@ -714,7 +714,7 @@ extern "C" fn ams_promise_add_success_block(obj: Id, _sel: Sel, block: Id) {
     }
 }
 
-extern "C" fn ams_promise_add_error_block(obj: Id, _sel: Sel, block: Id) {
+extern "C-unwind" fn ams_promise_add_error_block(obj: Id, _sel: Sel, block: Id) {
     if block.is_null() {
         return;
     }
@@ -752,28 +752,28 @@ impl Default for AmsProcessInfoData {
     }
 }
 
-extern "C" fn ams_current_process(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_current_process(_cls: Id, _sel: Sel) -> Id {
     static PROC: OnceLock<usize> = OnceLock::new();
     *PROC.get_or_init(|| {
         make_instance::<AmsProcessInfoData>(payload::get_class("AMSProcessInfo"), AmsProcessInfoData::default()) as usize
     }) as Id
 }
 
-extern "C" fn ams_proc_bundle_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_proc_bundle_id(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AmsProcessInfoData>(obj) }
         .map(|d| d.bundle_id.as_str())
         .unwrap_or("com.apple.AppStore");
     nsstring_from_str(s)
 }
 
-extern "C" fn ams_proc_bundle_ver(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_proc_bundle_ver(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AmsProcessInfoData>(obj) }
         .map(|d| d.bundle_version.as_str())
         .unwrap_or("3.0");
     nsstring_from_str(s)
 }
 
-extern "C" fn ams_proc_exec_name(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_proc_exec_name(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AmsProcessInfoData>(obj) }
         .map(|d| d.executable_name.as_str())
         .unwrap_or("AppStore");
@@ -809,7 +809,7 @@ impl Default for AmsBagValueData {
     }
 }
 
-extern "C" fn ams_bag_for_profile(_cls: Id, _sel: Sel, profile: Id, version: Id) -> Id {
+extern "C-unwind" fn ams_bag_for_profile(_cls: Id, _sel: Sel, profile: Id, version: Id) -> Id {
     let mut data = AmsBagData::default();
     if let Some(p) = nsstring_to_string(profile) {
         data.profile = p;
@@ -820,21 +820,21 @@ extern "C" fn ams_bag_for_profile(_cls: Id, _sel: Sel, profile: Id, version: Id)
     make_instance::<AmsBagData>(payload::get_class("AMSBag"), data)
 }
 
-extern "C" fn ams_bag_profile(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_bag_profile(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AmsBagData>(obj) }
         .map(|d| d.profile.as_str())
         .unwrap_or("AppStore");
     nsstring_from_str(s)
 }
 
-extern "C" fn ams_bag_version(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_bag_version(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<AmsBagData>(obj) }
         .map(|d| d.profile_version.as_str())
         .unwrap_or("1");
     nsstring_from_str(s)
 }
 
-extern "C" fn ams_bag_lookup(obj: Id, _sel: Sel, key: Id) -> Id {
+extern "C-unwind" fn ams_bag_lookup(obj: Id, _sel: Sel, key: Id) -> Id {
     let val = nsstring_to_string(key)
         .and_then(|k| unsafe { payload_ref::<AmsBagData>(obj) }.and_then(|d| d.values.get(&k).cloned()))
         .map(|s| nsstring_from_str(&s))
@@ -849,7 +849,7 @@ extern "C" fn ams_bag_lookup(obj: Id, _sel: Sel, key: Id) -> Id {
     bv
 }
 
-extern "C" fn ams_bag_value_promise(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_bag_value_promise(obj: Id, _sel: Sel) -> Id {
     let v = unsafe { payload_ref::<AmsBagValueData>(obj) }
         .map(|d| d.value.get())
         .unwrap_or(std::ptr::null_mut());
@@ -863,7 +863,7 @@ extern "C" fn ams_bag_value_promise(obj: Id, _sel: Sel) -> Id {
     }
 }
 
-extern "C" fn ams_bag_value_sync(obj: Id, _sel: Sel, out_err: *mut Id) -> Id {
+extern "C-unwind" fn ams_bag_value_sync(obj: Id, _sel: Sel, out_err: *mut Id) -> Id {
     let v = unsafe { payload_ref::<AmsBagValueData>(obj) }
         .map(|d| d.value.get())
         .unwrap_or(std::ptr::null_mut());
@@ -876,7 +876,7 @@ extern "C" fn ams_bag_value_sync(obj: Id, _sel: Sel, out_err: *mut Id) -> Id {
     std::ptr::null_mut()
 }
 
-extern "C" fn ams_user_agent(_cls: Id, _sel: Sel, proc_info: Id) -> Id {
+extern "C-unwind" fn ams_user_agent(_cls: Id, _sel: Sel, proc_info: Id) -> Id {
     let bid = if !proc_info.is_null() {
         nsstring_to_string(send(proc_info, "bundleIdentifier", &[])).unwrap_or_else(|| "AppStore".into())
     } else {
@@ -885,19 +885,19 @@ extern "C" fn ams_user_agent(_cls: Id, _sel: Sel, proc_info: Id) -> Id {
     nsstring_from_str(&format!("{bid}/3.0 (Macintosh; OS X 15.0) Obuntu-Mac-AOT/1.0"))
 }
 
-extern "C" fn ams_device_guid(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_device_guid(_cls: Id, _sel: Sel) -> Id {
     nsstring_from_str("00000000-0000-4000-8000-0B000000A070")
 }
 
-extern "C" fn ams_device_os(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_device_os(_cls: Id, _sel: Sel) -> Id {
     nsstring_from_str("macOS")
 }
 
-extern "C" fn ams_device_product_type(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_device_product_type(_cls: Id, _sel: Sel) -> Id {
     nsstring_from_str("MacBookPro18,2")
 }
 
-extern "C" fn ams_url_session_default(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ams_url_session_default(_cls: Id, _sel: Sel) -> Id {
     static SESS: OnceLock<usize> = OnceLock::new();
     *SESS.get_or_init(|| make_instance::<()>(payload::get_class("AMSURLSession"), ()) as usize) as Id
 }
@@ -906,17 +906,17 @@ extern "C" fn ams_url_session_default(_cls: Id, _sel: Sel) -> Id {
 // AuthKit (AKAccountManager / AKDevice / AKAppleIDAuthenticationController)
 // ============================================================================
 
-extern "C" fn ak_shared_instance(cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ak_shared_instance(cls: Id, _sel: Sel) -> Id {
     static AK: OnceLock<usize> = OnceLock::new();
     *AK.get_or_init(|| make_instance::<()>(cls as *const _, ()) as usize) as Id
 }
 
-extern "C" fn ak_current_device(cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ak_current_device(cls: Id, _sel: Sel) -> Id {
     static DEV: OnceLock<usize> = OnceLock::new();
     *DEV.get_or_init(|| make_instance::<()>(cls as *const _, ()) as usize) as Id
 }
 
-extern "C" fn ak_auth_authenticate(_obj: Id, _sel: Sel, _ctx: Id, completion: Id) {
+extern "C-unwind" fn ak_auth_authenticate(_obj: Id, _sel: Sel, _ctx: Id, completion: Id) {
     if !completion.is_null() {
         let err = make_nserror("AKAuthenticationError", -7005, "Apple ID authentication requires macOS hardware attestation");
         invoke_block_2(completion, 0, err as usize);
@@ -996,14 +996,14 @@ fn scan_installed_mac_products() -> Vec<CkSoftwareProductData> {
     out
 }
 
-extern "C" fn ck_shared_singleton(cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_shared_singleton(cls: Id, _sel: Sel) -> Id {
     static SINGLETONS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
     let mut map = SINGLETONS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
     *map.entry(cls as usize)
         .or_insert_with(|| make_instance::<()>(cls as *const _, ()) as usize) as Id
 }
 
-extern "C" fn ck_sw_map_all_products(_obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_sw_map_all_products(_obj: Id, _sel: Sel) -> Id {
     let cls = payload::get_class("CKSoftwareProduct");
     let items: Vec<Id> = scan_installed_mac_products()
         .into_iter()
@@ -1016,7 +1016,7 @@ extern "C" fn ck_sw_map_all_products(_obj: Id, _sel: Sel) -> Id {
     arr
 }
 
-extern "C" fn ck_sw_map_product_for_bid(_obj: Id, _sel: Sel, bid: Id) -> Id {
+extern "C-unwind" fn ck_sw_map_product_for_bid(_obj: Id, _sel: Sel, bid: Id) -> Id {
     let Some(target) = nsstring_to_string(bid) else {
         return std::ptr::null_mut();
     };
@@ -1029,28 +1029,28 @@ extern "C" fn ck_sw_map_product_for_bid(_obj: Id, _sel: Sel, bid: Id) -> Id {
     std::ptr::null_mut()
 }
 
-extern "C" fn ck_sw_prod_bid(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_sw_prod_bid(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkSoftwareProductData>(obj) }
         .map(|d| d.bundle_id.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_sw_prod_ver(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_sw_prod_ver(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkSoftwareProductData>(obj) }
         .map(|d| d.bundle_version.as_str())
         .unwrap_or("1.0");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_sw_prod_path(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_sw_prod_path(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkSoftwareProductData>(obj) }
         .map(|d| d.bundle_path.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_sw_prod_name(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_sw_prod_name(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkSoftwareProductData>(obj) }
         .map(|d| d.app_name.as_str())
         .unwrap_or("");
@@ -1145,49 +1145,49 @@ fn make_ck_container(ident: String) -> Id {
     c
 }
 
-extern "C" fn ck_container_default(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_container_default(_cls: Id, _sel: Sel) -> Id {
     static DEF: OnceLock<usize> = OnceLock::new();
     *DEF.get_or_init(|| make_ck_container("iCloud.default".into()) as usize) as Id
 }
 
-extern "C" fn ck_container_with_id(_cls: Id, _sel: Sel, ident: Id) -> Id {
+extern "C-unwind" fn ck_container_with_id(_cls: Id, _sel: Sel, ident: Id) -> Id {
     let s = nsstring_to_string(ident).unwrap_or_else(|| "iCloud.default".into());
     make_ck_container(s)
 }
 
-extern "C" fn ck_container_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_container_id(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkContainerData>(obj) }
         .map(|d| d.identifier.as_str())
         .unwrap_or("iCloud.default");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_container_private_db(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_container_private_db(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<CkContainerData>(obj) }
         .map(|d| d.private_db.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ck_container_public_db(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_container_public_db(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<CkContainerData>(obj) }
         .map(|d| d.public_db.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ck_container_shared_db(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_container_shared_db(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<CkContainerData>(obj) }
         .map(|d| d.shared_db.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ck_container_account_status(_obj: Id, _sel: Sel, completion: Id) {
+extern "C-unwind" fn ck_container_account_status(_obj: Id, _sel: Sel, completion: Id) {
     if !completion.is_null() {
         // CKAccountStatusNoAccount = 3, error = nil
         invoke_block_2(completion, 3, 0);
     }
 }
 
-extern "C" fn ck_db_fetch_record(_obj: Id, _sel: Sel, _rid: Id, completion: Id) {
+extern "C-unwind" fn ck_db_fetch_record(_obj: Id, _sel: Sel, _rid: Id, completion: Id) {
     if !completion.is_null() {
         let err = make_nserror("CKErrorDomain", 9, "No iCloud account configured");
         invoke_block_2(completion, 0, err as usize);
@@ -1195,7 +1195,7 @@ extern "C" fn ck_db_fetch_record(_obj: Id, _sel: Sel, _rid: Id, completion: Id) 
     }
 }
 
-extern "C" fn ck_db_perform_query(_obj: Id, _sel: Sel, _q: Id, _zone: Id, completion: Id) {
+extern "C-unwind" fn ck_db_perform_query(_obj: Id, _sel: Sel, _q: Id, _zone: Id, completion: Id) {
     if !completion.is_null() {
         let arr = arr_from_slice(&[]);
         invoke_block_2(completion, arr as usize, 0);
@@ -1203,14 +1203,14 @@ extern "C" fn ck_db_perform_query(_obj: Id, _sel: Sel, _q: Id, _zone: Id, comple
     }
 }
 
-extern "C" fn ck_record_id_init(obj: Id, _sel: Sel, name: Id) -> Id {
+extern "C-unwind" fn ck_record_id_init(obj: Id, _sel: Sel, name: Id) -> Id {
     if let Some(d) = unsafe { payload_mut_or_init::<CkRecordIdData>(obj) } {
         d.record_name = nsstring_to_string(name).unwrap_or_default();
     }
     obj
 }
 
-extern "C" fn ck_record_id_init_zone(obj: Id, _sel: Sel, name: Id, zone_id: Id) -> Id {
+extern "C-unwind" fn ck_record_id_init_zone(obj: Id, _sel: Sel, name: Id, zone_id: Id) -> Id {
     if let Some(d) = unsafe { payload_mut_or_init::<CkRecordIdData>(obj) } {
         d.record_name = nsstring_to_string(name).unwrap_or_default();
         d.zone_id = Held::new(zone_id);
@@ -1218,14 +1218,14 @@ extern "C" fn ck_record_id_init_zone(obj: Id, _sel: Sel, name: Id, zone_id: Id) 
     obj
 }
 
-extern "C" fn ck_record_id_name(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_record_id_name(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkRecordIdData>(obj) }
         .map(|d| d.record_name.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_record_init_type(obj: Id, _sel: Sel, rtype: Id) -> Id {
+extern "C-unwind" fn ck_record_init_type(obj: Id, _sel: Sel, rtype: Id) -> Id {
     let rid = make_instance::<CkRecordIdData>(
         payload::get_class("CKRecordID"),
         CkRecordIdData {
@@ -1241,7 +1241,7 @@ extern "C" fn ck_record_init_type(obj: Id, _sel: Sel, rtype: Id) -> Id {
     obj
 }
 
-extern "C" fn ck_record_init_type_id(obj: Id, _sel: Sel, rtype: Id, rid: Id) -> Id {
+extern "C-unwind" fn ck_record_init_type_id(obj: Id, _sel: Sel, rtype: Id, rid: Id) -> Id {
     if let Some(d) = unsafe { payload_mut_or_init::<CkRecordData>(obj) } {
         d.record_type = nsstring_to_string(rtype).unwrap_or_default();
         d.record_id = Held::new(rid);
@@ -1249,20 +1249,20 @@ extern "C" fn ck_record_init_type_id(obj: Id, _sel: Sel, rtype: Id, rid: Id) -> 
     obj
 }
 
-extern "C" fn ck_record_type(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_record_type(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkRecordData>(obj) }
         .map(|d| d.record_type.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_record_id(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_record_id(obj: Id, _sel: Sel) -> Id {
     unsafe { payload_ref::<CkRecordData>(obj) }
         .map(|d| d.record_id.get())
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ck_record_obj_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
+extern "C-unwind" fn ck_record_obj_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
     let Some(k) = nsstring_to_string(key) else {
         return std::ptr::null_mut();
     };
@@ -1272,7 +1272,7 @@ extern "C" fn ck_record_obj_for_key(obj: Id, _sel: Sel, key: Id) -> Id {
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ck_record_set_obj_for_key(obj: Id, _sel: Sel, val: Id, key: Id) {
+extern "C-unwind" fn ck_record_set_obj_for_key(obj: Id, _sel: Sel, val: Id, key: Id) {
     let Some(k) = nsstring_to_string(key) else {
         return;
     };
@@ -1285,7 +1285,7 @@ extern "C" fn ck_record_set_obj_for_key(obj: Id, _sel: Sel, val: Id, key: Id) {
     }
 }
 
-extern "C" fn ck_record_all_keys(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_record_all_keys(obj: Id, _sel: Sel) -> Id {
     if let Some(d) = unsafe { payload_ref::<CkRecordData>(obj) } {
         let keys: Vec<Id> = d.fields.keys().map(|k| nsstring_from_str(k)).collect();
         let arr = arr_from_slice(&keys);
@@ -1297,7 +1297,7 @@ extern "C" fn ck_record_all_keys(obj: Id, _sel: Sel) -> Id {
     arr_from_slice(&[])
 }
 
-extern "C" fn ck_query_init(obj: Id, _sel: Sel, rtype: Id, pred: Id) -> Id {
+extern "C-unwind" fn ck_query_init(obj: Id, _sel: Sel, rtype: Id, pred: Id) -> Id {
     if let Some(d) = unsafe { payload_mut_or_init::<CkQueryData>(obj) } {
         d.record_type = nsstring_to_string(rtype).unwrap_or_default();
         d.predicate = Held::new(pred);
@@ -1305,14 +1305,14 @@ extern "C" fn ck_query_init(obj: Id, _sel: Sel, rtype: Id, pred: Id) -> Id {
     obj
 }
 
-extern "C" fn ck_query_type(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ck_query_type(obj: Id, _sel: Sel) -> Id {
     let s = unsafe { payload_ref::<CkQueryData>(obj) }
         .map(|d| d.record_type.as_str())
         .unwrap_or("");
     nsstring_from_str(s)
 }
 
-extern "C" fn ck_query_set_sort(obj: Id, _sel: Sel, sorts: Id) {
+extern "C-unwind" fn ck_query_set_sort(obj: Id, _sel: Sel, sorts: Id) {
     if let Some(d) = unsafe { payload_mut_or_init::<CkQueryData>(obj) } {
         d.sort_descriptors = Held::new(sorts);
     }
@@ -1438,7 +1438,7 @@ fn ml_elem_size(dtype: isize) -> usize {
     }
 }
 
-extern "C" fn ml_array_init(obj: Id, _sel: Sel, shape_arr: Id, dtype: isize, _err: *mut Id) -> Id {
+extern "C-unwind" fn ml_array_init(obj: Id, _sel: Sel, shape_arr: Id, dtype: isize, _err: *mut Id) -> Id {
     let mut dims = Vec::new();
     for item in arr_to_vec(shape_arr) {
         dims.push((send(item, "integerValue", &[]) as isize).max(1));
@@ -1459,37 +1459,37 @@ extern "C" fn ml_array_init(obj: Id, _sel: Sel, shape_arr: Id, dtype: isize, _er
     obj
 }
 
-extern "C" fn ml_array_data_ptr(obj: Id, _sel: Sel) -> *mut c_void {
+extern "C-unwind" fn ml_array_data_ptr(obj: Id, _sel: Sel) -> *mut c_void {
     unsafe { payload_mut_or_init::<MlMultiArrayData>(obj) }
         .map(|d| d.bytes.as_mut_ptr() as *mut c_void)
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn ml_array_count(obj: Id, _sel: Sel) -> isize {
+extern "C-unwind" fn ml_array_count(obj: Id, _sel: Sel) -> isize {
     unsafe { payload_ref::<MlMultiArrayData>(obj) }
         .map(|d| d.shape.iter().copied().product::<isize>())
         .unwrap_or(0)
 }
 
-extern "C" fn ml_array_dtype(obj: Id, _sel: Sel) -> isize {
+extern "C-unwind" fn ml_array_dtype(obj: Id, _sel: Sel) -> isize {
     unsafe { payload_ref::<MlMultiArrayData>(obj) }.map(|d| d.data_type).unwrap_or(0x10020)
 }
 
-extern "C" fn ml_array_shape(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ml_array_shape(obj: Id, _sel: Sel) -> Id {
     let vals: Vec<Id> = unsafe { payload_ref::<MlMultiArrayData>(obj) }
         .map(|d| d.shape.iter().map(|&n| send(class("NSNumber"), "numberWithInteger:", &[n as usize])).collect())
         .unwrap_or_default();
     arr_from_slice(&vals)
 }
 
-extern "C" fn ml_array_strides(obj: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ml_array_strides(obj: Id, _sel: Sel) -> Id {
     let vals: Vec<Id> = unsafe { payload_ref::<MlMultiArrayData>(obj) }
         .map(|d| d.strides.iter().map(|&n| send(class("NSNumber"), "numberWithInteger:", &[n as usize])).collect())
         .unwrap_or_default();
     arr_from_slice(&vals)
 }
 
-extern "C" fn ml_all_compute_devices(_cls: Id, _sel: Sel) -> Id {
+extern "C-unwind" fn ml_all_compute_devices(_cls: Id, _sel: Sel) -> Id {
     let cpu = make_instance::<()>(payload::get_class("MLCPUComputeDevice"), ());
     let arr = arr_from_slice(&[cpu]);
     objc_release(cpu);

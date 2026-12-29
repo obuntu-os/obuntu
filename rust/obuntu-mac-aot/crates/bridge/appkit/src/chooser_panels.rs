@@ -312,7 +312,7 @@ extern "C-unwind" fn face_up(f: Id, _: Sel, _: Id) {
         tell(p);
     }
 }
-extern "C" fn flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn flipped(_: Id, _: Sel) -> bool {
     true
 }
 

@@ -110,6 +110,9 @@ impl Surface {
     /// Something was written; what is drawn from it is drawn again.
     pub fn was_written(&self) -> u64 {
         obuntu_abi_darwin::runloop::SURFACE_WRITES.fetch_add(1, Ordering::Release);
+        if !obuntu_abi_darwin::runloop::is_main_thread() {
+            obuntu_abi_darwin::runloop::cf_runloop_wake_up(obuntu_abi_darwin::runloop::cf_runloop_get_main());
+        }
         self.shared().writes.fetch_add(1, Ordering::AcqRel) + 1
     }
     pub fn is_in_use(&self) -> bool {
@@ -244,10 +247,10 @@ pub fn surface_class() -> *mut c_void {
 /// Above Core Foundation's own.
 const TYPE_ID: usize = 300;
 /// Room for all of a surface, with nothing in it.
-extern "C" fn surface_alloc(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn surface_alloc(c: Id, _: Sel) -> Id {
     class_createInstance(c as *const _, std::mem::size_of::<Surface>())
 }
-extern "C" fn surface_dealloc(o: Id, sel: Sel) {
+extern "C-unwind" fn surface_dealloc(o: Id, sel: Sel) {
     let s = unsafe { &mut *(o as *mut Surface) };
     if !s.at.is_null() {
         unsafe {
@@ -259,10 +262,10 @@ extern "C" fn surface_dealloc(o: Id, sel: Sel) {
     let values = std::mem::take(s.values.get_mut().unwrap_or_else(|e| e.into_inner()));
     obuntu_abi_objc::dispatch::objc_release(values as Id);
     let root = class_getMethodImplementation(objc_getClass(c"NSObject".as_ptr()), sel);
-    let root: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(root) };
+    let root: extern "C-unwind" fn(Id, Sel) = unsafe { std::mem::transmute(root) };
     root(o, sel);
 }
-extern "C" fn surface_init(o: Id, _: Sel, properties: Id) -> Id {
+extern "C-unwind" fn surface_init(o: Id, _: Sel, properties: Id) -> Id {
     // Made whole at once; what `alloc` gave has nothing in it.
     obuntu_abi_objc::dispatch::objc_release(o);
     iosurface_create(properties)
@@ -514,76 +517,76 @@ pub extern "C" fn iosurface_lookup_from_mach_port(port: u32) -> *mut c_void {
 
 // ---------------------------------------------------------------- Messages
 
-extern "C" fn m_width(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_width(s: S, _: Sel) -> usize {
     iosurface_get_width(s)
 }
-extern "C" fn m_height(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_height(s: S, _: Sel) -> usize {
     iosurface_get_height(s)
 }
-extern "C" fn m_row(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_row(s: S, _: Sel) -> usize {
     iosurface_get_bytes_per_row(s)
 }
-extern "C" fn m_element(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_element(s: S, _: Sel) -> usize {
     iosurface_get_bytes_per_element(s)
 }
-extern "C" fn m_size(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_size(s: S, _: Sel) -> usize {
     iosurface_get_alloc_size(s)
 }
-extern "C" fn m_format(s: S, _: Sel) -> u32 {
+extern "C-unwind" fn m_format(s: S, _: Sel) -> u32 {
     iosurface_get_pixel_format(s)
 }
-extern "C" fn m_base(s: Id, _: Sel) -> Id {
+extern "C-unwind" fn m_base(s: Id, _: Sel) -> Id {
     iosurface_get_base_address(s)
 }
-extern "C" fn m_planes(s: S, _: Sel) -> usize {
+extern "C-unwind" fn m_planes(s: S, _: Sel) -> usize {
     iosurface_get_plane_count(s)
 }
-extern "C" fn m_id(s: S, _: Sel) -> u32 {
+extern "C-unwind" fn m_id(s: S, _: Sel) -> u32 {
     iosurface_get_id(s)
 }
-extern "C" fn m_seed(s: S, _: Sel) -> u32 {
+extern "C-unwind" fn m_seed(s: S, _: Sel) -> u32 {
     iosurface_get_seed(s)
 }
-extern "C" fn m_plane_width(s: S, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn m_plane_width(s: S, _: Sel, i: usize) -> usize {
     iosurface_get_width_of_plane(s, i)
 }
-extern "C" fn m_plane_height(s: S, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn m_plane_height(s: S, _: Sel, i: usize) -> usize {
     iosurface_get_height_of_plane(s, i)
 }
-extern "C" fn m_plane_row(s: S, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn m_plane_row(s: S, _: Sel, i: usize) -> usize {
     iosurface_get_bytes_per_row_of_plane(s, i)
 }
-extern "C" fn m_plane_element(s: S, _: Sel, i: usize) -> usize {
+extern "C-unwind" fn m_plane_element(s: S, _: Sel, i: usize) -> usize {
     iosurface_get_bytes_per_element_of_plane(s, i)
 }
-extern "C" fn m_plane_base(s: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn m_plane_base(s: Id, _: Sel, i: usize) -> Id {
     iosurface_get_base_address_of_plane(s, i)
 }
-extern "C" fn m_lock(s: Id, _: Sel, options: u32, seed: *mut u32) -> i32 {
+extern "C-unwind" fn m_lock(s: Id, _: Sel, options: u32, seed: *mut u32) -> i32 {
     iosurface_lock(s, options, seed)
 }
-extern "C" fn m_unlock(s: Id, _: Sel, options: u32, seed: *mut u32) -> i32 {
+extern "C-unwind" fn m_unlock(s: Id, _: Sel, options: u32, seed: *mut u32) -> i32 {
     iosurface_unlock(s, options, seed)
 }
-extern "C" fn m_set_value(s: S, _: Sel, value: S, key: S) {
+extern "C-unwind" fn m_set_value(s: S, _: Sel, value: S, key: S) {
     iosurface_set_value(s, key, value);
 }
-extern "C" fn m_value(s: S, _: Sel, key: S) -> Id {
+extern "C-unwind" fn m_value(s: S, _: Sel, key: S) -> Id {
     objc_autorelease(iosurface_copy_value(s, key))
 }
-extern "C" fn m_remove_value(s: S, _: Sel, key: S) {
+extern "C-unwind" fn m_remove_value(s: S, _: Sel, key: S) {
     iosurface_remove_value(s, key);
 }
-extern "C" fn m_values(s: S, _: Sel) -> Id {
+extern "C-unwind" fn m_values(s: S, _: Sel) -> Id {
     objc_autorelease(iosurface_copy_all_values(s))
 }
-extern "C" fn m_use(s: S, _: Sel) {
+extern "C-unwind" fn m_use(s: S, _: Sel) {
     iosurface_increment_use_count(s);
 }
-extern "C" fn m_end_use(s: S, _: Sel) {
+extern "C-unwind" fn m_end_use(s: S, _: Sel) {
     iosurface_decrement_use_count(s);
 }
-extern "C" fn m_in_use(s: S, _: Sel) -> bool {
+extern "C-unwind" fn m_in_use(s: S, _: Sel) -> bool {
     iosurface_is_in_use(s)
 }
 

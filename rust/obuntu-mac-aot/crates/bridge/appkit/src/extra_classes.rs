@@ -221,14 +221,21 @@ pub(crate) fn wc_mark_window_loaded(wc: usize, loaded: bool) {
     st.wc_state.entry(wc).or_default().window_loaded = loaded;
 }
 
-extern "C" fn vc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if obj.is_null() {
+        return std::ptr::null_mut();
+    }
+    objc_msgSend(obj, intern_sel("initWithNibName:bundle:"), 0, 0, 0, 0)
+}
+
+extern "C-unwind" fn vc_init_coder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !obj.is_null() {
         extra().lock().unwrap().vc_state.entry(obj as usize).or_default();
     }
     obj
 }
 
-extern "C" fn vc_init_nib(obj: *mut c_void, _: *const c_char, nib_name: usize, bundle: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_init_nib(obj: *mut c_void, _: *const c_char, nib_name: usize, bundle: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -240,7 +247,7 @@ extern "C" fn vc_init_nib(obj: *mut c_void, _: *const c_char, nib_name: usize, b
     obj
 }
 
-extern "C" fn vc_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let name = extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.nib_name.clone()).unwrap_or_default();
     if name.is_empty() {
         return std::ptr::null_mut();
@@ -249,33 +256,33 @@ extern "C" fn vc_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     nsstring_from_str(&name)
 }
 
-extern "C" fn vc_nib_bundle(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_nib_bundle(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.nib_bundle).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_storyboard(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_storyboard(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.storyboard).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_set_storyboard(obj: *mut c_void, _: *const c_char, sb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_set_storyboard(obj: *mut c_void, _: *const c_char, sb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.entry(obj as usize).or_default().storyboard = sb;
     std::ptr::null_mut()
 }
 
-extern "C" fn vc_represented_object(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_represented_object(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.represented_object).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_set_represented_object(obj: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_set_represented_object(obj: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.entry(obj as usize).or_default().represented_object = rep;
     std::ptr::null_mut()
 }
 
-extern "C" fn vc_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.parent).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_children(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_children(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let kids: Vec<*mut c_void> = extra()
         .lock()
         .unwrap()
@@ -287,40 +294,98 @@ extern "C" fn vc_children(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     nsarray_from_vec(kids)
 }
 
-extern "C" fn vc_add_child(obj: *mut c_void, _: *const c_char, child: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    if child == 0 {
-        return std::ptr::null_mut();
+/// Makes a controller a child of another, which holds on to it, at a place among the others.
+fn put_child(obj: *mut c_void, child: usize, at: usize) {
+    if child == 0 || child == obj as usize {
+        return;
     }
-    let mut st = extra().lock().unwrap();
-    let entry = st.vc_state.entry(obj as usize).or_default();
-    if !entry.children.contains(&child) {
-        entry.children.push(child);
+    retain_objc(child);
+    let before = {
+        let mut st = extra().lock().unwrap();
+        let before = std::mem::replace(&mut st.vc_state.entry(child).or_default().parent, obj as usize);
+        let had = st.vc_state.get_mut(&before).is_some_and(|p| {
+            let n = p.children.len();
+            p.children.retain(|&c| c != child);
+            p.children.len() != n
+        });
+        let children = &mut st.vc_state.entry(obj as usize).or_default().children;
+        children.insert(at.min(children.len()), child);
+        had
+    };
+    if before {
+        release_objc(child);
     }
-    st.vc_state.entry(child).or_default().parent = obj as usize;
-    std::ptr::null_mut()
 }
-
-extern "C" fn vc_remove_from_parent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    let mut st = extra().lock().unwrap();
-    let parent = st.vc_state.get_mut(&(obj as usize)).map(|v| {
-        let p = v.parent;
-        v.parent = 0;
-        p
-    }).unwrap_or(0);
-    if parent != 0 {
-        if let Some(pv) = st.vc_state.get_mut(&parent) {
-            pv.children.retain(|&c| c != obj as usize);
+extern "C-unwind" fn vc_add_child(obj: *mut c_void, _: *const c_char, child: usize) {
+    put_child(obj, child, usize::MAX);
+}
+extern "C-unwind" fn vc_insert_child(obj: *mut c_void, _: *const c_char, child: usize, at: usize) {
+    put_child(obj, child, at);
+}
+extern "C-unwind" fn vc_remove_child_at(obj: *mut c_void, _: *const c_char, at: usize) {
+    let child = extra().lock().unwrap().vc_state.get(&(obj as usize)).and_then(|v| v.children.get(at).copied());
+    if let Some(c) = child {
+        objc_msgSend(c as *mut c_void, intern_sel("removeFromParentViewController"), 0, 0, 0, 0);
+    }
+}
+extern "C-unwind" fn vc_set_children(obj: *mut c_void, _: *const c_char, all: *mut c_void) {
+    use obuntu_abi_foundation::support::{list, send, Held};
+    let new: Vec<Held> = list(all).into_iter().map(Held::new).collect();
+    for c in list(send(obj, "childViewControllers", &[])) {
+        if !new.iter().any(|n| n.get() == c) {
+            send(c, "removeFromParentViewController", &[]);
         }
     }
-    std::ptr::null_mut()
+    for c in &new {
+        send(obj, "addChildViewController:", &[c.get() as usize]);
+    }
+}
+extern "C-unwind" fn vc_remove_from_parent(obj: *mut c_void, _: *const c_char) {
+    let held = {
+        let mut st = extra().lock().unwrap();
+        let parent = st.vc_state.get_mut(&(obj as usize)).map_or(0, |v| std::mem::take(&mut v.parent));
+        st.vc_state.get_mut(&parent).is_some_and(|p| {
+            let n = p.children.len();
+            p.children.retain(|&c| c != obj as usize);
+            p.children.len() != n
+        })
+    };
+    if held {
+        release_objc(obj as usize);
+    }
+}
+/// A controller is gone: so is what it held, and what was known of it.
+extern "C-unwind" fn vc_destruct(obj: *mut c_void, _: *const c_char) {
+    let gone = {
+        let mut st = extra().lock().unwrap();
+        let Some(v) = st.vc_state.remove(&(obj as usize)) else { return };
+        for c in &v.children {
+            if let Some(c) = st.vc_state.get_mut(c) {
+                c.parent = 0;
+            }
+        }
+        v
+    };
+    gone.children.into_iter().for_each(release_objc);
+    release_objc(gone.view);
+}
+extern "C-unwind" fn wc_destruct(obj: *mut c_void, _: *const c_char) {
+    let Some(w) = extra().lock().unwrap().wc_state.remove(&(obj as usize)) else { return };
+    if w.window != 0 {
+        let win = w.window as *mut c_void;
+        if objc_msgSend(win, intern_sel("windowController"), 0, 0, 0, 0) == obj {
+            objc_msgSend(win, intern_sel("setWindowController:"), 0, 0, 0, 0);
+        }
+        release_objc(w.window);
+    }
 }
 
-extern "C" fn vc_is_view_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_is_view_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let loaded = extra().lock().unwrap().vc_state.get(&(obj as usize)).is_some_and(|v| v.view_loaded && v.view != 0);
     usize::from(loaded) as *mut c_void
 }
 
-extern "C" fn vc_view_if_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_view_if_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra()
         .lock()
         .unwrap()
@@ -331,7 +396,7 @@ extern "C" fn vc_view_if_loaded(obj: *mut c_void, _: *const c_char, _: usize, _:
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_load_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_load_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -395,14 +460,14 @@ extern "C" fn vc_load_view(obj: *mut c_void, _: *const c_char, _: usize, _: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn vc_load_view_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_load_view_if_needed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !obj.is_null() {
         let _ = objc_msgSend(obj, intern_sel("view"), 0, 0, 0, 0);
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn vc_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -431,7 +496,7 @@ extern "C" fn vc_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _:
     extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.view).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn vc_set_view(obj: *mut c_void, _: *const c_char, view: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_set_view(obj: *mut c_void, _: *const c_char, view: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(view);
     let old = {
         let mut st = extra().lock().unwrap();
@@ -447,30 +512,41 @@ extern "C" fn vc_set_view(obj: *mut c_void, _: *const c_char, view: usize, _: us
     std::ptr::null_mut()
 }
 
-extern "C" fn vc_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let t = extra().lock().unwrap().vc_state.get(&(obj as usize)).map(|v| v.title.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&t)
 }
 
-extern "C" fn vc_set_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vc_set_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = extract_string(t as *const c_void);
     extra().lock().unwrap().vc_state.entry(obj as usize).or_default().title = s;
     std::ptr::null_mut()
 }
 
-extern "C" fn noop_method(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn noop_method(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn panel_can_become_main(_: *mut c_void, _: *const c_char) -> bool {
+    false
+}
+
+extern "C-unwind" fn wc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if obj.is_null() {
+        return std::ptr::null_mut();
+    }
+    objc_msgSend(obj, intern_sel("initWithWindow:"), 0, 0, 0, 0)
+}
+
+extern "C-unwind" fn wc_init_coder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !obj.is_null() {
         extra().lock().unwrap().wc_state.entry(obj as usize).or_default();
     }
     obj
 }
 
-extern "C" fn wc_init_window(obj: *mut c_void, _: *const c_char, win: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_init_window(obj: *mut c_void, _: *const c_char, win: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -491,7 +567,7 @@ extern "C" fn wc_init_window(obj: *mut c_void, _: *const c_char, win: usize, _: 
     obj
 }
 
-extern "C" fn wc_init_window_nib_name(obj: *mut c_void, _: *const c_char, nib_name: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_init_window_nib_name(obj: *mut c_void, _: *const c_char, nib_name: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -503,7 +579,7 @@ extern "C" fn wc_init_window_nib_name(obj: *mut c_void, _: *const c_char, nib_na
     obj
 }
 
-extern "C" fn wc_init_window_nib_name_owner(obj: *mut c_void, _: *const c_char, nib_name: usize, owner: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_init_window_nib_name_owner(obj: *mut c_void, _: *const c_char, nib_name: usize, owner: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -515,7 +591,7 @@ extern "C" fn wc_init_window_nib_name_owner(obj: *mut c_void, _: *const c_char, 
     obj
 }
 
-extern "C" fn wc_window_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_window_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let name = extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.window_nib_name.clone()).unwrap_or_default();
     if name.is_empty() {
         return std::ptr::null_mut();
@@ -524,35 +600,35 @@ extern "C" fn wc_window_nib_name(obj: *mut c_void, _: *const c_char, _: usize, _
     nsstring_from_str(&name)
 }
 
-extern "C" fn wc_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let owner = extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.owner).unwrap_or(0);
     if owner != 0 { owner as *mut c_void } else { obj }
 }
 
-extern "C" fn wc_storyboard(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_storyboard(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.storyboard).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn wc_set_storyboard(obj: *mut c_void, _: *const c_char, sb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_set_storyboard(obj: *mut c_void, _: *const c_char, sb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().wc_state.entry(obj as usize).or_default().storyboard = sb;
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_document(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_document(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.document).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn wc_set_document(obj: *mut c_void, _: *const c_char, doc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_set_document(obj: *mut c_void, _: *const c_char, doc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().wc_state.entry(obj as usize).or_default().document = doc;
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_is_window_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_is_window_loaded(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let loaded = extra().lock().unwrap().wc_state.get(&(obj as usize)).is_some_and(|w| w.window_loaded && w.window != 0);
     usize::from(loaded) as *mut c_void
 }
 
-extern "C" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -576,6 +652,7 @@ extern "C" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: us
         return std::ptr::null_mut();
     }
     objc_msgSend(obj, intern_sel("windowWillLoad"), 0, 0, 0, 0);
+    crate::documents::window_loads(obj, false);
     if existing_win == 0 {
         let mut loaded_from_nib = false;
         if !nib_name.is_empty() {
@@ -612,11 +689,12 @@ extern "C" fn wc_load_window(obj: *mut c_void, _: *const c_char, _: usize, _: us
         entry.window_loaded = true;
         entry.loading = false;
     }
+    crate::documents::window_loads(obj, true);
     objc_msgSend(obj, intern_sel("windowDidLoad"), 0, 0, 0, 0);
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -633,7 +711,7 @@ extern "C" fn wc_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, 
     extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.window).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn wc_set_window(obj: *mut c_void, _: *const c_char, win: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_set_window(obj: *mut c_void, _: *const c_char, win: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(win);
     let (old_win, pending_cvc) = {
         let mut st = extra().lock().unwrap();
@@ -658,7 +736,7 @@ extern "C" fn wc_set_window(obj: *mut c_void, _: *const c_char, win: usize, _: u
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_content_view_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_content_view_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let (win, cvc) = extra()
         .lock()
         .unwrap()
@@ -675,7 +753,7 @@ extern "C" fn wc_content_view_controller(obj: *mut c_void, _: *const c_char, _: 
     cvc as *mut c_void
 }
 
-extern "C" fn wc_set_content_view_controller(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_set_content_view_controller(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let win = {
         let mut st = extra().lock().unwrap();
         let entry = st.wc_state.entry(obj as usize).or_default();
@@ -688,7 +766,7 @@ extern "C" fn wc_set_content_view_controller(obj: *mut c_void, _: *const c_char,
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_show_window(obj: *mut c_void, _: *const c_char, sender: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_show_window(obj: *mut c_void, _: *const c_char, sender: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let win = objc_msgSend(obj, intern_sel("window"), 0, 0, 0, 0);
     if !win.is_null() {
         let cvc = objc_msgSend(win, intern_sel("contentViewController"), 0, 0, 0, 0);
@@ -703,7 +781,7 @@ extern "C" fn wc_show_window(obj: *mut c_void, _: *const c_char, sender: usize, 
     std::ptr::null_mut()
 }
 
-extern "C" fn wc_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn wc_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let win = extra().lock().unwrap().wc_state.get(&(obj as usize)).map(|w| w.window).unwrap_or(0);
     if win != 0 {
         objc_msgSend(win as *mut c_void, intern_sel("close"), 0, 0, 0, 0);
@@ -732,13 +810,13 @@ fn display_of(screen: *mut c_void) -> Display {
     all.swap_remove(i)
 }
 
-extern "C" fn screen_main(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_main(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     screen_for(main_display().id)
 }
-extern "C" fn screen_screens(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_screens(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     nsarray_from_vec(displays().iter().map(|d| screen_for(d.id)).collect())
 }
-extern "C" fn screen_backing_scale_factor(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn screen_backing_scale_factor(obj: *mut c_void, _: *const c_char) -> f64 {
     display_of(obj).backing_scale() as f64
 }
 /// Cocoa measures up from the bottom-left corner of the main display.
@@ -747,10 +825,10 @@ pub(crate) fn screen_frame_rect(obj: *mut c_void) -> CGRect {
     let main = main_display();
     CGRect::new(d.x as f64, main.height as f64 - (d.y as f64 + d.height as f64), d.width as f64, d.height as f64)
 }
-extern "C" fn screen_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn screen_frame(obj: *mut c_void, _: *const c_char) -> CGRect {
     screen_frame_rect(obj)
 }
-extern "C" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     init_foundation_classes();
     let d = display_of(obj);
     let size = |w: f64, h: f64| {
@@ -768,7 +846,7 @@ extern "C" fn screen_device_description(obj: *mut c_void, _: *const c_char, _: u
         (nsstring_from_str("NSDeviceResolution"), size(dpi, dpi)),
     ])
 }
-extern "C" fn screen_color_space(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_color_space(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"NSColorSpace\0".as_ptr() as *const c_char);
     if cls.is_null() {
         return std::ptr::null_mut();
@@ -776,21 +854,21 @@ extern "C" fn screen_color_space(_: *mut c_void, _: *const c_char, _: usize, _: 
     let cs = objc_msgSend(cls as *mut c_void, intern_sel("sRGBColorSpace"), 0, 0, 0, 0);
     if cs.is_null() { class_createInstance(cls, 0) } else { cs }
 }
-extern "C" fn screen_refresh_interval(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn screen_refresh_interval(obj: *mut c_void, _: *const c_char) -> f64 {
     1.0 / display_of(obj).refresh_hz
 }
-extern "C" fn screen_max_fps(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_max_fps(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     display_of(obj).refresh_hz.round() as usize as *mut c_void
 }
-extern "C" fn screen_edr_one(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn screen_edr_one(_: *mut c_void, _: *const c_char) -> f64 {
     1.0
 }
-extern "C" fn screen_localized_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn screen_localized_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     init_foundation_classes();
     let d = display_of(obj);
     nsstring_from_str(if d.is_built_in() || d.description.is_empty() { "Built-in Display" } else { &d.description })
 }
-pub(crate) extern "C" fn create_display_link_for_target_selector(
+pub(crate) extern "C-unwind" fn create_display_link_for_target_selector(
     _obj: *mut c_void,
     _sel: *const c_char,
     target: usize,
@@ -815,15 +893,15 @@ pub(crate) extern "C" fn create_display_link_for_target_selector(
 
 // --- NSEvent ---
 
-extern "C" fn event_zero_u(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn event_zero_u(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
-extern "C" fn event_zero_f64(_: *mut c_void, _: *const c_char) -> f64 { 0.0 }
-extern "C" fn event_zero_pt(_: *mut c_void, _: *const c_char) -> CGPoint { CGPoint::default() }
-extern "C" fn event_chars(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn event_zero_f64(_: *mut c_void, _: *const c_char) -> f64 { 0.0 }
+extern "C-unwind" fn event_zero_pt(_: *mut c_void, _: *const c_char) -> CGPoint { CGPoint::default() }
+extern "C-unwind" fn event_chars(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     nsstring_from_str("")
 }
-extern "C" fn event_add_local_monitor(_: *mut c_void, _: *const c_char, mask: usize, handler: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn event_add_local_monitor(_: *mut c_void, _: *const c_char, mask: usize, handler: usize, _: usize, _: usize) -> *mut c_void {
     let ns_obj = objc_getClass(b"NSObject\0".as_ptr() as *const c_char);
     let token = class_createInstance(ns_obj, 0);
     if !token.is_null() {
@@ -831,23 +909,23 @@ extern "C" fn event_add_local_monitor(_: *mut c_void, _: *const c_char, mask: us
     }
     token
 }
-extern "C" fn event_remove_monitor(_: *mut c_void, _: *const c_char, token: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn event_remove_monitor(_: *mut c_void, _: *const c_char, token: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().event_monitors.remove(&token);
     std::ptr::null_mut()
 }
 
 // --- NSWorkspace ---
 
-extern "C" fn ws_shared(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ws_shared(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     singleton(&SHARED_WORKSPACE, b"NSWorkspace\0")
 }
-extern "C" fn ws_notif_center(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ws_notif_center(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"NSNotificationCenter\0".as_ptr() as *const c_char);
     if cls.is_null() { std::ptr::null_mut() } else { objc_msgSend(cls as *mut c_void, intern_sel("defaultCenter"), 0, 0, 0, 0) }
 }
 // --- NSTrackingArea / NSCursor ---
 
-extern "C" fn ta_init(obj: *mut c_void, _: *const c_char, opts: usize, owner: usize, info: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ta_init(obj: *mut c_void, _: *const c_char, opts: usize, owner: usize, info: usize, _: usize) -> *mut c_void {
     let r = obuntu_abi_objc::dispatch::msg_rect_arg();
     let rect = CGRect::new(r[0], r[1], r[2], r[3]);
     extra().lock().unwrap().tracking_areas.insert(obj as usize, (rect, opts, owner, info));
@@ -856,25 +934,25 @@ extern "C" fn ta_init(obj: *mut c_void, _: *const c_char, opts: usize, owner: us
 pub fn tracking_area_rect(area: usize) -> CGRect {
     extra().lock().unwrap().tracking_areas.get(&area).map_or(CGRect::new(0.0, 0.0, 0.0, 0.0), |v| v.0)
 }
-extern "C" fn ta_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn ta_rect(obj: *mut c_void, _: *const c_char) -> CGRect {
     tracking_area_rect(obj as usize)
 }
-extern "C" fn ta_user_info(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ta_user_info(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map_or(0, |v| v.3) as *mut c_void
 }
-extern "C" fn ta_options(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ta_options(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map(|v| v.1).unwrap_or(0) as *mut c_void
 }
-extern "C" fn ta_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ta_owner(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().tracking_areas.get(&(obj as usize)).map(|v| v.2).unwrap_or(0) as *mut c_void
 }
 
 // --- NSGraphicsContext ---
 
-extern "C" fn gfx_with_cg(cls: *mut c_void, _: *const c_char, cg: usize, flipped: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_with_cg(cls: *mut c_void, _: *const c_char, cg: usize, flipped: usize, _: usize, _: usize) -> *mut c_void {
     new_gfx(cls, cg, flipped & 0xff != 0)
 }
-extern "C" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     // Drawing goes straight into the representation's own bitmap.
     let data = objc_msgSend(rep as *mut c_void, intern_sel("bitmapData"), 0, 0, 0, 0) as *mut u8;
     let row = objc_msgSend(rep as *mut c_void, intern_sel("bytesPerRow"), 0, 0, 0, 0) as usize;
@@ -887,28 +965,28 @@ extern "C" fn gfx_with_bitmap_rep(cls: *mut c_void, _: *const c_char, rep: usize
     obuntu_abi_foundation::props::store(g, "representation", obuntu_abi_foundation::props::Kind::Strong, rep as u64);
     g
 }
-extern "C" fn gfx_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_current(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     CURRENT_GFX_CONTEXT.get() as *mut c_void
 }
-extern "C" fn gfx_set_current(_: *mut c_void, _: *const c_char, ctx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_set_current(_: *mut c_void, _: *const c_char, ctx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     // The current one is kept while it is that.
     obuntu_abi_objc::dispatch::objc_retain(ctx as *mut c_void);
     let before = CURRENT_GFX_CONTEXT.replace(ctx);
     obuntu_abi_objc::dispatch::objc_autorelease(before as *mut c_void);
     std::ptr::null_mut()
 }
-extern "C" fn gfx_cg_context(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_cg_context(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     gfx_cg(obj)
 }
-extern "C" fn gfx_is_flipped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_is_flipped(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     obuntu_abi_foundation::props::load(obj, "flipped") as *mut c_void
 }
-extern "C" fn gfx_save_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_save_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cg = current_graphics_cg_context();
     if !cg.is_null() { unsafe { (&mut *(cg as *mut CGContext)).save_gstate(); } }
     std::ptr::null_mut()
 }
-extern "C" fn gfx_restore_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn gfx_restore_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cg = current_graphics_cg_context();
     if !cg.is_null() { unsafe { (&mut *(cg as *mut CGContext)).restore_gstate(); } }
     std::ptr::null_mut()
@@ -916,29 +994,29 @@ extern "C" fn gfx_restore_state(_: *mut c_void, _: *const c_char, _: usize, _: u
 
 // --- NSPopover / NSStatusBar / NSStatusItem ---
 
-extern "C" fn popover_set_vc(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn popover_set_vc(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().popover_state.entry(obj as usize).or_insert((0, 0, false)).0 = vc;
     std::ptr::null_mut()
 }
-extern "C" fn popover_vc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn popover_vc(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().popover_state.get(&(obj as usize)).map(|v| v.0).unwrap_or(0) as *mut c_void
 }
-extern "C" fn popover_show(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn popover_show(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().popover_state.entry(obj as usize).or_insert((0, 0, false)).2 = true;
     std::ptr::null_mut()
 }
-extern "C" fn popover_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn popover_close(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().popover_state.entry(obj as usize).or_insert((0, 0, false)).2 = false;
     std::ptr::null_mut()
 }
-extern "C" fn popover_is_shown(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn popover_is_shown(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().popover_state.get(&(obj as usize)).map(|v| v.2 as usize).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn status_bar_system(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_bar_system(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     singleton(&SYSTEM_STATUS_BAR, b"NSStatusBar\0")
 }
-extern "C" fn status_bar_new_item(_: *mut c_void, _: *const c_char, len_bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_bar_new_item(_: *mut c_void, _: *const c_char, len_bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"NSStatusItem\0".as_ptr() as *const c_char);
     let item = class_createInstance(cls, 0);
     let btn_cls = objc_getClass(b"NSButton\0".as_ptr() as *const c_char);
@@ -950,27 +1028,27 @@ extern "C" fn status_bar_new_item(_: *mut c_void, _: *const c_char, len_bits: us
 /// Height of the system menu/status bar in points.
 pub const SYSTEM_STATUS_BAR_THICKNESS: f64 = 24.0;
 
-extern "C" fn status_bar_thickness(_: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn status_bar_thickness(_: *mut c_void, _: *const c_char) -> f64 {
     SYSTEM_STATUS_BAR_THICKNESS
 }
-extern "C" fn status_item_button(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_item_button(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.0).unwrap_or(0) as *mut c_void
 }
-extern "C" fn status_item_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_item_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.1).unwrap_or(0) as *mut c_void
 }
-extern "C" fn status_item_set_menu(obj: *mut c_void, _: *const c_char, m: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_item_set_menu(obj: *mut c_void, _: *const c_char, m: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.entry(obj as usize).or_insert((0, 0, -1.0, true)).1 = m;
     std::ptr::null_mut()
 }
-extern "C" fn status_bar_remove_item(_: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_bar_remove_item(_: *mut c_void, _: *const c_char, item: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.remove(&item);
     std::ptr::null_mut()
 }
-extern "C" fn status_item_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_item_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.get(&(obj as usize)).map(|v| v.3 as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn status_item_set_visible(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn status_item_set_visible(obj: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     extra().lock().unwrap().status_items.entry(obj as usize).or_insert((0, 0, -1.0, true)).3 = v != 0;
     std::ptr::null_mut()
 }
@@ -985,7 +1063,7 @@ pub fn register_extra_classes(
 
     let view_controller = reg_class("NSViewController", responder);
     add_method(view_controller, "init", vc_init as *const c_void);
-    add_method(view_controller, "initWithCoder:", vc_init as *const c_void);
+    add_method(view_controller, "initWithCoder:", vc_init_coder as *const c_void);
     add_method(view_controller, "initWithNibName:bundle:", vc_init_nib as *const c_void);
     add_method(view_controller, "nibName", vc_nib_name as *const c_void);
     add_method(view_controller, "nibBundle", vc_nib_bundle as *const c_void);
@@ -996,6 +1074,10 @@ pub fn register_extra_classes(
     add_method(view_controller, "parentViewController", vc_parent as *const c_void);
     add_method(view_controller, "childViewControllers", vc_children as *const c_void);
     add_method(view_controller, "addChildViewController:", vc_add_child as *const c_void);
+    add_method(view_controller, "insertChildViewController:atIndex:", vc_insert_child as *const c_void);
+    add_method(view_controller, "removeChildViewControllerAtIndex:", vc_remove_child_at as *const c_void);
+    add_method(view_controller, "setChildViewControllers:", vc_set_children as *const c_void);
+    add_method(view_controller, ".cxx_destruct", vc_destruct as *const c_void);
     add_method(view_controller, "removeFromParentViewController", vc_remove_from_parent as *const c_void);
     add_method(view_controller, "isViewLoaded", vc_is_view_loaded as *const c_void);
     add_method(view_controller, "viewIfLoaded", vc_view_if_loaded as *const c_void);
@@ -1014,8 +1096,9 @@ pub fn register_extra_classes(
     add_method(view_controller, "setTitle:", vc_set_title as *const c_void);
 
     let window_controller = reg_class("NSWindowController", responder);
+    add_method(window_controller, ".cxx_destruct", wc_destruct as *const c_void);
     add_method(window_controller, "init", wc_init as *const c_void);
-    add_method(window_controller, "initWithCoder:", wc_init as *const c_void);
+    add_method(window_controller, "initWithCoder:", wc_init_coder as *const c_void);
     add_method(window_controller, "initWithWindow:", wc_init_window as *const c_void);
     add_method(window_controller, "initWithWindowNibName:", wc_init_window_nib_name as *const c_void);
     add_method(window_controller, "initWithWindowNibName:owner:", wc_init_window_nib_name_owner as *const c_void);
@@ -1095,6 +1178,7 @@ pub fn register_extra_classes(
     let appearance = objc_getClass(c"NSAppearance".as_ptr());
 
     let panel = reg_class("NSPanel", ns_window);
+    add_method(panel, "canBecomeMainWindow", panel_can_become_main as *const c_void);
     use obuntu_abi_foundation::props::{property, Kind};
     for key in ["becomesKeyOnlyIfNeeded", "worksWhenModal"] {
         property(panel, key, Kind::Int, None, 0);
@@ -1171,10 +1255,10 @@ pub fn register_extra_classes(
         props::property(glass_view as *mut ObjcClass, "style", Kind::Int, None, 0);
     }
 
-    extern "C" fn sound_beep(_self: *mut c_void, _cmd: *const std::ffi::c_char) {
+    extern "C-unwind" fn sound_beep(_self: *mut c_void, _cmd: *const std::ffi::c_char) {
         beep();
     }
-    extern "C" fn sound_named(_cls: *mut c_void, _cmd: *const std::ffi::c_char, name: *mut c_void) -> *mut c_void {
+    extern "C-unwind" fn sound_named(_cls: *mut c_void, _cmd: *const std::ffi::c_char, name: *mut c_void) -> *mut c_void {
         let cls = objc_getClass(c"NSSound".as_ptr()) as *mut c_void;
         let obj = objc_msgSend(cls, intern_sel("alloc"), 0, 0, 0, 0);
         let obj = objc_msgSend(obj, intern_sel("init"), 0, 0, 0, 0);
@@ -1183,11 +1267,11 @@ pub fn register_extra_classes(
         }
         obj
     }
-    extern "C" fn sound_play(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
+    extern "C-unwind" fn sound_play(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
         beep();
         1
     }
-    extern "C" fn sound_stop(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
+    extern "C-unwind" fn sound_stop(_self: *mut c_void, _cmd: *const std::ffi::c_char) -> u8 {
         1
     }
     let ns_sound = reg_class("NSSound", ns_obj);
@@ -1232,4 +1316,78 @@ pub fn register_extra_classes(
         ("NSStatusItem", status_item),
         ("NSRunningApplication", running_app),
     ]
+}
+
+#[cfg(test)]
+mod init_forwarding_tests {
+    use super::*;
+    use obuntu_abi_objc::runtime::{class_addMethod, objc_allocateClassPair, objc_registerClassPair};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn vc_and_wc_init_forward_to_designated_initializers() {
+        let _ = crate::init_appkit_classes();
+
+        static VC_NIB_CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C-unwind" fn sub_vc_init_nib(
+            obj: *mut c_void,
+            _: *const c_char,
+            nib: usize,
+            bundle: usize,
+            _: usize,
+            _: usize,
+        ) -> *mut c_void {
+            assert_eq!(nib, 0);
+            assert_eq!(bundle, 0);
+            VC_NIB_CALLS.fetch_add(1, Ordering::Relaxed);
+            vc_init_nib(obj, std::ptr::null(), nib, bundle, 0, 0)
+        }
+        let vc_base = objc_getClass(b"NSViewController\0".as_ptr() as *const c_char);
+        let vc_sub = objc_allocateClassPair(vc_base, c"ObuntuTestInitFwdVC".as_ptr(), 0);
+        class_addMethod(vc_sub, intern_sel("initWithNibName:bundle:"), sub_vc_init_nib as *const c_void, std::ptr::null());
+        objc_registerClassPair(vc_sub);
+
+        let a = objc_msgSend(vc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let vc = objc_msgSend(a, intern_sel("init"), 0, 0, 0, 0);
+        assert!(!vc.is_null());
+        assert_eq!(VC_NIB_CALLS.load(Ordering::Relaxed), 1);
+
+        // initWithCoder: is a separate designated initializer and must not call initWithNibName:bundle:.
+        let b = objc_msgSend(vc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let vc_coder = objc_msgSend(b, intern_sel("initWithCoder:"), 0, 0, 0, 0);
+        assert!(!vc_coder.is_null());
+        assert_eq!(VC_NIB_CALLS.load(Ordering::Relaxed), 1);
+
+        static WC_WIN_CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C-unwind" fn sub_wc_init_win(
+            obj: *mut c_void,
+            _: *const c_char,
+            win: usize,
+            _: usize,
+            _: usize,
+            _: usize,
+        ) -> *mut c_void {
+            assert_eq!(win, 0);
+            WC_WIN_CALLS.fetch_add(1, Ordering::Relaxed);
+            wc_init_window(obj, std::ptr::null(), win, 0, 0, 0)
+        }
+        let wc_base = objc_getClass(b"NSWindowController\0".as_ptr() as *const c_char);
+        let wc_sub = objc_allocateClassPair(wc_base, c"ObuntuTestInitFwdWC".as_ptr(), 0);
+        class_addMethod(wc_sub, intern_sel("initWithWindow:"), sub_wc_init_win as *const c_void, std::ptr::null());
+        objc_registerClassPair(wc_sub);
+
+        let c = objc_msgSend(wc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let wc = objc_msgSend(c, intern_sel("init"), 0, 0, 0, 0);
+        assert!(!wc.is_null());
+        assert_eq!(WC_WIN_CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn panel_cannot_become_main_window() {
+        let _ = crate::init_appkit_classes();
+        let panel_cls = objc_getClass(c"NSPanel".as_ptr()) as *mut c_void;
+        let panel = objc_msgSend(objc_msgSend(panel_cls, intern_sel("alloc"), 0, 0, 0, 0), intern_sel("init"), 0, 0, 0, 0);
+        let can_main = objc_msgSend(panel, intern_sel("canBecomeMainWindow"), 0, 0, 0, 0) as usize & 0xff;
+        assert_eq!(can_main, 0);
+    }
 }

@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 extern "C" fn body_menu_item_section_header(f: &mut SwiftFrame) {
     let title = SwiftString { count_and_flags: f.arg(0), object: f.arg(1) }.to_utf8_string();
     let cls = if f.self_ >= 0x1000 {
-        f.self_ as *mut c_void
+        crate::metadata::swift_getObjCClassFromMetadata(f.self_ as *const c_void) as *mut c_void
     } else {
         objc_getClass(c"NSMenuItem".as_ptr()) as *mut c_void
     };
@@ -484,7 +484,7 @@ extern "C" fn body_cgrect_fill(f: &mut SwiftFrame) {
         } else {
             (f.f64_arg(0), f.f64_arg(1), f.f64_arg(2), f.f64_arg(3))
         };
-        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
+        let rect_fn: extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
             unsafe { std::mem::transmute(imp) };
         rect_fn(bp_cls, sel, CgRectAbi { x, y, w, h });
     }
@@ -513,7 +513,7 @@ extern "C" fn body_cgrect_frame(f: &mut SwiftFrame) {
         } else {
             (f.f64_arg(1), f.f64_arg(2), f.f64_arg(3), f.f64_arg(4))
         };
-        let rect_fn: extern "C" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
+        let rect_fn: extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, CgRectAbi) =
             unsafe { std::mem::transmute(imp) };
         rect_fn(bp_cls, sel, CgRectAbi { x, y, w, h });
     }
@@ -673,10 +673,10 @@ mod tests {
     fn cgrect_fill_and_frame_pass_struct_by_value() {
         use std::sync::Mutex;
         static CAPTURED: OnceLock<Mutex<Vec<(usize, f64, f64, f64, f64)>>> = OnceLock::new();
-        extern "C" fn mock_fill(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
+        extern "C-unwind" fn mock_fill(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
             CAPTURED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().push((1, r.x, r.y, r.w, r.h));
         }
-        extern "C" fn mock_stroke(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
+        extern "C-unwind" fn mock_stroke(_cls: *mut c_void, _sel: *const std::ffi::c_char, r: CgRectAbi) {
             CAPTURED.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().push((2, r.x, r.y, r.w, r.h));
         }
         let ns_obj = objc_getClass(c"NSObject".as_ptr());

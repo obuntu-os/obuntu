@@ -72,7 +72,7 @@ fn written(object: Id, format: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-extern "C" fn data_with_list(_: Id, _: Sel, object: Id, format: usize, _options: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn data_with_list(_: Id, _: Sel, object: Id, format: usize, _options: usize, error: *mut Id) -> Id {
     match written(object, format) {
         Ok(bytes) => objc_autorelease(nsdata_from_bytes(&bytes)),
         Err(e) => {
@@ -81,7 +81,7 @@ extern "C" fn data_with_list(_: Id, _: Sel, object: Id, format: usize, _options:
         }
     }
 }
-extern "C" fn is_valid(_: Id, _: Sel, object: Id, format: usize) -> bool {
+extern "C-unwind" fn is_valid(_: Id, _: Sel, object: Id, format: usize) -> bool {
     written(object, format).is_ok()
 }
 
@@ -104,7 +104,7 @@ fn mutable(object: Id, leaves: bool) -> Id {
     if leaves && (nsstring_to_string(object).is_some() || nsdata_to_vec(object).is_some()) { copy(object) } else { object }
 }
 
-extern "C" fn list_with_data(_: Id, _: Sel, data: Id, options: usize, format: *mut usize, error: *mut Id) -> Id {
+extern "C-unwind" fn list_with_data(_: Id, _: Sel, data: Id, options: usize, format: *mut usize, error: *mut Id) -> Id {
     let Some(bytes) = nsdata_to_vec(data) else {
         fail(error, READ_CORRUPT, "There is no data to read a property list from.");
         return std::ptr::null_mut();
@@ -139,13 +139,13 @@ fn save(object: Id, path: Option<String>, error: *mut Id) -> bool {
     }
     done.is_ok()
 }
-extern "C" fn write_to_url_error(this: Id, _: Sel, url: Id, error: *mut Id) -> bool {
+extern "C-unwind" fn write_to_url_error(this: Id, _: Sel, url: Id, error: *mut Id) -> bool {
     save(this, nsurl_to_path(url), error)
 }
-extern "C" fn write_to_url(this: Id, _: Sel, url: Id, _atomically: bool) -> bool {
+extern "C-unwind" fn write_to_url(this: Id, _: Sel, url: Id, _atomically: bool) -> bool {
     save(this, nsurl_to_path(url), std::ptr::null_mut())
 }
-extern "C" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
+extern "C-unwind" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
     save(this, nsstring_to_string(path), std::ptr::null_mut())
 }
 

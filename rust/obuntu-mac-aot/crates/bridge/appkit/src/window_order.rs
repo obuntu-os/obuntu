@@ -34,7 +34,7 @@ fn notify(win: Window, name: &str, delegate_sel: &str) {
 }
 
 /// `-orderWindow:relativeTo:`: puts the window on screen, or takes it off.
-extern "C" fn order_window(win: Window, _: *const c_char, place: isize, _other: isize) {
+extern "C-unwind" fn order_window(win: Window, _: *const c_char, place: isize, _other: isize) {
     let show = place != ORDER_OUT;
     let Some(was_visible) = with(win, |w| {
         let was = w.visible;
@@ -83,28 +83,28 @@ fn resign(win: Window) {
     }
 }
 
-extern "C" fn make_key_and_order_front(win: Window, _: *const c_char, _sender: usize) {
+extern "C-unwind" fn make_key_and_order_front(win: Window, _: *const c_char, _sender: usize) {
     order(win, ORDER_ABOVE);
     send(win, "makeKeyWindow");
     send(win, "makeMainWindow");
 }
-extern "C" fn order_front(win: Window, _: *const c_char, _sender: usize) {
+extern "C-unwind" fn order_front(win: Window, _: *const c_char, _sender: usize) {
     order(win, ORDER_ABOVE);
 }
-extern "C" fn order_back(win: Window, _: *const c_char, _sender: usize) {
+extern "C-unwind" fn order_back(win: Window, _: *const c_char, _sender: usize) {
     order(win, ORDER_BELOW);
 }
-extern "C" fn order_out(win: Window, _: *const c_char, _sender: usize) {
+extern "C-unwind" fn order_out(win: Window, _: *const c_char, _sender: usize) {
     order(win, ORDER_OUT);
 }
 
-extern "C" fn can_become_key(win: Window, _: *const c_char) -> bool {
+extern "C-unwind" fn can_become_key(win: Window, _: *const c_char) -> bool {
     const TITLED: usize = 1;
     const RESIZABLE: usize = 1 << 3;
     let is_popover = obuntu_abi_foundation::props::load(win, "popover") != 0;
     is_popover || with(win, |w| w.style_mask & (TITLED | RESIZABLE) != 0).unwrap_or(false)
 }
-extern "C" fn can_become_main(win: Window, sel: *const c_char) -> bool {
+extern "C-unwind" fn can_become_main(win: Window, sel: *const c_char) -> bool {
     can_become_key(win, sel) && with(win, |w| w.visible).unwrap_or(false)
 }
 
@@ -112,7 +112,7 @@ fn holder(is: impl Fn(&WindowState) -> bool) -> Option<usize> {
     windows().lock().unwrap().iter().find(|(_, w)| is(w)).map(|(&id, _)| id)
 }
 
-extern "C" fn make_key(win: Window, _: *const c_char) {
+extern "C-unwind" fn make_key(win: Window, _: *const c_char) {
     if send(win, "canBecomeKeyWindow") as usize & 0xff == 0 || with(win, |w| w.is_key) != Some(false) {
         return;
     }
@@ -129,7 +129,7 @@ extern "C" fn make_key(win: Window, _: *const c_char) {
     send(win, "becomeKeyWindow");
 }
 
-extern "C" fn make_main(win: Window, _: *const c_char) {
+extern "C-unwind" fn make_main(win: Window, _: *const c_char) {
     if send(win, "canBecomeMainWindow") as usize & 0xff == 0 || with(win, |w| w.is_main) != Some(false) {
         return;
     }
@@ -140,32 +140,33 @@ extern "C" fn make_main(win: Window, _: *const c_char) {
     send(win, "becomeMainWindow");
 }
 
-extern "C" fn become_key(win: Window, _: *const c_char) {
+extern "C-unwind" fn become_key(win: Window, _: *const c_char) {
     notify(win, "NSWindowDidBecomeKeyNotification", "windowDidBecomeKey:");
 }
-extern "C" fn become_main(win: Window, _: *const c_char) {
+extern "C-unwind" fn become_main(win: Window, _: *const c_char) {
     notify(win, "NSWindowDidBecomeMainNotification", "windowDidBecomeMain:");
 }
-extern "C" fn resign_key(win: Window, _: *const c_char) {
+extern "C-unwind" fn resign_key(win: Window, _: *const c_char) {
     with(win, |w| w.is_key = false);
     notify(win, "NSWindowDidResignKeyNotification", "windowDidResignKey:");
 }
-extern "C" fn resign_main(win: Window, _: *const c_char) {
+extern "C-unwind" fn resign_main(win: Window, _: *const c_char) {
     with(win, |w| w.is_main = false);
     notify(win, "NSWindowDidResignMainNotification", "windowDidResignMain:");
 }
 
-extern "C" fn close(win: Window, _: *const c_char) {
+extern "C-unwind" fn close(win: Window, _: *const c_char) {
     if with(win, |w| w.closed) != Some(false) {
         return;
     }
     notify(win, "NSWindowWillCloseNotification", "windowWillClose:");
     order(win, ORDER_OUT);
     with(win, |w| w.closed = true);
+    crate::documents::window_closed(win);
 }
 
 /// `-performClose:`, also what the desktop's close button does: the app may refuse.
-extern "C" fn perform_close(win: Window, _: *const c_char, _sender: usize) {
+extern "C-unwind" fn perform_close(win: Window, _: *const c_char, _sender: usize) {
     let should = intern_sel("windowShouldClose:");
     let delegate = with(win, |w| w.delegate).unwrap_or(0) as *mut c_void;
     for asked in [delegate, win] {
@@ -176,7 +177,9 @@ extern "C" fn perform_close(win: Window, _: *const c_char, _sender: usize) {
             break;
         }
     }
-    send(win, "close");
+    if crate::documents::may_close(win) {
+        send(win, "close");
+    }
 }
 
 pub fn register(cls: *mut ObjcClass) {
@@ -216,15 +219,15 @@ mod tests {
     fn log(win: Window, what: &str) {
         CALLS.lock().unwrap().push((win as usize, what.into()));
     }
-    extern "C" fn watched_order(win: Window, sel: *const c_char, place: isize, other: isize) {
+    extern "C-unwind" fn watched_order(win: Window, sel: *const c_char, place: isize, other: isize) {
         log(win, &format!("order {place}"));
         order_window(win, sel, place, other);
     }
-    extern "C" fn watched_become_key(win: Window, sel: *const c_char) {
+    extern "C-unwind" fn watched_become_key(win: Window, sel: *const c_char) {
         log(win, "key");
         become_key(win, sel);
     }
-    extern "C" fn watched_resign_key(win: Window, sel: *const c_char) {
+    extern "C-unwind" fn watched_resign_key(win: Window, sel: *const c_char) {
         log(win, "not key");
         resign_key(win, sel);
     }

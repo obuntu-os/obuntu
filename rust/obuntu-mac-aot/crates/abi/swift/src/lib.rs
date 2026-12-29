@@ -23,6 +23,9 @@ pub mod demangle;
 pub mod dispatch_overlay;
 pub mod dispatch_thunks;
 pub mod foundation_errors;
+pub mod error_info;
+pub mod localized;
+pub mod text_overlay;
 pub mod foundation_overlay;
 pub mod from_objc;
 pub mod generic_class;
@@ -35,6 +38,7 @@ pub mod hasher;
 pub mod heap;
 pub mod keypath;
 pub mod metadata;
+pub mod unfinished;
 pub mod network;
 pub mod network_v2;
 pub mod notification_messages;
@@ -216,6 +220,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_swift_dynamicCastObjCClass", cast::swift_dynamicCastObjCClass as *const () as usize),
         ("_swift_dynamicCastObjCClassUnconditional", cast::swift_dynamicCastObjCClassUnconditional as *const () as usize),
         ("_swift_dynamicCastObjCProtocolConditional", cast::swift_dynamicCastObjCProtocolConditional as *const () as usize),
+        ("_swift_dynamicCastTypeToObjCProtocolConditional", cast::swift_dynamicCastTypeToObjCProtocolConditional as *const () as usize),
+        ("_swift_dynamicCastTypeToObjCProtocolUnconditional", cast::swift_dynamicCastTypeToObjCProtocolUnconditional as *const () as usize),
+        ("_swift_isUniquelyReferenced", heap::swift_isUniquelyReferenced_nonNull as *const () as usize),
+        ("_swift_isUniquelyReferencedNonObjC_nonNull", heap::swift_isUniquelyReferenced_nonNull as *const () as usize),
         ("_swift_dynamicCastObjCProtocolUnconditional", cast::swift_dynamicCastObjCProtocolUnconditional as *const () as usize),
         ("_swift_dynamicCastForeignClass", cast::swift_dynamicCastForeignClass as *const () as usize),
         ("_swift_dynamicCastMetatype", cast::swift_dynamicCastMetatype as *const () as usize),
@@ -289,6 +297,10 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     concurrency::register_symbols(syms);
     widgetkit::register_symbols(syms);
     protocols::register_protocol_thunk_symbols(syms);
+    error_info::register();
+    error_info::symbols(syms);
+    localized::symbols(syms);
+    text_overlay::symbols(syms);
     stdlib_collections::register_symbols(syms);
     any_collections::register_symbols(syms);
     cryptokit::register_symbols(syms);
@@ -2779,8 +2791,15 @@ mod tests {
         extern "C" fn singleton_completion_fn(
             meta: *mut c_void,
             _ctx: *mut c_void,
-            _desc: *const c_void,
+            desc: *const c_void,
         ) -> metadata::MetadataResponse {
+            // While it is not finished nobody finds it where apps look, and one that needs itself
+            // is told so.
+            let cell = unsafe { (desc as *const u8).offset(0x1c + *((desc as *const u8).add(0x1c) as *const i32) as isize) } as *const std::sync::atomic::AtomicUsize;
+            assert_eq!(unsafe { &*cell }.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(metadata::swift_getSingletonMetadata(0, desc).state, unfinished::ABSTRACT);
+            // The others are given time to come here too early.
+            std::thread::sleep(std::time::Duration::from_millis(50));
             let f0 = metadata::TypeLayout { size: 16, stride: 16, flags: 7, extra_inhabitant_count: 0 };
             let f1 = metadata::TypeLayout { size: 280, stride: 280, flags: 7, extra_inhabitant_count: 0 };
             let f2 = metadata::TypeLayout { size: 9, stride: 16, flags: 7, extra_inhabitant_count: 0 };
@@ -2848,6 +2867,15 @@ mod tests {
             desc_addr as *const c_void
         };
 
+        let at = desc_ptr as usize;
+        let sizes: Vec<(usize, usize)> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|_| s.spawn(move || {
+                let r = metadata::swift_getSingletonMetadata(0, at as *const c_void);
+                (metadata::metadata_size(r.value), r.state)
+            })).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(sizes, [(305, 0); 8]);
         let resp = metadata::swift_getSingletonMetadata(0, desc_ptr);
         assert!(!resp.value.is_null());
         assert_eq!(metadata::metadata_size(resp.value), 305);

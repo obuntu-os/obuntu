@@ -109,7 +109,8 @@ pub extern "C" fn darwin_malloc_size(ptr: *const c_void) -> usize {
             return sz_fn(cz, ptr);
         }
     }
-    unsafe { malloc_usable_size(ptr as *mut c_void) }
+    // A block with a mark after its end has no more than was asked for.
+    crate::marks::size_of(ptr as usize).unwrap_or_else(|| unsafe { malloc_usable_size(ptr as *mut c_void) })
 }
 
 static DEFAULT_MALLOC_ZONE: [u64; 16] = [0; 16];
@@ -2244,6 +2245,19 @@ pub fn register_mach_sys_symbols(syms: &mut std::collections::HashMap<&'static s
     syms.insert("_sandbox_free_profile", darwin_sandbox_free_profile as *const () as usize);
     syms.insert("_csr_get_active_config", darwin_csr_get_active_config as *const () as usize);
     syms.insert("_csr_check", darwin_csr_check as *const () as usize);
+}
+
+/// Whether some bytes can be read. Being mapped is not enough: the end of a stack is, and may not be.
+pub fn is_readable(at: usize, bytes: usize) -> bool {
+    unsafe extern "C" {
+        fn getpid() -> c_int;
+        fn process_vm_readv(pid: c_int, to: *const [u64; 2], n: usize, from: *const [u64; 2], m: usize, flags: usize) -> isize;
+    }
+    const MOST: usize = 64;
+    let n = bytes.min(MOST);
+    let mut room = [0u8; MOST];
+    // SAFETY: the kernel copies them, and says so when it cannot.
+    unsafe { process_vm_readv(getpid(), &[room.as_mut_ptr() as u64, n as u64], 1, &[at as u64, n as u64], 1, 0) == n as isize }
 }
 
 #[cfg(test)]

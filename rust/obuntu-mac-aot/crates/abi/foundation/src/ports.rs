@@ -145,7 +145,7 @@ mod tests {
     use std::sync::atomic::{AtomicI32, Ordering};
 
     static HEARD: AtomicI32 = AtomicI32::new(0);
-    extern "C" fn hear(_: Id, _: Sel, m: *const mach_ipc::MachMsgHeader) {
+    extern "C-unwind" fn hear(_: Id, _: Sel, m: *const mach_ipc::MachMsgHeader) {
         HEARD.store(unsafe { (*m).msgh_id }, Ordering::SeqCst);
     }
     #[test]

@@ -35,6 +35,7 @@ pub struct SyscallSample {
 
 /// Process-wide telemetry collector shared across all Obuntu Mac AOT crates.
 pub struct TelemetrySink {
+    names: bool,
     epoch: Instant,
     total_syscalls: AtomicU64,
     total_abi_calls: AtomicU64,
@@ -57,8 +58,13 @@ pub fn global() -> &'static TelemetrySink {
 }
 
 impl TelemetrySink {
+    /// One that counts only: no names, which are many and stay as long as an app runs.
+    pub fn counting() -> Self {
+        Self { names: false, ..Self::new() }
+    }
     pub fn new() -> Self {
         Self {
+            names: true,
             epoch: Instant::now(),
             total_syscalls: AtomicU64::new(0),
             total_abi_calls: AtomicU64::new(0),
@@ -128,6 +134,9 @@ impl TelemetrySink {
     /// Record a resolved ABI symbol invocation or binding.
     pub fn record_abi_hit(&self, symbol: &str) {
         self.total_abi_calls.fetch_add(1, Ordering::Relaxed);
+        if !self.names {
+            return;
+        }
         if let Ok(mut map) = self.abi_hits.lock() {
             *map.entry(symbol.to_owned()).or_insert(0) += 1;
         }
@@ -136,6 +145,9 @@ impl TelemetrySink {
     /// Record an unresolved ABI symbol so coverage gaps are deterministic.
     pub fn record_abi_miss(&self, symbol: &str) {
         self.total_abi_misses.fetch_add(1, Ordering::Relaxed);
+        if !self.names {
+            return;
+        }
         if let Ok(mut map) = self.abi_misses.lock() {
             *map.entry(symbol.to_owned()).or_insert(0) += 1;
         }

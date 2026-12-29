@@ -380,7 +380,7 @@ fn settle(o: Id, answer: Result<Vec<String>, String>) -> Option<isize> {
         send(o, "setNameFieldStringValue:", &[send(urls[0], "lastPathComponent", &[]) as usize]);
         send(o, "setDirectoryURL:", &[send(urls[0], "URLByDeletingLastPathComponent", &[]) as usize]);
     }
-    let kept = Held::new(array(urls.into_iter().map(|u| objc_retain(u)).collect()));
+    let kept = Held::new(array(urls));
     let _old = panel(o, |p| std::mem::replace(&mut p.urls, kept));
     Some(OK)
 }
@@ -418,25 +418,25 @@ extern "C-unwind" fn p_begin(this: Id, _: Sel, done: Id) {
 extern "C-unwind" fn p_sheet(this: Id, s: Sel, _parent: Id, done: Id) {
     p_begin(this, s, done);
 }
-extern "C" fn p_cancel(this: Id, _: Sel, _sender: Id) {
+extern "C-unwind" fn p_cancel(this: Id, _: Sel, _sender: Id) {
     if let Some(a) = panel(this, |p| p.asking.clone()) {
         a.cancel();
     }
 }
-extern "C" fn p_urls(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_urls(this: Id, _: Sel) -> Id {
     let u = panel(this, |p| p.urls.clone()).get();
     if u.is_null() { array(Vec::new()) } else { u }
 }
-extern "C" fn p_url(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn p_url(this: Id, s: Sel) -> Id {
     send(p_urls(this, s), "firstObject", &[])
 }
-extern "C" fn p_new(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_new(class: Id, _: Sel) -> Id {
     let p = crate::window::create_window_for_class(class as *const _, "", obuntu_bridge_cg::CGRect::new(0.0, 0.0, 600.0, 400.0), 1);
     // The place may have been another panel's.
     let _old = panel(p, std::mem::take);
     objc_autorelease(p)
 }
-extern "C" fn p_nothing(_: Id, _: Sel) {}
+extern "C-unwind" fn p_nothing(_: Id, _: Sel) {}
 
 pub fn register() {
     let save = class("NSSavePanel");

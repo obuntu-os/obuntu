@@ -25,11 +25,14 @@ struct Curl {
     easy_getinfo: unsafe extern "C" fn(Easy, c_int, ...) -> c_int,
     easy_cleanup: extern "C" fn(Easy),
     easy_strerror: extern "C" fn(c_int) -> *const c_char,
-    slist_append: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    slist_append: extern "C-unwind" fn(*mut c_void, *const c_char) -> *mut c_void,
     slist_free_all: extern "C" fn(*mut c_void),
+    share_init: extern "C" fn() -> *mut c_void,
+    share_setopt: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int,
+    share_cleanup: extern "C" fn(*mut c_void) -> c_int,
+    getdate: extern "C" fn(*const c_char, *const c_void) -> i64,
     easy_send: extern "C" fn(Easy, *const u8, usize, *mut usize) -> c_int,
     easy_recv: extern "C" fn(Easy, *mut u8, usize, *mut usize) -> c_int,
-    share: usize,
 }
 
 unsafe impl Send for Curl {}
@@ -87,18 +90,6 @@ fn curl() -> Option<&'static Curl> {
         }
         let global_init: extern "C" fn(c_long) -> c_int = sym!("curl_global_init");
         global_init(3); // CURL_GLOBAL_ALL
-        let share_init: extern "C" fn() -> *mut c_void = sym!("curl_share_init");
-        let share_setopt: unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int = sym!("curl_share_setopt");
-        let lock: extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) = share_lock;
-        let unlock: extern "C" fn(*mut c_void, c_int, *mut c_void) = share_unlock;
-        let share = share_init();
-        if !share.is_null() {
-            share_setopt(share, 3, lock); // CURLSHOPT_LOCKFUNC
-            share_setopt(share, 4, unlock); // CURLSHOPT_UNLOCKFUNC
-            for d in [CURL_LOCK_DATA_COOKIE, CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION] {
-                share_setopt(share, CURLSHOPT_SHARE, d);
-            }
-        }
         Some(Curl {
             easy_init: sym!("curl_easy_init"),
             easy_setopt: sym!("curl_easy_setopt"),
@@ -110,10 +101,95 @@ fn curl() -> Option<&'static Curl> {
             slist_free_all: sym!("curl_slist_free_all"),
             easy_send: sym!("curl_easy_send"),
             easy_recv: sym!("curl_easy_recv"),
-            share: share as usize,
+            share_init: sym!("curl_share_init"),
+            share_setopt: sym!("curl_share_setopt"),
+            share_cleanup: sym!("curl_share_cleanup"),
+            getdate: sym!("curl_getdate"),
         })
     })
     .as_ref()
+}
+
+/// The cookies that some transfers have in common, with the names and the secure sessions of the
+/// servers they went to.
+pub struct Jar(usize);
+impl Jar {
+    pub fn new() -> Jar {
+        let Some(c) = curl() else { return Jar(0) };
+        let share = (c.share_init)();
+        if !share.is_null() {
+            const LOCK: c_int = 3;
+            const UNLOCK: c_int = 4;
+            let lock: extern "C" fn(*mut c_void, c_int, c_int, *mut c_void) = share_lock;
+            let unlock: extern "C" fn(*mut c_void, c_int, *mut c_void) = share_unlock;
+            unsafe {
+                (c.share_setopt)(share, LOCK, lock);
+                (c.share_setopt)(share, UNLOCK, unlock);
+                for d in [CURL_LOCK_DATA_COOKIE, CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION] {
+                    (c.share_setopt)(share, CURLSHOPT_SHARE, d);
+                }
+            }
+        }
+        Jar(share as usize)
+    }
+    fn with<R>(&self, f: impl FnOnce(&Curl, Easy) -> R) -> Option<R> {
+        let c = curl().filter(|_| self.0 != 0)?;
+        let easy = (c.easy_init)();
+        if easy.is_null() {
+            return None;
+        }
+        unsafe {
+            (c.easy_setopt)(easy, CURLOPT_COOKIEFILE, c"".as_ptr());
+            (c.easy_setopt)(easy, CURLOPT_SHARE, self.0 as *mut c_void);
+        }
+        let r = f(c, easy);
+        (c.easy_cleanup)(easy);
+        Some(r)
+    }
+    /// The cookies in it, each a line of a file of cookies.
+    pub fn lines(&self) -> Vec<String> {
+        const COOKIELIST: c_int = 0x400000 + 28;
+        #[repr(C)]
+        struct Entry {
+            data: *const c_char,
+            next: *const Entry,
+        }
+        self.with(|c, easy| {
+            let mut first: *mut c_void = std::ptr::null_mut();
+            unsafe { (c.easy_getinfo)(easy, COOKIELIST, &mut first as *mut *mut c_void) };
+            let (mut at, mut all) = (first as *const Entry, Vec::new());
+            while let Some(e) = unsafe { at.as_ref() } {
+                all.push(unsafe { CStr::from_ptr(e.data) }.to_string_lossy().into_owned());
+                at = e.next;
+            }
+            (c.slist_free_all)(first);
+            all
+        })
+        .unwrap_or_default()
+    }
+    /// Puts one in; one that is out of date takes the one like it out.
+    pub fn put(&self, line: &str) {
+        const COOKIELIST: c_int = 10135;
+        let Ok(line) = CString::new(line) else { return };
+        self.with(|c, easy| unsafe { (c.easy_setopt)(easy, COOKIELIST, line.as_ptr()) });
+    }
+}
+impl Default for Jar {
+    fn default() -> Jar {
+        Jar::new()
+    }
+}
+impl Drop for Jar {
+    fn drop(&mut self) {
+        if let Some(c) = curl().filter(|_| self.0 != 0) {
+            (c.share_cleanup)(self.0 as *mut c_void);
+        }
+    }
+}
+/// The seconds since 1970 of a date in any of the ways that servers write one.
+pub fn date_of(words: &str) -> Option<i64> {
+    let words = CString::new(words).ok()?;
+    Some((curl()?.getdate)(words.as_ptr(), std::ptr::null())).filter(|t| *t > 0)
 }
 
 /// One lock per shared data kind, as libcurl's share interface requires.
@@ -168,6 +244,30 @@ pub struct Request {
     pub body: Option<Vec<u8>>,
     /// Seconds without progress before the request fails (`timeoutInterval`).
     pub timeout: f64,
+    /// Where its cookies come from and go to; without one it has none.
+    pub jar: Option<Arc<Jar>>,
+    /// Who the app is, its password, and the ways to say so that the server knows.
+    pub login: Option<Login>,
+    /// The app is asked before another address is gone to.
+    pub stays: bool,
+}
+#[derive(Clone)]
+pub struct Login {
+    pub user: String,
+    pub password: String,
+    pub way: i64,
+    pub proxy: bool,
+}
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not what is secret.
+        write!(f, "Login by {}", self.way)
+    }
+}
+impl std::fmt::Debug for Jar {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Jar")
+    }
 }
 
 /// The final response after redirects.
@@ -245,6 +345,8 @@ struct Ctx<'a> {
     status_line_seen: bool,
     response_delivered: bool,
     stopped_by_caller: bool,
+    /// One came, with this answer or on the way to it.
+    got_cookies: bool,
     cancel: CancelToken,
     easy: Easy,
     url: String,
@@ -306,6 +408,7 @@ extern "C" fn header_cb(ptr: *const u8, size: usize, n: usize, ud: *mut c_void) 
         ctx.headers.clear();
         ctx.status_line_seen = true;
     } else if let Some((k, v)) = line.split_once(':') {
+        ctx.got_cookies |= k.trim().eq_ignore_ascii_case("set-cookie");
         ctx.headers.push((k.trim().to_string(), v.trim().to_string()));
     }
     len
@@ -360,6 +463,7 @@ pub fn perform(
         status_line_seen: false,
         response_delivered: false,
         stopped_by_caller: false,
+        got_cookies: false,
         cancel: cancel.clone(),
         easy,
         url: req.url.clone(),
@@ -388,12 +492,27 @@ pub fn perform(
         (c.easy_setopt)(easy, CURLOPT_URL, url.as_ptr());
         (c.easy_setopt)(easy, CURLOPT_PROXY, proxy.as_ptr());
         (c.easy_setopt)(easy, CURLOPT_NOSIGNAL, 1 as c_long);
-        (c.easy_setopt)(easy, CURLOPT_FOLLOWLOCATION, 1 as c_long);
+        (c.easy_setopt)(easy, CURLOPT_FOLLOWLOCATION, c_long::from(!req.stays));
         (c.easy_setopt)(easy, CURLOPT_MAXREDIRS, 16 as c_long);
         (c.easy_setopt)(easy, CURLOPT_ACCEPT_ENCODING, c"".as_ptr());
-        (c.easy_setopt)(easy, CURLOPT_COOKIEFILE, c"".as_ptr());
-        if c.share != 0 {
-            (c.easy_setopt)(easy, CURLOPT_SHARE, c.share as *mut c_void);
+        if let Some(jar) = req.jar.as_ref().filter(|j| j.0 != 0) {
+            (c.easy_setopt)(easy, CURLOPT_COOKIEFILE, c"".as_ptr());
+            (c.easy_setopt)(easy, CURLOPT_SHARE, jar.0 as *mut c_void);
+        }
+        if let Some(l) = &req.login {
+            const USER: c_int = 10173;
+            const PASSWORD: c_int = 10174;
+            const WAY: c_int = 107;
+            const PROXY_USER: c_int = 10175;
+            const PROXY_PASSWORD: c_int = 10176;
+            const PROXY_WAY: c_int = 111;
+            let (user, password, way) = if l.proxy { (PROXY_USER, PROXY_PASSWORD, PROXY_WAY) } else { (USER, PASSWORD, WAY) };
+            for (what, words) in [(user, &l.user), (password, &l.password)] {
+                // libcurl has its own copy of both.
+                let words = CString::new(words.as_str()).unwrap_or_default();
+                (c.easy_setopt)(easy, what, words.as_ptr());
+            }
+            (c.easy_setopt)(easy, way, l.way as c_long);
         }
         (c.easy_setopt)(easy, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
         // NSURLSession's timeoutInterval is an idle timeout: fail when nothing arrives for
@@ -434,6 +553,9 @@ pub fn perform(
     };
     (c.slist_free_all)(slist);
     (c.easy_cleanup)(easy);
+    if let Some(jar) = req.jar.as_ref().filter(|_| ctx.got_cookies) {
+        crate::cookies::save(jar);
+    }
     if trace() {
         let outcome = match &result {
             Ok(r) => r.status.to_string(),
@@ -655,6 +777,7 @@ mod tests {
             headers: vec![("X-Req".into(), "1".into())],
             body: Some(b"hello".to_vec()),
             timeout: 5.0,
+            ..Default::default()
         };
         let (resp, body) = fetch(&req, &CancelToken::default()).unwrap();
         assert_eq!(resp.status, 201);

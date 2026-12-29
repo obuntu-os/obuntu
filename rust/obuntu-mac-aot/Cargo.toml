@@ -27,6 +27,7 @@ members = [
     "crates/bridge/swiftui",
     "crates/bridge/assets",
     "crates/pkg",
+    "crates/builder",
     "crates/cli",
 ]
 

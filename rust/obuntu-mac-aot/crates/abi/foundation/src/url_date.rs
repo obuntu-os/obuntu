@@ -107,12 +107,26 @@ fn resolve_url_resource_value(url: *const c_void, key_str: &str) -> Option<(*mut
         "NSURLIsApplicationKey" => {
             nsnumber_bool(crate::uttypes::of_file(std::path::Path::new(&path)).is_some_and(|t| crate::uttypes::conforms(&t, "com.apple.application")))
         }
-        _ => return None,
+        _ => objc_retain(crate::volumes::value(&path, norm)?),
     };
     Some((computed, true))
 }
 
-extern "C" fn url_set_resource_value(
+/// What was set on a URL is forgotten, so that it is read from the file again.
+extern "C-unwind" fn url_forget_value(obj: *mut c_void, _sel: *const c_char, key: *const c_void) {
+    let (Some(at), Some(k)) = (url_storage_key(obj), nsstring_to_string(key)) else { return };
+    let old = url_resource_store().lock().unwrap().get_mut(&at).and_then(|m| m.remove(normalize_resource_key(&k)));
+    if let Some(o) = old {
+        objc_release(o as *mut c_void);
+    }
+}
+extern "C-unwind" fn url_forget_values(obj: *mut c_void, _sel: *const c_char) {
+    let Some(at) = url_storage_key(obj) else { return };
+    let old = url_resource_store().lock().unwrap().remove(&at);
+    old.into_iter().flat_map(|m| m.into_values()).for_each(|o| objc_release(o as *mut c_void));
+}
+
+extern "C-unwind" fn url_set_resource_value(
     obj: *mut c_void,
     _sel: *const c_char,
     val: *mut c_void,
@@ -141,7 +155,7 @@ extern "C" fn url_set_resource_value(
     true
 }
 
-extern "C" fn url_set_resource_values(
+extern "C-unwind" fn url_set_resource_values(
     obj: *mut c_void,
     sel: *const c_char,
     dict: *const c_void,
@@ -159,7 +173,7 @@ extern "C" fn url_set_resource_values(
     true
 }
 
-extern "C" fn url_get_resource_value(
+extern "C-unwind" fn url_get_resource_value(
     obj: *const c_void,
     _sel: *const c_char,
     val_out: *mut *mut c_void,
@@ -180,7 +194,7 @@ extern "C" fn url_get_resource_value(
     true
 }
 
-extern "C" fn url_resource_values_for_keys(
+extern "C-unwind" fn url_resource_values_for_keys(
     obj: *const c_void,
     _sel: *const c_char,
     keys_arr: *const c_void,
@@ -241,37 +255,39 @@ pub fn nsdate_time_interval_since_ref(obj: *const c_void) -> Option<f64> {
 pub fn nsdate_to_unix_secs(obj: *const c_void) -> Option<f64> {
     nsdate_time_interval_since_ref(obj).map(|ref_secs| ref_secs + APPLE_REF_EPOCH_OFFSET)
 }
-extern "C" fn date_now(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn date_now(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, now_unix_secs() - APPLE_REF_EPOCH_OFFSET)
 }
-extern "C" fn date_since_1970(cls: *const ObjcClass, _sel: *const c_char, secs: f64) -> *mut c_void {
+extern "C-unwind" fn date_since_1970(cls: *const ObjcClass, _sel: *const c_char, secs: f64) -> *mut c_void {
     alloc_with_payload(cls, secs - APPLE_REF_EPOCH_OFFSET)
 }
-extern "C" fn date_since_ref(cls: *const ObjcClass, _sel: *const c_char, secs: f64) -> *mut c_void {
+extern "C-unwind" fn date_since_ref(cls: *const ObjcClass, _sel: *const c_char, secs: f64) -> *mut c_void {
     alloc_with_payload(cls, secs)
 }
-extern "C" fn date_since_now(cls: *const ObjcClass, _sel: *const c_char, delta: f64) -> *mut c_void {
+extern "C-unwind" fn date_since_now(cls: *const ObjcClass, _sel: *const c_char, delta: f64) -> *mut c_void {
     alloc_with_payload(cls, now_unix_secs() - APPLE_REF_EPOCH_OFFSET + delta)
 }
-extern "C" fn date_distant_future(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn date_distant_future(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, 63_113_904_000.0f64) // ~year 4001
 }
-extern "C" fn date_distant_past(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn date_distant_past(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, -63_114_076_800.0f64) // ~year 0001
 }
-extern "C" fn date_get_1970(obj: *const c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn date_get_1970(obj: *const c_void, _sel: *const c_char) -> f64 {
     unsafe { payload_ref::<f64>(obj) }.copied().unwrap_or(0.0) + APPLE_REF_EPOCH_OFFSET
 }
-extern "C" fn date_get_ref(obj: *const c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn date_get_ref(obj: *const c_void, _sel: *const c_char) -> f64 {
     unsafe { payload_ref::<f64>(obj) }.copied().unwrap_or(0.0)
 }
-extern "C" fn date_get_diff(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> f64 {
+extern "C-unwind" fn date_get_diff(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> f64 {
     unsafe { payload_ref::<f64>(obj) }.copied().unwrap_or(0.0)
         - unsafe { payload_ref::<f64>(other) }.copied().unwrap_or(0.0)
 }
 
 pub fn register_url_date_classes() {
     let url = crate::url::register();
+    add_method(url, "removeCachedResourceValueForKey:", url_forget_value as *const c_void);
+    add_method(url, "removeAllCachedResourceValues", url_forget_values as *const c_void);
     add_method(url, "setResourceValue:forKey:error:", url_set_resource_value as *const c_void);
     add_method(url, "setResourceValues:error:", url_set_resource_values as *const c_void);
     add_method(url, "getResourceValue:forKey:error:", url_get_resource_value as *const c_void);

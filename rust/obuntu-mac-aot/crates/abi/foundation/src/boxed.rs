@@ -44,36 +44,36 @@ fn read(from: *const u8, kind: *const c_char) -> Boxed {
     let bytes = if from.is_null() { vec![0; n] } else { unsafe { std::slice::from_raw_parts(from, n) }.to_vec() };
     Boxed { kind, bytes }
 }
-extern "C" fn with_bytes(_: Id, _: Sel, from: *const u8, kind: *const c_char) -> Id {
+extern "C-unwind" fn with_bytes(_: Id, _: Sel, from: *const u8, kind: *const c_char) -> Id {
     make(class("NSValue"), read(from, kind))
 }
-extern "C" fn init_bytes(o: Id, _: Sel, from: *const u8, kind: *const c_char) -> Id {
+extern "C-unwind" fn init_bytes(o: Id, _: Sel, from: *const u8, kind: *const c_char) -> Id {
     with::<Boxed, _>(o, |b| *b = read(from, kind));
     o
 }
-extern "C" fn kind_of(o: Id, _: Sel) -> *const c_char {
+extern "C-unwind" fn kind_of(o: Id, _: Sel) -> *const c_char {
     // It stays where it is as long as the object does.
     with::<Boxed, _>(o, |b| b.kind.as_ptr())
 }
-extern "C" fn get(o: Id, _: Sel, to: *mut u8) {
+extern "C-unwind" fn get(o: Id, _: Sel, to: *mut u8) {
     let b = boxed(o);
     if !to.is_null() {
         unsafe { std::ptr::copy_nonoverlapping(b.bytes.as_ptr(), to, b.bytes.len()) };
     }
 }
-extern "C" fn get_sized(o: Id, _: Sel, to: *mut u8, n: usize) {
+extern "C-unwind" fn get_sized(o: Id, _: Sel, to: *mut u8, n: usize) {
     let b = boxed(o);
     if !to.is_null() {
         unsafe { std::ptr::copy_nonoverlapping(b.bytes.as_ptr(), to, b.bytes.len().min(n)) };
     }
 }
-extern "C" fn equal(o: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn equal(o: Id, _: Sel, other: Id) -> bool {
     o == other || is_a(other, "NSValue") && !is_a(other, "NSNumber") && boxed(o) == boxed(other)
 }
-extern "C" fn hash(o: Id, _: Sel) -> usize {
+extern "C-unwind" fn hash(o: Id, _: Sel) -> usize {
     boxed(o).bytes.iter().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(*b as usize))
 }
-extern "C" fn describe(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn describe(o: Id, _: Sel) -> Id {
     let b = boxed(o);
     let r = |n: usize| real(o, n);
     let said = match b.kind.as_c_str() {
@@ -92,28 +92,28 @@ struct Two(f64, f64);
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Four(f64, f64, f64, f64);
-extern "C" fn with_two<const SIZES: bool>(_: Id, _: Sel, v: Two) -> Id {
+extern "C-unwind" fn with_two<const SIZES: bool>(_: Id, _: Sel, v: Two) -> Id {
     words(if SIZES { SIZE } else { POINT }, &[v.0.to_bits(), v.1.to_bits()])
 }
-extern "C" fn two(o: Id, _: Sel) -> Two {
+extern "C-unwind" fn two(o: Id, _: Sel) -> Two {
     Two(real(o, 0), real(o, 1))
 }
-extern "C" fn with_four<const INSETS: bool>(_: Id, _: Sel, v: Four) -> Id {
+extern "C-unwind" fn with_four<const INSETS: bool>(_: Id, _: Sel, v: Four) -> Id {
     words(if INSETS { EDGES } else { RECT }, &[v.0, v.1, v.2, v.3].map(f64::to_bits))
 }
-extern "C" fn four(o: Id, _: Sel) -> Four {
+extern "C-unwind" fn four(o: Id, _: Sel) -> Four {
     Four(real(o, 0), real(o, 1), real(o, 2), real(o, 3))
 }
-extern "C" fn with_range(_: Id, _: Sel, r: NSRange) -> Id {
+extern "C-unwind" fn with_range(_: Id, _: Sel, r: NSRange) -> Id {
     words(RANGE, &[r.location as u64, r.length as u64])
 }
-extern "C" fn range(o: Id, _: Sel) -> NSRange {
+extern "C-unwind" fn range(o: Id, _: Sel) -> NSRange {
     NSRange { location: word(o, 0) as usize, length: word(o, 1) as usize }
 }
-extern "C" fn with_word<const IS_OBJECT: bool>(_: Id, _: Sel, p: u64) -> Id {
+extern "C-unwind" fn with_word<const IS_OBJECT: bool>(_: Id, _: Sel, p: u64) -> Id {
     words(if IS_OBJECT { OBJECT } else { POINTER }, &[p])
 }
-extern "C" fn pointer(o: Id, _: Sel) -> u64 {
+extern "C-unwind" fn pointer(o: Id, _: Sel) -> u64 {
     word(o, 0)
 }
 

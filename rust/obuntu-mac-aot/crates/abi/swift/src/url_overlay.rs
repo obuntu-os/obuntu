@@ -198,6 +198,13 @@ functions! {
     obuntu_aot_url_absolute, u_absolute, ["11absoluteURLACvg", "08absoluteB0ACvg"], |f| give(f, send(rd64(f.self_), "absoluteURL", &[]));
     obuntu_aot_url_base, u_base, ["7baseURLACSgvg", "04baseB0ACSgvg"], |f| result(f, at(f.self_).base().cloned());
 
+    obuntu_aot_url_forget, u_forget, ["25removeCachedResourceValue6forKeyySo013NSURLResourceH0a_tF"], |f| {
+        send(rd64(f.self_), "removeCachedResourceValueForKey:", &[f.arg(0) as _]);
+    };
+    obuntu_aot_url_forget_all, u_forget_all, ["29removeAllCachedResourceValuesyyF"], |f| {
+        send(rd64(f.self_), "removeAllCachedResourceValues", &[]);
+    };
+    obuntu_aot_url_apps, u_apps, ["20applicationDirectoryACvgZ"], |f| directory(f, 1);
     obuntu_aot_url_get_absolute, u_get_absolute, ["14absoluteStringSSvg"], |f| part(f, "absoluteString");
     obuntu_aot_url_get_relative, u_get_relative, ["14relativeStringSSvg"], |f| part(f, "relativeString");
     obuntu_aot_url_get_description, u_get_description, ["11descriptionSSvg", "16debugDescriptionSSvg"], |f| part(f, "description");

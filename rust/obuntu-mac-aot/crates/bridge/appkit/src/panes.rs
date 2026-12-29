@@ -79,7 +79,19 @@ fn room(s: Id) -> f64 {
 fn limits(p: Id) -> (f64, f64) {
     let i = props::load(p, "splitItem") as Id;
     let bound = |k: &'static str| if i.is_null() { -1.0 } else { real(i, k, -1.0) };
-    let (least, most) = (bound("minimumThickness"), bound("maximumThickness"));
+    let (mut least, mut most) = (bound("minimumThickness"), bound("maximumThickness"));
+    // What a pane of SwiftUI can use is a limit too, where the app gives none.
+    if !i.is_null() && (least < 0.0 || most <= 0.0) && responds(p, "obuntuContentBounds") {
+        let b = crate::more_calls::rect_of(p, "obuntuContentBounds");
+        let across = side_by_side(send(p, "superview", &[]));
+        let own = if across { (b.origin.x, b.size.width) } else { (b.origin.y, b.size.height) };
+        if least < 0.0 {
+            least = own.0;
+        }
+        if most <= 0.0 && own.1.is_finite() {
+            most = own.1;
+        }
+    }
     (least.max(0.0), if most > 0.0 { most.max(least) } else { f64::INFINITY })
 }
 fn holding(s: Id, p: Id) -> f64 {
@@ -202,20 +214,20 @@ fn move_divider(s: Id, i: usize, to: f64, by_user: bool) {
 extern "C-unwind" fn sp_set_position(this: Id, _: Sel, at: f64, i: isize) {
     move_divider(this, i.max(0) as usize, at, false);
 }
-extern "C" fn sp_least(this: Id, _: Sel, i: isize) -> f64 {
+extern "C-unwind" fn sp_least(this: Id, _: Sel, i: isize) -> f64 {
     lengths(this).get(i as usize).map_or(0.0, |p| p.1 + limits(p.0).0)
 }
-extern "C" fn sp_most(this: Id, _: Sel, i: isize) -> f64 {
+extern "C-unwind" fn sp_most(this: Id, _: Sel, i: isize) -> f64 {
     let l = lengths(this);
     match (l.get(i as usize), l.get(i as usize + 1)) {
         (Some(a), Some(b)) => a.1 + a.2 + b.2 - limits(b.0).0,
         _ => room(this),
     }
 }
-extern "C" fn sp_thickness(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn sp_thickness(this: Id, _: Sel) -> f64 {
     thickness(this)
 }
-extern "C" fn sp_away(_: Id, _: Sel, p: Id) -> bool {
+extern "C-unwind" fn sp_away(_: Id, _: Sel, p: Id) -> bool {
     is_away(p)
 }
 extern "C-unwind" fn sp_set_vertical(this: Id, _: Sel, on: bool) {
@@ -226,15 +238,15 @@ extern "C-unwind" fn sp_set_style(this: Id, _: Sel, style: usize) {
     props::store(this, "dividerStyle", Kind::Int, style as u64);
     adjust(this);
 }
-extern "C" fn sp_set_holding(this: Id, _: Sel, p: f32, i: isize) {
+extern "C-unwind" fn sp_set_holding(this: Id, _: Sel, p: f32, i: isize) {
     if let Some(&v) = panes(this).get(i as usize) {
         props::store(v, "splitHolding", Kind::Real, (p as f64).to_bits());
     }
 }
-extern "C" fn sp_holding(this: Id, _: Sel, i: isize) -> f32 {
+extern "C-unwind" fn sp_holding(this: Id, _: Sel, i: isize) -> f32 {
     panes(this).get(i as usize).map_or(250.0, |&p| holding(this, p)) as f32
 }
-extern "C" fn sp_panes(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sp_panes(this: Id, _: Sel) -> Id {
     array(panes(this))
 }
 extern "C-unwind" fn sp_add(this: Id, _: Sel, p: Id) {
@@ -274,7 +286,7 @@ fn dividers(s: Id) -> Vec<(usize, CGRect)> {
         })
         .collect()
 }
-extern "C" fn sp_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn sp_draw(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let own = props::load(this, "dividerColor") as Id;
     c.gstate.fill_color = if own.is_null() { semantic("separatorColor") } else { colour(own) };
@@ -299,7 +311,7 @@ fn divider_at(s: Id, p: CGPoint) -> Option<usize> {
         t >= a - more && t < a + l + more
     }).map(|d| d.0)
 }
-extern "C" fn sp_hit(this: Id, s: Sel, p: CGPoint) -> Id {
+extern "C-unwind" fn sp_hit(this: Id, s: Sel, p: CGPoint) -> Id {
     let up = view(this).map_or(0, |v| v.superview);
     let q = crate::views::convert_point(p, up, this as usize);
     let b = view_bounds_rect(this as usize).size;
@@ -307,7 +319,7 @@ extern "C" fn sp_hit(this: Id, s: Sel, p: CGPoint) -> Id {
     if inside && !is_away(this) && divider_at(this, q).is_some() {
         return this;
     }
-    let f: extern "C" fn(Id, Sel, CGPoint) -> Id = unsafe { std::mem::transmute(class_getMethodImplementation(class("NSView") as *const _, intern_sel("hitTest:"))) };
+    let f: extern "C-unwind" fn(Id, Sel, CGPoint) -> Id = unsafe { std::mem::transmute(class_getMethodImplementation(class("NSView") as *const _, intern_sel("hitTest:"))) };
     f(this, s, p)
 }
 extern "C-unwind" fn sp_down(this: Id, _: Sel, event: Id) {
@@ -328,7 +340,7 @@ extern "C-unwind" fn sp_drag(this: Id, _: Sel, event: Id) {
 extern "C-unwind" fn sp_up(this: Id, _: Sel, _: Id) {
     props::store(this, "dragged", Kind::Int, 0);
 }
-extern "C" fn flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn flipped(_: Id, _: Sel) -> bool {
     true
 }
 
@@ -393,7 +405,60 @@ extern "C-unwind" fn sc_load(this: Id, _: Sel) {
     }
     adjust(s);
 }
-extern "C" fn sc_items(this: Id, _: Sel) -> Id {
+/// Makes a child of a controller, as any controller does.
+fn plain_child(this: Id, vc: Id, at: isize) {
+    let sel = intern_sel("insertChildViewController:atIndex:");
+    let f = obuntu_abi_objc::runtime::class_getMethodImplementation(class("NSViewController") as *const _, sel);
+    // SAFETY: the method of the class all controllers come from.
+    let f: extern "C-unwind" fn(Id, Sel, Id, isize) = unsafe { std::mem::transmute(f) };
+    f(this, sel, vc, at);
+}
+fn of_controller(all: Vec<Id>, vc: Id) -> bool {
+    all.into_iter().any(|i| props::load(i, "viewController") as Id == vc)
+}
+/// A child is a pane: one that comes without an item is given a plain one.
+extern "C-unwind" fn sc_child(this: Id, s: Sel, vc: Id, at: isize) {
+    plain_child(this, vc, at);
+    if !of_controller(items(this), vc) {
+        sc_insert(this, s, send(class("NSSplitViewItem"), "splitViewItemWithViewController:", &[vc as usize]), at);
+    }
+}
+extern "C-unwind" fn sc_add_child(this: Id, s: Sel, vc: Id) {
+    let n = list(send(this, "childViewControllers", &[])).len();
+    sc_child(this, s, vc, n as isize);
+}
+extern "C-unwind" fn tc_child(this: Id, s: Sel, vc: Id, at: isize) {
+    plain_child(this, vc, at);
+    let t = tab_view(this);
+    if !of_controller(tabs(t), vc) {
+        tb_insert(t, s, send(class("NSTabViewItem"), "tabViewItemWithViewController:", &[vc as usize]), at);
+    }
+}
+extern "C-unwind" fn tc_add_child(this: Id, s: Sel, vc: Id) {
+    let n = list(send(this, "childViewControllers", &[])).len();
+    tc_child(this, s, vc, n as isize);
+}
+/// Where a subclass puts the split view in a view of its own, it is made to fill that, and is
+/// filled in turn.
+extern "C-unwind" fn sc_did_load(this: Id, _: Sel) {
+    let (s, v) = (split_view(this), send(this, "view", &[]));
+    if v == s || send(s, "superview", &[]) != v {
+        return;
+    }
+    send(s, "setTranslatesAutoresizingMaskIntoConstraints:", &[0]);
+    for side in ["leadingAnchor", "trailingAnchor", "topAnchor", "bottomAnchor"] {
+        let c = send(send(s, side, &[]), "constraintEqualToAnchor:", &[send(v, side, &[]) as usize]);
+        send(c, "setActive:", &[1]);
+    }
+    if delegate(s).is_null() {
+        props::store(s, "delegate", Kind::Assign, this as u64);
+    }
+    for i in items(this) {
+        show(this, i);
+    }
+    adjust(s);
+}
+extern "C-unwind" fn sc_items(this: Id, _: Sel) -> Id {
     array(items(this))
 }
 extern "C-unwind" fn sc_insert(this: Id, _: Sel, i: Id, at: isize) {
@@ -431,7 +496,7 @@ extern "C-unwind" fn sc_set_items(this: Id, s: Sel, all: Id) {
     items(this).into_iter().for_each(|i| sc_remove(this, s, i));
     list(all).into_iter().for_each(|i| sc_add(this, s, i));
 }
-extern "C" fn sc_item_for(this: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn sc_item_for(this: Id, _: Sel, vc: Id) -> Id {
     items(this).into_iter().find(|&i| props::load(i, "viewController") as Id == vc).unwrap_or(NIL)
 }
 extern "C-unwind" fn sc_toggle(this: Id, _: Sel, _: Id) {
@@ -452,16 +517,16 @@ fn new_item(c: Id, vc: Id, behavior: u64, bounds: Option<(f64, f64)>, holds: f64
     }
     i
 }
-extern "C" fn si_new(c: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn si_new(c: Id, _: Sel, vc: Id) -> Id {
     new_item(c, vc, 0, None, 250.0)
 }
-extern "C" fn si_sidebar(c: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn si_sidebar(c: Id, _: Sel, vc: Id) -> Id {
     new_item(c, vc, 1, Some((140.0, 350.0)), 260.0)
 }
-extern "C" fn si_list(c: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn si_list(c: Id, _: Sel, vc: Id) -> Id {
     new_item(c, vc, 2, Some((190.0, 500.0)), 255.0)
 }
-extern "C" fn si_inspector(c: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn si_inspector(c: Id, _: Sel, vc: Id) -> Id {
     new_item(c, vc, 3, Some((270.0, 270.0)), 260.0)
 }
 fn retile(i: Id) {
@@ -491,14 +556,14 @@ extern "C-unwind" fn si_set_most(this: Id, _: Sel, v: f64) {
     props::store(this, "maximumThickness", Kind::Real, v.to_bits());
     retile(this);
 }
-extern "C" fn si_set_holding(this: Id, _: Sel, p: f32) {
+extern "C-unwind" fn si_set_holding(this: Id, _: Sel, p: f32) {
     props::store(this, "holdingPriority", Kind::Real, (p as f64).to_bits());
 }
-extern "C" fn si_holding(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn si_holding(this: Id, _: Sel) -> f32 {
     real(this, "holdingPriority", 250.0) as f32
 }
 /// Changes made through it happen at once here.
-extern "C" fn itself(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn itself(this: Id, _: Sel) -> Id {
     this
 }
 
@@ -561,7 +626,7 @@ fn turn_to(t: Id, i: Id) {
     }
     mark_window_of_view_dirty(t as usize);
 }
-extern "C" fn tb_items(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tb_items(this: Id, _: Sel) -> Id {
     array(tabs(this))
 }
 extern "C-unwind" fn tb_insert(this: Id, _: Sel, i: Id, at: isize) {
@@ -593,7 +658,7 @@ extern "C-unwind" fn tb_remove(this: Id, _: Sel, i: Id) {
     change_items(this, |v| v.retain(|x| x.get() != i));
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn tb_count(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn tb_count(this: Id, _: Sel) -> isize {
     tabs(this).len() as isize
 }
 extern "C-unwind" fn tb_select(this: Id, _: Sel, i: Id) {
@@ -627,16 +692,16 @@ extern "C-unwind" fn tb_go(this: Id, sel: Sel, _: Id) {
     };
     tb_select_at(this, sel, to);
 }
-extern "C" fn tb_at(this: Id, _: Sel, n: isize) -> Id {
+extern "C-unwind" fn tb_at(this: Id, _: Sel, n: isize) -> Id {
     tabs(this).get(n as usize).copied().unwrap_or(NIL)
 }
-extern "C" fn tb_index(this: Id, _: Sel, i: Id) -> isize {
+extern "C-unwind" fn tb_index(this: Id, _: Sel, i: Id) -> isize {
     tabs(this).iter().position(|&x| x == i).map_or(-1, |n| n as isize)
 }
-extern "C" fn tb_index_named(this: Id, _: Sel, name: Id) -> isize {
+extern "C-unwind" fn tb_index_named(this: Id, _: Sel, name: Id) -> isize {
     named(this, name).map_or(-1, |n| n as isize)
 }
-extern "C" fn tb_room(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn tb_room(this: Id, _: Sel) -> CGRect {
     tab_room(this)
 }
 extern "C-unwind" fn tb_layout(this: Id, _: Sel) {
@@ -664,7 +729,7 @@ fn titles(t: Id) -> Vec<(Id, String, CGRect)> {
         (i, l, r)
     }).collect()
 }
-extern "C" fn tb_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn tb_draw(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context().filter(|_| has_tabs(this)) else { return };
     let all = titles(this);
     let (Some(a), Some(b)) = (all.first(), all.last()) else { return };
@@ -689,11 +754,11 @@ extern "C-unwind" fn tb_down(this: Id, _: Sel, event: Id) {
         turn_to(this, i);
     }
 }
-extern "C" fn ti_init(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn ti_init(this: Id, _: Sel, name: Id) -> Id {
     props::store(this, "identifier", Kind::Strong, name as u64);
     this
 }
-extern "C" fn ti_with(c: Id, _: Sel, vc: Id) -> Id {
+extern "C-unwind" fn ti_with(c: Id, _: Sel, vc: Id) -> Id {
     let i = objc_autorelease(send(send(c, "alloc", &[]), "init", &[]));
     props::store(i, "viewController", Kind::Strong, vc as u64);
     let t = send(vc, "title", &[]);
@@ -716,7 +781,7 @@ extern "C-unwind" fn ti_set_view(this: Id, _: Sel, v: Id) {
         turn_to(t, this);
     }
 }
-extern "C" fn ti_state(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn ti_state(this: Id, _: Sel) -> usize {
     let t = props::load(this, "tabView") as Id;
     // `NSTabState`: 0 selected, 1 in the background.
     (t.is_null() || shown_tab(t) != this) as usize
@@ -746,15 +811,15 @@ extern "C-unwind" fn tc_load(this: Id, _: Sel) {
     }
     send(this, "setView:", &[t as usize]);
 }
-extern "C" fn tc_items(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn tc_items(this: Id, _: Sel) -> Id {
     array(tabs(tab_view(this)))
 }
 extern "C-unwind" fn tc_insert(this: Id, s: Sel, i: Id, at: isize) {
-    let vc = props::load(i, "viewController") as Id;
-    if !vc.is_null() {
-        send(this, "addChildViewController:", &[vc as usize]);
-    }
     tb_insert(tab_view(this), s, i, at);
+    let vc = props::load(i, "viewController") as Id;
+    if !vc.is_null() && !list(send(this, "childViewControllers", &[])).contains(&vc) {
+        send(this, "insertChildViewController:atIndex:", &[vc as usize, at as usize]);
+    }
 }
 extern "C-unwind" fn tc_add(this: Id, s: Sel, i: Id) {
     let n = tabs(tab_view(this)).len();
@@ -765,6 +830,35 @@ extern "C-unwind" fn tc_remove(this: Id, s: Sel, i: Id) {
     let vc = props::load(i, "viewController") as Id;
     if !vc.is_null() {
         send(vc, "removeFromParentViewController", &[]);
+    }
+}
+/// Another tab view takes over, with the tabs there were unless it has its own.
+extern "C-unwind" fn tc_set_view(this: Id, s: Sel, t: Id) {
+    let old = Held::new(props::load(this, "tabView") as Id);
+    if old.get() == t || t.is_null() {
+        return;
+    }
+    let had: Vec<Held> = if old.get().is_null() { Vec::new() } else { tabs(old.get()).into_iter().map(Held::new).collect() };
+    props::store(this, "tabView", Kind::Strong, t as u64);
+    if props::load(t, "delegate") == 0 {
+        props::store(t, "delegate", Kind::Assign, this as u64);
+    }
+    if tabs(t).is_empty() {
+        for i in &had {
+            tb_remove(old.get(), s, i.get());
+            tb_add(t, s, i.get());
+        }
+    }
+    if yes(this, "isViewLoaded") && send(this, "view", &[]) == old.get() {
+        send(this, "setView:", &[t as usize]);
+    }
+}
+extern "C-unwind" fn tc_set_items(this: Id, s: Sel, all: Id) {
+    for i in tabs(tab_view(this)) {
+        tc_remove(this, s, i);
+    }
+    for i in list(all) {
+        tc_add(this, s, i);
     }
 }
 extern "C-unwind" fn tc_index(this: Id, _: Sel) -> isize {
@@ -881,6 +975,9 @@ pub fn register() {
         ("splitView", sc_view as P),
         ("setSplitView:", sc_set_view as P),
         ("loadView", sc_load as P),
+        ("viewDidLoad", sc_did_load as P),
+        ("addChildViewController:", sc_add_child as P),
+        ("insertChildViewController:atIndex:", sc_child as P),
         ("splitViewItems", sc_items as P),
         ("setSplitViewItems:", sc_set_items as P),
         ("addSplitViewItem:", sc_add as P),
@@ -928,6 +1025,10 @@ pub fn register() {
     }
     replace(tc, &[
         ("tabView", tc_view as P),
+        ("addChildViewController:", tc_add_child as P),
+        ("insertChildViewController:atIndex:", tc_child as P),
+        ("setTabView:", tc_set_view as P),
+        ("setTabViewItems:", tc_set_items as P),
         ("loadView", tc_load as P),
         ("tabViewItems", tc_items as P),
         ("addTabViewItem:", tc_add as P),
@@ -944,6 +1045,22 @@ mod tests {
 
     fn long(s: Id) -> Vec<f64> {
         lengths(s).into_iter().map(|p| p.2).collect()
+    }
+
+    #[test]
+    fn a_child_is_a_pane_or_a_tab() {
+        crate::init_appkit_classes();
+        let new = |c: &str| objc_autorelease(send(class(c), "new", &[]));
+        for (c, all) in [("NSSplitViewController", "splitViewItems"), ("NSTabViewController", "tabViewItems")] {
+            let (c, a, b) = (new(c), new("NSViewController"), new("NSViewController"));
+            send(a, "setView:", &[new("NSView") as usize]);
+            send(b, "setView:", &[new("NSView") as usize]);
+            send(c, "addChildViewController:", &[a as usize]);
+            send(c, "insertChildViewController:atIndex:", &[b as usize, 0]);
+            let order: Vec<Id> = list(send(c, all, &[])).into_iter().map(|i| send(i, "viewController", &[])).collect();
+            assert_eq!(order, [b, a]);
+            assert_eq!(list(send(c, "childViewControllers", &[])), [b, a]);
+        }
     }
 
     #[test]

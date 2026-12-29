@@ -91,6 +91,24 @@ fn results() -> &'static Mutex<HashMap<usize, Vec<NSRange>>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Default)]
+pub struct CheckingPayload {
+    pub orthography: crate::support::Held,
+    pub url: crate::support::Held,
+    pub phone: crate::support::Held,
+    pub date: crate::support::Held,
+}
+
+struct CheckingMeta {
+    kind: u64,
+    payload: CheckingPayload,
+}
+
+fn result_meta() -> &'static Mutex<HashMap<usize, CheckingMeta>> {
+    static M: OnceLock<Mutex<HashMap<usize, CheckingMeta>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// An open ICU matcher for one pattern.
 struct Matcher {
     re: *mut c_void,
@@ -172,7 +190,7 @@ fn set_error(err: usize, msg: &str) {
 }
 
 /// `-initWithPattern:options:error:`.
-extern "C" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
+extern "C-unwind" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
     let pattern = nsstring_to_string(pat as *const c_void).unwrap_or_default();
     match Matcher::new(&pattern, opts, &[]) {
         Ok(m) => {
@@ -187,7 +205,7 @@ extern "C" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize,
     }
 }
 
-extern "C" fn with_pattern(cls: *mut c_void, sel: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
+extern "C-unwind" fn with_pattern(cls: *mut c_void, sel: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
     let obj = objc_alloc_init(cls as *const ObjcClass);
     init_with_pattern(obj, sel, pat, opts, err)
 }
@@ -210,20 +228,20 @@ fn make_result(ranges: Vec<NSRange>) -> *mut c_void {
 }
 
 /// `-matchesInString:options:range:`.
-extern "C" fn matches_in(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn matches_in(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
     let items = all_matches(this, s, loc, len, usize::MAX).into_iter().map(make_result).collect();
     crate::collections::nsarray_from_vec(items)
 }
 
-extern "C" fn number_of_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> usize {
+extern "C-unwind" fn number_of_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> usize {
     all_matches(this, s, loc, len, usize::MAX).len()
 }
 
-extern "C" fn first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
     all_matches(this, s, loc, len, 1).into_iter().next().map(make_result).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> NSRange {
+extern "C-unwind" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> NSRange {
     all_matches(this, s, loc, len, 1)
         .into_iter()
         .next()
@@ -233,7 +251,7 @@ extern "C" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize
 
 /// `-enumerateMatchesInString:options:range:usingBlock:` — the block gets
 /// `(NSTextCheckingResult *, NSMatchingFlags, BOOL *stop)`.
-extern "C" fn enumerate_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, block: usize) {
+extern "C-unwind" fn enumerate_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, block: usize) {
     if block < 0x1000 {
         return;
     }
@@ -287,32 +305,32 @@ fn replaced(this: *mut c_void, s: usize, loc: usize, len: usize, template: usize
 }
 
 /// `-stringByReplacingMatchesInString:options:range:withTemplate:`.
-extern "C" fn replacing_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> *mut c_void {
+extern "C-unwind" fn replacing_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> *mut c_void {
     nsstring_from_str(&replaced(this, s, loc, len, template).0)
 }
 
 /// `-replaceMatchesInString:options:range:withTemplate:` on an `NSMutableString`.
-extern "C" fn replace_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> usize {
+extern "C-unwind" fn replace_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> usize {
     let (out, n) = replaced(this, s, loc, len, template);
     let new = nsstring_from_str(&out);
     obuntu_abi_objc::runtime::objc_msgSend(s as *mut c_void, obuntu_abi_objc::selector::intern_sel("setString:"), new as usize, 0, 0, 0);
     n
 }
 
-extern "C" fn pattern(this: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn pattern(this: *mut c_void, _: *const c_char) -> *mut c_void {
     nsstring_from_str(&compiled(this).map(|c| c.0).unwrap_or_default())
 }
 
-extern "C" fn options(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn options(this: *mut c_void, _: *const c_char) -> usize {
     compiled(this).map(|c| c.1).unwrap_or(0)
 }
 
-extern "C" fn number_of_capture_groups(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn number_of_capture_groups(this: *mut c_void, _: *const c_char) -> usize {
     regexes().lock().unwrap().get(&(this as usize)).map(|c| c.groups).unwrap_or(0)
 }
 
 /// `+escapedPatternForString:`.
-extern "C" fn escaped_pattern(_: *mut c_void, _: *const c_char, s: usize) -> *mut c_void {
+extern "C-unwind" fn escaped_pattern(_: *mut c_void, _: *const c_char, s: usize) -> *mut c_void {
     let text = nsstring_to_string(s as *const c_void).unwrap_or_default();
     let mut out = String::with_capacity(text.len() * 2);
     for ch in text.chars() {
@@ -330,21 +348,71 @@ fn result_ranges(this: *mut c_void) -> Vec<NSRange> {
     results().lock().unwrap().get(&(this as usize)).cloned().unwrap_or_default()
 }
 
-extern "C" fn result_range(this: *mut c_void, _: *const c_char) -> NSRange {
+extern "C-unwind" fn result_range(this: *mut c_void, _: *const c_char) -> NSRange {
     result_ranges(this).first().copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
 }
 
-extern "C" fn result_range_at(this: *mut c_void, _: *const c_char, i: usize) -> NSRange {
+extern "C-unwind" fn result_range_at(this: *mut c_void, _: *const c_char, i: usize) -> NSRange {
     result_ranges(this).get(i).copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
 }
 
-extern "C" fn result_number_of_ranges(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn result_number_of_ranges(this: *mut c_void, _: *const c_char) -> usize {
     result_ranges(this).len()
 }
 
-/// `NSTextCheckingTypeRegularExpression`.
-extern "C" fn result_type(_: *mut c_void, _: *const c_char) -> u64 {
-    1 << 10
+/// `NSTextCheckingResult` type (defaults to `NSTextCheckingTypeRegularExpression`).
+extern "C-unwind" fn result_type(this: *mut c_void, _: *const c_char) -> u64 {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(1 << 10, |m| m.kind)
+}
+
+extern "C-unwind" fn result_orthography(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.orthography.get())
+}
+
+extern "C-unwind" fn result_url(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.url.get())
+}
+
+extern "C-unwind" fn result_phone(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.phone.get())
+}
+
+extern "C-unwind" fn result_date(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.date.get())
+}
+
+pub(crate) fn result_first_range(this: *mut c_void) -> NSRange {
+    result_ranges(this).first().copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
+}
+
+extern "C-unwind" fn spell_checking_result(_: *mut c_void, _: *const c_char, range: NSRange) -> *mut c_void {
+    make_checking_result(1 << 1, range, std::ptr::null_mut())
+}
+
+extern "C-unwind" fn orthography_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, orth: *mut c_void) -> *mut c_void {
+    make_checking_result(1 << 0, range, orth)
+}
+
+extern "C-unwind" fn link_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, url: *mut c_void) -> *mut c_void {
+    make_checking_result_full(1 << 5, range, CheckingPayload { url: crate::support::Held::new(url), ..Default::default() })
+}
+
+extern "C-unwind" fn phone_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, phone: *mut c_void) -> *mut c_void {
+    make_checking_result_full(1 << 11, range, CheckingPayload { phone: crate::support::Held::new(phone), ..Default::default() })
+}
+
+/// Builds an autoreleased `NSTextCheckingResult` with arbitrary typed payload.
+pub fn make_checking_result_full(kind: u64, range: NSRange, payload: CheckingPayload) -> *mut c_void {
+    let cls = get_class("NSTextCheckingResult");
+    let obj = objc_alloc_init(cls);
+    results().lock().unwrap().insert(obj as usize, vec![range]);
+    result_meta().lock().unwrap().insert(obj as usize, CheckingMeta { kind, payload });
+    obuntu_abi_objc::dispatch::objc_autorelease(obj)
+}
+
+/// Builds an autoreleased `NSTextCheckingResult` for spelling/orthography/grammar checks.
+pub fn make_checking_result(kind: u64, range: NSRange, orthography: *mut c_void) -> *mut c_void {
+    make_checking_result_full(kind, range, CheckingPayload { orthography: crate::support::Held::new(orthography), ..Default::default() })
 }
 
 pub fn register() {
@@ -364,10 +432,18 @@ pub fn register() {
     add_method(regex, "options", options as *const c_void);
     add_method(regex, "numberOfCaptureGroups", number_of_capture_groups as *const c_void);
     let result = define_class::<u8>("NSTextCheckingResult", ns_obj);
+    add_class_method(result, "spellCheckingResultWithRange:", spell_checking_result as *const c_void);
+    add_class_method(result, "orthographyCheckingResultWithRange:orthography:", orthography_checking_result as *const c_void);
+    add_class_method(result, "linkCheckingResultWithRange:URL:", link_checking_result as *const c_void);
+    add_class_method(result, "phoneNumberCheckingResultWithRange:phoneNumber:", phone_checking_result as *const c_void);
     add_method(result, "range", result_range as *const c_void);
     add_method(result, "rangeAtIndex:", result_range_at as *const c_void);
     add_method(result, "numberOfRanges", result_number_of_ranges as *const c_void);
     add_method(result, "resultType", result_type as *const c_void);
+    add_method(result, "orthography", result_orthography as *const c_void);
+    add_method(result, "URL", result_url as *const c_void);
+    add_method(result, "phoneNumber", result_phone as *const c_void);
+    add_method(result, "date", result_date as *const c_void);
 }
 
 #[cfg(test)]

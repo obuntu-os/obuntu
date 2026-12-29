@@ -77,6 +77,83 @@ pub fn parse_exports(img: &MachOImage, data: &[u8]) -> Vec<ExportEntry> {
     out
 }
 
+/// What the end of a name in the tree says of it: its kind and address. `None` for one that
+/// another library has.
+fn terminal(trie: &[u8], node: usize, base: u64) -> Option<(ExportKind, u64)> {
+    let mut at = node;
+    if read_uleb128(trie, &mut at) == 0 {
+        return None;
+    }
+    let flags = read_uleb128(trie, &mut at);
+    const REEXPORT: u64 = 8;
+    const RESOLVER: u64 = 0x10;
+    if flags & REEXPORT != 0 {
+        return None;
+    }
+    let kind = match flags & 3 {
+        _ if flags & RESOLVER != 0 => ExportKind::StubAndResolver,
+        1 => ExportKind::ThreadLocal,
+        2 => ExportKind::Absolute,
+        _ => ExportKind::Regular,
+    };
+    let v = read_uleb128(trie, &mut at);
+    Some((kind, if kind == ExportKind::Absolute { v } else { base.wrapping_add(v) }))
+}
+/// The branches of a node: the letters on each, and where it leads.
+pub fn branches(trie: &[u8], node: usize) -> impl Iterator<Item = (&[u8], usize)> {
+    let mut at = node;
+    let own = read_uleb128(trie, &mut at) as usize;
+    at = at.saturating_add(own);
+    let mut left = trie.get(at).copied().unwrap_or(0);
+    at += 1;
+    std::iter::from_fn(move || {
+        left = left.checked_sub(1)?;
+        let rest = trie.get(at..)?;
+        let n = rest.iter().position(|c| *c == 0)?;
+        at += n + 1;
+        Some((&rest[..n], read_uleb128(trie, &mut at) as usize))
+    })
+}
+/// Whether a name ends at a node.
+pub fn export_at(trie: &[u8], node: usize) -> bool {
+    node < trie.len() && terminal(trie, node, 0).is_some()
+}
+/// Looks a name up in the tree of a library's exports, where it is.
+pub fn find_export(trie: &[u8], base: u64, name: &str) -> Option<(ExportKind, u64)> {
+    let (mut node, mut left) = (0, name.as_bytes());
+    // Each step takes a letter at least.
+    while !left.is_empty() {
+        let (letters, next) = branches(trie, node).find(|(l, _)| !l.is_empty() && left.starts_with(l))?;
+        (node, left) = (next, &left[letters.len()..]);
+    }
+    if node >= trie.len() { None } else { terminal(trie, node, base) }
+}
+/// Goes through all exports: each one's name, node, kind and address, until told to stop.
+pub fn each_export(trie: &[u8], base: u64, f: &mut dyn FnMut(&[u8], usize, ExportKind, u64) -> bool) {
+    const DEEPEST: usize = 256;
+    fn go(trie: &[u8], node: usize, base: u64, name: &mut Vec<u8>, deep: usize, f: &mut dyn FnMut(&[u8], usize, ExportKind, u64) -> bool) -> bool {
+        if node >= trie.len() || deep > DEEPEST {
+            return true;
+        }
+        if let Some((kind, at)) = terminal(trie, node, base) {
+            if !f(name, node, kind, at) {
+                return false;
+            }
+        }
+        for (letters, next) in branches(trie, node) {
+            let had = name.len();
+            name.extend_from_slice(letters);
+            let more = go(trie, next, base, name, deep + 1, f);
+            name.truncate(had);
+            if !more {
+                return false;
+            }
+        }
+        true
+    }
+    go(trie, 0, base, &mut Vec::new(), 0, f);
+}
+
 fn walk_trie(
     trie: &[u8],
     node_off: usize,
@@ -166,5 +243,42 @@ fn walk_trie(
         prefix.extend_from_slice(edge);
         walk_trie(trie, child_off, base, prefix, out, depth + 1);
         prefix.truncate(prev_len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_found_where_they_are() {
+        // Nodes are laid one after the other, and pointed at once their places are known.
+        let mut t = vec![0u8, 1, b'_', 0, 0];
+        let middle = t.len() as u8;
+        t[4] = middle;
+        t.extend([0, 3, b'a', b'b', 0, 0, b'x', 0, 0, b'y', 0, 0]);
+        let ab = t.len() as u8;
+        t[middle as usize + 5] = ab;
+        t.extend([2, 0, 5, 1, b'c', 0, 0]);
+        let abc = t.len() as u8;
+        t[ab as usize + 6] = abc;
+        t.extend([3, 0, 0xac, 0x02, 0]);
+        let x = t.len() as u8;
+        t[middle as usize + 8] = x;
+        t.extend([3, 8, 1, 0, 0]);
+        let y = t.len() as u8;
+        t[middle as usize + 11] = y;
+        t.extend([2, 2, 7, 0]);
+        let find = |n: &str| find_export(&t, 0x1000, n);
+        assert_eq!(find("_ab"), Some((ExportKind::Regular, 0x1005)));
+        assert_eq!(find("_abc"), Some((ExportKind::Regular, 0x1000 + 300)));
+        assert_eq!(find("_y"), Some((ExportKind::Absolute, 7)));
+        assert_eq!([find("_x"), find("_a"), find("_abcd"), find("_"), find(""), find("b")], [None; 6]);
+        let mut all = Vec::new();
+        each_export(&t, 0x1000, &mut |n, node, _, at| {
+            all.push((String::from_utf8_lossy(n).into_owned(), node as u8, at));
+            true
+        });
+        assert_eq!(all, [("_ab".into(), ab, 0x1005), ("_abc".into(), abc, 0x112c), ("_y".into(), y, 7)]);
     }
 }

@@ -10,7 +10,7 @@ use crate::runtime::{
     lookup_registered_class, objc_allocateClassPair, objc_registerClassPair, ObjcClass,
 };
 use crate::selector::intern_sel;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -25,11 +25,11 @@ static REALIZED_RAW_CLASSES: OnceLock<RwLock<HashMap<usize, usize>>> = OnceLock:
 static CANON_TO_RAW_CLASSES: OnceLock<RwLock<HashMap<usize, usize>>> = OnceLock::new();
 
 fn global_realized() -> &'static RwLock<HashMap<usize, usize>> {
-    REALIZED_RAW_CLASSES.get_or_init(|| RwLock::new(HashMap::new()))
+    REALIZED_RAW_CLASSES.get_or_init(|| RwLock::new(HashMap::default()))
 }
 
 fn global_canon_to_raw() -> &'static RwLock<HashMap<usize, usize>> {
-    CANON_TO_RAW_CLASSES.get_or_init(|| RwLock::new(HashMap::new()))
+    CANON_TO_RAW_CLASSES.get_or_init(|| RwLock::new(HashMap::default()))
 }
 
 /// Resolve any raw Mach-O class/metaclass pointer from any previously loaded image to its
@@ -367,7 +367,7 @@ pub fn register_macho_objc_sections(
         }
     }
 
-    let mut realized: HashMap<usize, *mut ObjcClass> = HashMap::new();
+    let mut realized: HashMap<usize, *mut ObjcClass> = HashMap::default();
     for sec_name in ["__objc_classlist", "__objc_nlclslist"] {
         if let Some(sec) = find(sec_name) {
             for i in 0..(sec.size / 8).min(MAX_ENTRIES) {

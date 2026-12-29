@@ -40,28 +40,28 @@ fn dock_tile_state() -> &'static Mutex<DockTileState> {
     DOCK_TILE_STATE.get_or_init(|| Mutex::new(DockTileState::default()))
 }
 
-extern "C" fn dock_tile_set_badge(_: *mut c_void, _: *const c_char, label: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dock_tile_set_badge(_: *mut c_void, _: *const c_char, label: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = extract_string(label as *const c_void);
     crate::effects::mark_icon(&s);
     dock_tile_state().lock().unwrap().badge_label = s;
     std::ptr::null_mut()
 }
 
-extern "C" fn dock_tile_badge(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dock_tile_badge(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = dock_tile_state().lock().unwrap().badge_label.clone();
     init_foundation_classes();
     nsstring_from_str(&s)
 }
 
-extern "C" fn dock_tile_display(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dock_tile_display(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-extern "C" fn dock_tile_content_view(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dock_tile_content_view(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dock_tile_state().lock().unwrap().content_view as *mut c_void
 }
 
-extern "C" fn dock_tile_set_content_view(_: *mut c_void, _: *const c_char, view: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dock_tile_set_content_view(_: *mut c_void, _: *const c_char, view: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(view);
     let old = std::mem::replace(&mut dock_tile_state().lock().unwrap().content_view, view);
     release_objc(old);
@@ -118,7 +118,7 @@ pub fn shared_application() -> *mut c_void {
     shared_application_for_class(std::ptr::null())
 }
 
-extern "C" fn app_shared(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_shared(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     shared_application_for_class(cls as *const ObjcClass)
 }
 
@@ -130,21 +130,21 @@ pub(crate) fn application_if_any() -> *mut c_void {
 pub(crate) fn set_policy(policy: isize) {
     APP_ACTIVATION_POLICY.store(policy, Ordering::Release);
 }
-extern "C" fn app_set_policy(_: *mut c_void, _: *const c_char, policy: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_policy(_: *mut c_void, _: *const c_char, policy: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_ACTIVATION_POLICY.store(policy as isize, Ordering::Release);
     1usize as *mut c_void
 }
 
-extern "C" fn app_get_policy(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_get_policy(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_ACTIVATION_POLICY.load(Ordering::Acquire) as *mut c_void
 }
 
-extern "C" fn app_set_delegate(_: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_delegate(_: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_DELEGATE.store(del, Ordering::Release);
     std::ptr::null_mut()
 }
 
-extern "C" fn app_delegate(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_delegate(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_DELEGATE.load(Ordering::Acquire) as *mut c_void
 }
 
@@ -152,14 +152,14 @@ pub(crate) fn get_app_delegate_raw() -> usize {
     APP_DELEGATE.load(Ordering::Acquire)
 }
 
-extern "C" fn app_set_main_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_main_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(menu);
     let old = APP_MAIN_MENU.swap(menu, Ordering::AcqRel);
     release_objc(old);
     std::ptr::null_mut()
 }
 
-extern "C" fn app_main_menu(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_main_menu(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let m = APP_MAIN_MENU.load(Ordering::Acquire);
     if m != 0 {
         return m as *mut c_void;
@@ -181,7 +181,7 @@ extern "C" fn app_main_menu(app: *mut c_void, _: *const c_char, _: usize, _: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn app_set_windows_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_windows_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(menu);
     let old = {
         let mut st = store().lock().unwrap();
@@ -191,11 +191,11 @@ extern "C" fn app_set_windows_menu(_: *mut c_void, _: *const c_char, menu: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn app_windows_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_windows_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().windows_menu as *mut c_void
 }
 
-extern "C" fn app_set_help_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_help_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(menu);
     let old = {
         let mut st = store().lock().unwrap();
@@ -205,11 +205,11 @@ extern "C" fn app_set_help_menu(_: *mut c_void, _: *const c_char, menu: usize, _
     std::ptr::null_mut()
 }
 
-extern "C" fn app_help_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_help_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().help_menu as *mut c_void
 }
 
-extern "C" fn app_set_services_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_services_menu(_: *mut c_void, _: *const c_char, menu: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(menu);
     let old = {
         let mut st = store().lock().unwrap();
@@ -219,20 +219,15 @@ extern "C" fn app_set_services_menu(_: *mut c_void, _: *const c_char, menu: usiz
     std::ptr::null_mut()
 }
 
-extern "C" fn app_services_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_services_menu(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().services_menu as *mut c_void
 }
 
-extern "C" fn app_ordered_documents(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    init_foundation_classes();
-    nsarray_from_vec(Vec::new())
-}
-
-extern "C" fn app_document_window_restored(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_document_window_restored(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-extern "C" fn app_register_search_handler(_: *mut c_void, _: *const c_char, handler: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_register_search_handler(_: *mut c_void, _: *const c_char, handler: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if handler != 0 {
         let mut st = store().lock().unwrap();
         if !st.search_handlers.contains(&handler) {
@@ -242,18 +237,18 @@ extern "C" fn app_register_search_handler(_: *mut c_void, _: *const c_char, hand
     std::ptr::null_mut()
 }
 
-extern "C" fn app_unregister_search_handler(_: *mut c_void, _: *const c_char, handler: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_unregister_search_handler(_: *mut c_void, _: *const c_char, handler: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     store().lock().unwrap().search_handlers.retain(|&h| h != handler);
     std::ptr::null_mut()
 }
 
-extern "C" fn app_activate(_: *mut c_void, _: *const c_char, _flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_activate(_: *mut c_void, _: *const c_char, _flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     crate::focus::become_active();
     crate::focus::hopes_for_keys();
     std::ptr::null_mut()
 }
 
-extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if APP_FINISHED_LAUNCHING.swap(true, Ordering::AcqRel) {
         return std::ptr::null_mut();
     }
@@ -268,13 +263,24 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
         del,
         "applicationWillFinishLaunching:",
     );
+    // Files the app was given come before it is told that it is up, as on a Mac.
+    let given = crate::documents::open_given();
     post_notification_and_delegate(
         "NSApplicationDidFinishLaunchingNotification",
         app,
         del,
         "applicationDidFinishLaunching:",
     );
-    open_untitled_document_if_needed(app, del);
+    if !crate::documents::controller().is_null() {
+        crate::documents::fill_recent_menu();
+        if crate::documents::open_what_was_kept() || given {
+            trace_app(format_args!("opened what was given or kept"));
+        } else {
+            open_untitled_document_if_needed(app, del);
+        }
+    } else if !given {
+        open_untitled_document_if_needed(app, del);
+    }
     post_notification_and_delegate(
         "NSApplicationWillBecomeActiveNotification",
         app,
@@ -298,9 +304,11 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
 
 fn open_untitled_document_if_needed(app: *mut c_void, del: *mut c_void) {
     let has_visible_window = windows().lock().unwrap().values().any(|w| w.visible && !w.closed);
-    let has_doc_types = crate::constants::has_editor_document_types();
+    let has_doc_types = crate::documents::makes_documents();
     trace_app(format_args!("open_untitled: has_visible={has_visible_window} has_doc_types={has_doc_types}"));
-    if has_visible_window || !has_doc_types {
+    // An app that keeps its own documents is asked too, if it answers to that.
+    let asks_itself = obuntu_abi_foundation::support::responds(del, "applicationOpenUntitledFile:");
+    if has_visible_window || !has_doc_types && !asks_itself {
         return;
     }
     let should_open = if !del.is_null() {
@@ -329,6 +337,9 @@ fn open_untitled_document_if_needed(app: *mut c_void, del: *mut c_void) {
             }
         }
     }
+    if !has_doc_types {
+        return;
+    }
     let dc_cls = objc_getClass(b"NSDocumentController\0".as_ptr() as *const c_char);
     if dc_cls.is_null() {
         return;
@@ -354,7 +365,7 @@ fn trace_app(what: std::fmt::Arguments) {
     }
 }
 
-extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     trace_app(format_args!("-run (nested={})", APP_RUNNING.load(Ordering::Acquire)));
     APP_RUNNING.store(true, Ordering::Release);
     instantiate_nib_app_delegate(app);
@@ -395,6 +406,7 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
     let started = *EVENT_LOOP_STARTED.get_or_init(Instant::now);
 
     quit_on_sigterm();
+    crate::pace::begin();
 
     while APP_RUNNING.load(Ordering::Acquire) {
         if QUIT_REQUESTED.load(Ordering::Acquire) && !QUIT_SENT.swap(true, Ordering::AcqRel) {
@@ -409,7 +421,7 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
             objc_msgSend(app, intern_sel("sendEvent:"), ev as usize, 0, 0, 0);
         }
         let cf_work = runloop::cf_runloop_pump_current(16);
-        let active = pump_all_windows(if cf_work { 0 } else { 16 });
+        let active = pump_all_windows(0);
         if active > 0 {
             had_active_window = true;
         }
@@ -439,11 +451,11 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
         if let Some(limit) = auto_close {
             auto_close_tick(app, started.elapsed(), limit);
         }
-        if active == 0 && !cf_work {
-            if had_active_window && auto_close.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(8));
+        if active == 0 && !cf_work && had_active_window && auto_close.is_none() {
+            break;
+        }
+        if !cf_work && !crate::events::has_queued_events() {
+            runloop::cf_runloop_wait_current(crate::pace::rest());
         }
     }
     if !shot_saved {
@@ -457,7 +469,7 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
     std::ptr::null_mut()
 }
 
-extern "C" fn app_stop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_stop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     trace_app(format_args!("-stop:"));
     APP_RUNNING.store(false, Ordering::Release);
     std::ptr::null_mut()
@@ -551,17 +563,36 @@ fn finish_termination(app: *mut c_void) -> ! {
             ws.wayland = None;
         }
     }
-    std::process::exit(0)
+    end_in_any_case();
+    obuntu_abi_darwin::signals::end(0)
+}
+/// The app is done, and its windows are gone. What the C library still runs at the end, or
+/// another thread, must not keep it from ending.
+fn end_in_any_case() {
+    const PATIENCE: Duration = Duration::from_secs(10);
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    let _ = std::thread::Builder::new().name("last resort".into()).spawn(|| {
+        std::thread::sleep(PATIENCE);
+        eprintln!("[obuntu-mac-aot] The app was done but did not end within {PATIENCE:?}; ending it.");
+        // SAFETY: ends the process, running nothing more of it.
+        unsafe { _exit(0) }
+    });
 }
 
 /// `-[NSApplication terminate:]`: asks the delegate `applicationShouldTerminate:`;
 /// Cancel returns, Later defers to `replyToApplicationShouldTerminate:`, Now exits.
-extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if TERMINATING.load(Ordering::Acquire) || TERMINATE_PENDING.load(Ordering::Acquire) {
         trace_app(format_args!("-terminate: ignored (termination already in progress)"));
         return std::ptr::null_mut();
     }
     APP_INSTANCE.store(app as usize, Ordering::Release);
+    // Changes that are not saved are asked about before the app's delegate is.
+    if !crate::documents::may_quit() {
+        return std::ptr::null_mut();
+    }
     let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
     let mut reply = 1usize;
     if !del.is_null() {
@@ -583,7 +614,7 @@ extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usi
 }
 
 /// `-[NSApplication replyToApplicationShouldTerminate:]`.
-extern "C" fn app_reply_should_terminate(app: *mut c_void, _: *const c_char, should: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_reply_should_terminate(app: *mut c_void, _: *const c_char, should: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     trace_app(format_args!("-replyToApplicationShouldTerminate:{}", should & 0xff));
     if !TERMINATE_PENDING.swap(false, Ordering::AcqRel) {
         return std::ptr::null_mut();
@@ -617,7 +648,7 @@ fn auto_close_tick(app: *mut c_void, elapsed: Duration, limit: Duration) {
     }
 }
 
-extern "C" fn app_is_running(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_is_running(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     (APP_RUNNING.load(Ordering::Acquire) as usize) as *mut c_void
 }
 
@@ -626,7 +657,7 @@ static EVENT_LOOP_SHOT_SAVED: AtomicBool = AtomicBool::new(false);
 
 /// `-nextEventMatchingMask:untilDate:inMode:dequeue:`: services the run loop and windows
 /// until an event matching `mask` is queued or `until` passes (nil `until` polls once).
-extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, until: *mut c_void, mode: *const c_void, dequeue: bool) -> *mut c_void {
+extern "C-unwind" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, until: *mut c_void, mode: *const c_void, dequeue: bool) -> *mut c_void {
     let deadline = obuntu_abi_foundation::url_date::nsdate_to_unix_secs(until).map(|unix| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         Instant::now() + Duration::from_secs_f64((unix - now).clamp(0.0, 3600.0 * 24.0))
@@ -651,7 +682,7 @@ extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, u
         let now = Instant::now();
         match deadline {
             Some(d) if d > now => {
-                let ms = (d - now).as_millis().min(16) as i32;
+                let ms = (d - now).as_millis().min(crate::pace::rest() as u128) as i32;
                 wait_in(mode, ms.max(1));
             }
             _ => return std::ptr::null_mut(),
@@ -711,11 +742,11 @@ fn service_app_once(app: *mut c_void, mode: *const c_void) {
     }
 }
 
-extern "C" fn app_is_active(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_is_active(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_ACTIVE.load(Ordering::Acquire) as usize as *mut c_void
 }
 
-extern "C" fn app_occlusion_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_occlusion_state(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let active = APP_ACTIVE.load(Ordering::Acquire)
         || APP_RUNNING.load(Ordering::Acquire)
         || APP_FINISHED_LAUNCHING.load(Ordering::Acquire)
@@ -723,7 +754,7 @@ extern "C" fn app_occlusion_state(_: *mut c_void, _: *const c_char, _: usize, _:
     (if active { NS_APPLICATION_OCCLUSION_STATE_VISIBLE } else { 0 }) as *mut c_void
 }
 
-extern "C" fn app_key_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_key_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !APP_ACTIVE.load(Ordering::Acquire) && APP_FINISHED_LAUNCHING.load(Ordering::Acquire) {
         return std::ptr::null_mut();
     }
@@ -744,7 +775,7 @@ fn is_live_nswindow(id: usize) -> bool {
     !ns_win.is_null() && obuntu_abi_objc::runtime::objc_opt_isKindOfClass(ptr as *mut c_void, ns_win)
 }
 
-extern "C" fn app_main_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_main_window(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !APP_ACTIVE.load(Ordering::Acquire) && APP_FINISHED_LAUNCHING.load(Ordering::Acquire) {
         return std::ptr::null_mut();
     }
@@ -756,7 +787,7 @@ extern "C" fn app_main_window(_: *mut c_void, _: *const c_char, _: usize, _: usi
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn app_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let wins: Vec<*mut c_void> = {
         let mut map = windows().lock().unwrap();
         map.retain(|&id, _| is_live_nswindow(id));
@@ -769,7 +800,7 @@ extern "C" fn app_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, 
     nsarray_from_vec(wins)
 }
 
-extern "C" fn app_ordered_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_ordered_windows(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let wins: Vec<*mut c_void> = {
         let mut map = windows().lock().unwrap();
         map.retain(|&id, _| is_live_nswindow(id));
@@ -791,7 +822,7 @@ extern "C" fn app_ordered_windows(_: *mut c_void, _: *const c_char, _: usize, _:
     nsarray_from_vec(wins)
 }
 
-extern "C" fn app_dock_tile(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_dock_tile(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let existing = APP_DOCK_TILE.load(Ordering::Acquire);
     if existing != 0 {
         return existing as *mut c_void;
@@ -807,12 +838,12 @@ extern "C" fn app_dock_tile(_: *mut c_void, _: *const c_char, _: usize, _: usize
     }
 }
 
-extern "C" fn app_set_touch_bar(_: *mut c_void, _: *const c_char, tb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_set_touch_bar(_: *mut c_void, _: *const c_char, tb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_TOUCH_BAR.store(tb, Ordering::Release);
     std::ptr::null_mut()
 }
 
-extern "C" fn app_touch_bar(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn app_touch_bar(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     APP_TOUCH_BAR.load(Ordering::Acquire) as *mut c_void
 }
 
@@ -862,7 +893,6 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     class_addMethod(cls, intern_sel("helpMenu"), app_help_menu as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setServicesMenu:"), app_set_services_menu as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("servicesMenu"), app_services_menu as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderedDocuments"), app_ordered_documents as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("documentWindowRestored"), app_document_window_restored as *const c_void, std::ptr::null());
     class_addMethod(
         cls,
@@ -884,7 +914,7 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     if objc_getClass(dt_name.as_ptr()).is_null() {
         let dt = objc_allocateClassPair(ns_obj, dt_name.as_ptr(), 0);
         class_addMethod(dt, intern_sel("setBadgeLabel:"), dock_tile_set_badge as *const c_void, std::ptr::null());
-        extern "C" fn dock_tile_size(_: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
+        extern "C-unwind" fn dock_tile_size(_: *mut c_void, _: *const c_char) -> obuntu_bridge_cg::CGSize {
             obuntu_bridge_cg::CGSize { width: 128.0, height: 128.0 }
         }
         class_addMethod(dt, intern_sel("size"), dock_tile_size as *const c_void, std::ptr::null());
@@ -896,10 +926,10 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     }
 
     // Register AppKit Services menu classes queried by Chromium/AppKit apps
-    extern "C" fn service_entry_bundle_id(_self: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn service_entry_bundle_id(_self: *mut c_void, _sel: *const c_char) -> *mut c_void {
         obuntu_abi_foundation::strings::nsstring_from_str("")
     }
-    extern "C" fn services_menu_noop(_self: *mut c_void, _sel: *const c_char, _a: usize, _b: usize, _c: usize) {}
+    extern "C-unwind" fn services_menu_noop(_self: *mut c_void, _sel: *const c_char, _a: usize, _b: usize, _c: usize) {}
     let se_name = CString::new("_NSServiceEntry").unwrap();
     if objc_getClass(se_name.as_ptr()).is_null() {
         let se = objc_allocateClassPair(std::ptr::null(), se_name.as_ptr(), 0);

@@ -1,6 +1,6 @@
 //! Objective-C selector interning (`SEL` = canonical NUL-terminated static C-string pointer).
 
-use std::collections::{HashMap, HashSet};
+use obuntu_abi_darwin::fast::{HashMap, HashSet};
 use std::ffi::{c_char, CStr, CString};
 use std::sync::{Mutex, OnceLock};
 
@@ -14,8 +14,8 @@ static SEL_TABLE: OnceLock<Mutex<SelTable>> = OnceLock::new();
 fn table() -> &'static Mutex<SelTable> {
     SEL_TABLE.get_or_init(|| {
         Mutex::new(SelTable {
-            map: HashMap::with_capacity(512),
-            ptrs: HashSet::with_capacity(512),
+            map: HashMap::with_capacity_and_hasher(512, Default::default()),
+            ptrs: HashSet::with_capacity_and_hasher(512, Default::default()),
         })
     })
 }
@@ -57,7 +57,7 @@ pub extern "C" fn sel_getName(sel: *const c_char) -> *const c_char {
     }
 }
 
-pub extern "C" fn sel_isEqual(lhs: *const c_char, rhs: *const c_char) -> bool {
+pub extern "C-unwind" fn sel_isEqual(lhs: *const c_char, rhs: *const c_char) -> bool {
     if lhs == rhs {
         return true;
     }

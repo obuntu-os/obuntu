@@ -34,7 +34,7 @@ fn attach_vm(this: Id, group: *mut Group) {
     VMS.lock().unwrap_or_else(|e| e.into_inner()).push((group as usize, this as usize));
 }
 
-extern "C" fn vm_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn vm_init(this: Id, _: Sel) -> Id {
     attach_vm(this, JSContextGroupCreate());
     this
 }
@@ -54,13 +54,13 @@ fn group_of_vm(vm: Id) -> *mut Group {
     unsafe { payload_ref::<Vm>(vm) }.map_or(std::ptr::null_mut(), |v| v.group)
 }
 
-extern "C" fn vm_add_reference(this: Id, _: Sel, object: Id, owner: Id) {
+extern "C-unwind" fn vm_add_reference(this: Id, _: Sel, object: Id, owner: Id) {
     let g = group_of_vm(this);
     if !g.is_null() {
         unsafe { managed::add_reference(g, object, owner) };
     }
 }
-extern "C" fn vm_remove_reference(this: Id, _: Sel, object: Id, owner: Id) {
+extern "C-unwind" fn vm_remove_reference(this: Id, _: Sel, object: Id, owner: Id) {
     let g = group_of_vm(this);
     if !g.is_null() {
         unsafe { managed::remove_reference(g, object, owner) };
@@ -112,21 +112,21 @@ unsafe fn attach_context(this: Id, c: *mut Ctx, vm: Id) {
     unsafe { (*c).objc.store(this as usize, Ordering::Release) };
 }
 
-extern "C" fn ctx_init_with_vm(this: Id, _: Sel, vm: Id) -> Id {
+extern "C-unwind" fn ctx_init_with_vm(this: Id, _: Sel, vm: Id) -> Id {
     let vm = if vm.is_null() { send(send(cls("JSVirtualMachine"), "alloc", &[]), "init", &[]) } else { objc_retain(vm) };
     unsafe { attach_context(this, JSGlobalContextCreateInGroup(group_of_vm(vm), std::ptr::null_mut()), vm) };
     this
 }
-extern "C" fn ctx_init(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn ctx_init(this: Id, s: Sel) -> Id {
     ctx_init_with_vm(this, s, NIL)
 }
-extern "C" fn ctx_with_ref(_: Id, _: Sel, c: *mut Ctx) -> Id {
+extern "C-unwind" fn ctx_with_ref(_: Id, _: Sel, c: *mut Ctx) -> Id {
     if c.is_null() { NIL } else { unsafe { context_object(c) } }
 }
-extern "C" fn ctx_ref(this: Id, _: Sel) -> *mut Ctx {
+extern "C-unwind" fn ctx_ref(this: Id, _: Sel) -> *mut Ctx {
     ctx_of(this)
 }
-extern "C" fn ctx_vm(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ctx_vm(this: Id, _: Sel) -> Id {
     unsafe { payload_ref::<Context>(this) }.map_or(NIL, |c| c.vm as Id)
 }
 
@@ -144,7 +144,7 @@ pub fn report_exception(context: Id, exc: Ref) {
     block_release(block);
 }
 
-extern "C" fn ctx_eval_url(this: Id, _: Sel, script: Id, url: Id) -> Id {
+extern "C-unwind" fn ctx_eval_url(this: Id, _: Sel, script: Id, url: Id) -> Id {
     let c = ctx_of(this);
     if c.is_null() {
         return NIL;
@@ -161,20 +161,20 @@ extern "C" fn ctx_eval_url(this: Id, _: Sel, script: Id, url: Id) -> Id {
         value::result(this, r, exc)
     }
 }
-extern "C" fn ctx_eval(this: Id, s: Sel, script: Id) -> Id {
+extern "C-unwind" fn ctx_eval(this: Id, s: Sel, script: Id) -> Id {
     ctx_eval_url(this, s, script, NIL)
 }
-extern "C" fn ctx_global(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ctx_global(this: Id, _: Sel) -> Id {
     let c = ctx_of(this);
     if c.is_null() { NIL } else { new_value(this, unsafe { JSContextGetGlobalObject(c) }) }
 }
-extern "C" fn ctx_get_subscript(this: Id, s: Sel, key: Id) -> Id {
+extern "C-unwind" fn ctx_get_subscript(this: Id, s: Sel, key: Id) -> Id {
     send(ctx_global(this, s), "valueForProperty:", &[key as usize])
 }
-extern "C" fn ctx_set_subscript(this: Id, s: Sel, object: Id, key: Id) {
+extern "C-unwind" fn ctx_set_subscript(this: Id, s: Sel, object: Id, key: Id) {
     send(ctx_global(this, s), "setValue:forProperty:", &[object as usize, key as usize]);
 }
-extern "C" fn ctx_exception(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ctx_exception(this: Id, _: Sel) -> Id {
     match unsafe { payload_ref::<Context>(this) }.map_or(0, |c| c.exception) {
         0 => NIL,
         e => new_value(this, e),
@@ -184,7 +184,7 @@ extern "C" fn ctx_exception(this: Id, _: Sel) -> Id {
 fn swap_exception(context: Id, exc: Ref) -> Ref {
     unsafe { payload_mut::<Context>(context) }.map_or(0, |c| std::mem::replace(&mut c.exception, exc))
 }
-extern "C" fn ctx_set_exception(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn ctx_set_exception(this: Id, _: Sel, v: Id) {
     let c = ctx_of(this);
     if c.is_null() {
         return;
@@ -195,20 +195,20 @@ extern "C" fn ctx_set_exception(this: Id, _: Sel, v: Id) {
         JSValueUnprotect(c, swap_exception(this, r));
     }
 }
-extern "C" fn ctx_handler(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ctx_handler(this: Id, _: Sel) -> Id {
     unsafe { payload_ref::<Context>(this) }.map_or(NIL, |c| c.handler as Id)
 }
-extern "C" fn ctx_set_handler(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn ctx_set_handler(this: Id, _: Sel, block: Id) {
     if let Some(c) = unsafe { payload_mut::<Context>(this) } {
         let old = std::mem::replace(&mut c.handler, block_copy(block) as usize);
         block_release(old as Id);
     }
 }
-extern "C" fn ctx_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ctx_name(this: Id, _: Sel) -> Id {
     let c = ctx_of(this);
     if c.is_null() || unsafe { (*c).name.is_null() } { NIL } else { ns(&unsafe { jstr_string((*c).name) }) }
 }
-extern "C" fn ctx_set_name(this: Id, _: Sel, name: Id) {
+extern "C-unwind" fn ctx_set_name(this: Id, _: Sel, name: Id) {
     let c = ctx_of(this);
     if !c.is_null() {
         unsafe {
@@ -218,10 +218,10 @@ extern "C" fn ctx_set_name(this: Id, _: Sel, name: Id) {
         }
     }
 }
-extern "C" fn ctx_inspectable(this: Id, _: Sel) -> Bool {
+extern "C-unwind" fn ctx_inspectable(this: Id, _: Sel) -> Bool {
     unsafe { ctx_of(this).as_ref() }.is_some_and(|c| c.inspectable) as Bool
 }
-extern "C" fn ctx_set_inspectable(this: Id, _: Sel, on: Bool) {
+extern "C-unwind" fn ctx_set_inspectable(this: Id, _: Sel, on: Bool) {
     if let Some(c) = unsafe { ctx_of(this).as_mut() } {
         c.inspectable = on as u8 != 0;
     }
@@ -263,16 +263,16 @@ pub unsafe fn in_callback(c: *mut Ctx, callee: Ref, this: Ref, args: &[Ref], exc
 fn current<R>(f: impl FnOnce(&Callback) -> R) -> Option<R> {
     CALLBACKS.with_borrow(|s| s.last().map(f))
 }
-extern "C" fn current_context(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn current_context(_: Id, _: Sel) -> Id {
     current(|c| c.context as Id).unwrap_or(NIL)
 }
-extern "C" fn current_this(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn current_this(_: Id, _: Sel) -> Id {
     current(|c| (c.context as Id, c.this)).map_or(NIL, |(c, v)| new_value(c, v))
 }
-extern "C" fn current_callee(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn current_callee(_: Id, _: Sel) -> Id {
     current(|c| (c.context as Id, c.callee)).map_or(NIL, |(c, v)| new_value(c, v))
 }
-extern "C" fn current_arguments(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn current_arguments(_: Id, _: Sel) -> Id {
     current(|c| (c.context as Id, c.args.clone())).map_or(NIL, |(c, args)| {
         auto(nsarray_from_vec(args.into_iter().map(|a| new_value(c, a)).collect()))
     })

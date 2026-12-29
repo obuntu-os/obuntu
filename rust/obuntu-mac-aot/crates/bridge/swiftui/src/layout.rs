@@ -104,6 +104,7 @@ pub enum Item {
     Shortcut { key: String, modifiers: u64, target: HitTarget },
     /// An area reporting the pointer entering and leaving it.
     Hover { rect: Rect, action: Rc<crate::swift::Closure> },
+    Geometry { rect: Rect, spec: Rc<crate::lifetimes::GeometrySpec> },
 }
 
 #[derive(Clone)]
@@ -190,26 +191,37 @@ fn wrap(runs: Vec<StyledRun>, max: Option<f64>, limit: Option<usize>) -> Vec<Vec
                 lines.push(Vec::new());
                 x = 0.0;
             }
-            let mut piece = String::new();
-            for word in para.split_inclusive(' ') {
-                let candidate = format!("{piece}{word}");
-                let w = text_width(&candidate, &run.font);
-                if max.is_some_and(|m| x + w > m + 0.5) && (!piece.is_empty() || x > 0.0) {
-                    if !piece.is_empty() {
-                        let pw = text_width(&piece, &run.font);
-                        lines.last_mut().unwrap().push(StyledRun { text: piece.clone(), width: pw, ..run.clone() });
+            let font = ct_font(&run.font);
+            let width = |t: &str| obuntu_bridge_cg::text::CTLine::new(t, font.clone(), None).measure_width();
+            let mut rest = para;
+            while !rest.is_empty() {
+                let w = width(rest);
+                let fits = |w: f64| max.is_none_or(|m| x + w <= m + 0.5);
+                let (piece, w) = if fits(w) {
+                    (rest, w)
+                } else {
+                    // As many words as there is room for: a longer piece is never narrower.
+                    let ends: Vec<usize> = rest.split_inclusive(' ').scan(0, |at, word| {
+                        *at += word.len();
+                        Some(*at)
+                    }).collect();
+                    let mut n = ends[..ends.len() - 1].partition_point(|&e| fits(width(&rest[..e])));
+                    if n == 0 && x > 0.0 {
+                        lines.push(Vec::new());
+                        x = 0.0;
+                        continue;
                     }
+                    // A word that is wider than the line has one to itself.
+                    n = n.max(1);
+                    (&rest[..ends[n - 1]], width(&rest[..ends[n - 1]]))
+                };
+                lines.last_mut().unwrap().push(StyledRun { text: piece.to_owned(), width: w, ..run.clone() });
+                rest = &rest[piece.len()..];
+                x += w;
+                if !rest.is_empty() {
                     lines.push(Vec::new());
                     x = 0.0;
-                    piece = word.to_owned();
-                } else {
-                    piece = candidate;
                 }
-            }
-            if !piece.is_empty() {
-                let pw = text_width(&piece, &run.font);
-                x += pw;
-                lines.last_mut().unwrap().push(StyledRun { text: piece, width: pw, ..run.clone() });
             }
         }
     }
@@ -578,6 +590,7 @@ pub fn item_kind(i: &Item) -> &'static str {
         Item::Tooltip { .. } => "tooltip",
         Item::Shortcut { .. } => "shortcut",
         Item::Hover { .. } => "hover",
+        Item::Geometry { .. } => "geometry",
     }
 }
 
@@ -585,7 +598,7 @@ pub fn item_kind(i: &Item) -> &'static str {
 fn is_interactive(i: &Item) -> bool {
     matches!(
         i,
-        Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } | Item::Shortcut { .. } | Item::Hover { .. }
+        Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } | Item::Shortcut { .. } | Item::Hover { .. } | Item::Geometry { .. }
     )
 }
 
@@ -701,6 +714,10 @@ fn place_modified(content: &Node, m: &Modifier, r: Rect, env: &Env, out: &mut Ve
         Modifier::OnHover(action) => {
             place(content, r, &env2, out);
             out.push(Item::Hover { rect: r, action: action.clone() });
+        }
+        Modifier::OnGeometry(spec) => {
+            place(content, r, &env2, out);
+            out.push(Item::Geometry { rect: r, spec: spec.clone() });
         }
         Modifier::KeyboardShortcut(key, modifiers) => {
             let start = out.len();

@@ -80,60 +80,60 @@ fn make(context: Id, f: impl FnOnce(*mut Ctx, *mut Ref) -> Ref) -> Id {
 
 // ----- creation -----
 
-extern "C" fn with_object(_: Id, _: Sel, o: Id, context: Id) -> Id {
+extern "C-unwind" fn with_object(_: Id, _: Sel, o: Id, context: Id) -> Id {
     make(context, |c, _| unsafe { to_js(context, c, o) })
 }
-extern "C" fn with_ref(_: Id, _: Sel, r: Ref, context: Id) -> Id {
+extern "C-unwind" fn with_ref(_: Id, _: Sel, r: Ref, context: Id) -> Id {
     new_value(context, r)
 }
-extern "C" fn with_bool(_: Id, _: Sel, b: Bool, context: Id) -> Id {
+extern "C-unwind" fn with_bool(_: Id, _: Sel, b: Bool, context: Id) -> Id {
     make(context, |c, _| unsafe { JSValueMakeBoolean(c, b) })
 }
-extern "C" fn with_int32(_: Id, _: Sel, i: i32, context: Id) -> Id {
+extern "C-unwind" fn with_int32(_: Id, _: Sel, i: i32, context: Id) -> Id {
     new_value(context, number(i as f64))
 }
-extern "C" fn with_uint32(_: Id, _: Sel, i: u32, context: Id) -> Id {
+extern "C-unwind" fn with_uint32(_: Id, _: Sel, i: u32, context: Id) -> Id {
     new_value(context, number(i as f64))
 }
 // Floating-point arguments do not take up integer registers: the context is the first of those.
-extern "C" fn with_double(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_double(_: Id, _: Sel, context: Id) -> Id {
     new_value(context, number(msg_f64(0, 0)))
 }
-extern "C" fn with_point(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_point(_: Id, _: Sel, context: Id) -> Id {
     make(context, |c, _| unsafe { convert::object_with(c, &[("x", msg_f64(0, 0)), ("y", msg_f64(1, 0))]) })
 }
-extern "C" fn with_size(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_size(_: Id, _: Sel, context: Id) -> Id {
     make(context, |c, _| unsafe { convert::object_with(c, &[("width", msg_f64(0, 0)), ("height", msg_f64(1, 0))]) })
 }
-extern "C" fn with_range(_: Id, _: Sel, location: usize, length: usize, context: Id) -> Id {
+extern "C-unwind" fn with_range(_: Id, _: Sel, location: usize, length: usize, context: Id) -> Id {
     make(context, |c, _| unsafe { convert::object_with(c, &[("location", location as f64), ("length", length as f64)]) })
 }
-extern "C" fn with_rect(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_rect(_: Id, _: Sel, context: Id) -> Id {
     let [x, y, w, h] = msg_rect([0; 4]);
     make(context, |c, _| unsafe { convert::object_with(c, &[("x", x), ("y", y), ("width", w), ("height", h)]) })
 }
-extern "C" fn with_null(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_null(_: Id, _: Sel, context: Id) -> Id {
     new_value(context, REF_NULL)
 }
-extern "C" fn with_undefined(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn with_undefined(_: Id, _: Sel, context: Id) -> Id {
     new_value(context, REF_UNDEFINED)
 }
-extern "C" fn new_object(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn new_object(_: Id, _: Sel, context: Id) -> Id {
     make(context, |c, _| unsafe { convert::object_with(c, &[]) })
 }
-extern "C" fn new_array(_: Id, _: Sel, context: Id) -> Id {
+extern "C-unwind" fn new_array(_: Id, _: Sel, context: Id) -> Id {
     make(context, |c, e| unsafe { JSObjectMakeArray(c, 0, std::ptr::null(), e) })
 }
-extern "C" fn new_error(_: Id, _: Sel, message: Id, context: Id) -> Id {
+extern "C-unwind" fn new_error(_: Id, _: Sel, message: Id, context: Id) -> Id {
     make(context, |c, e| unsafe { JSObjectMakeError(c, 1, &string(c, &text(message)), e) })
 }
-extern "C" fn new_regexp(_: Id, _: Sel, pattern: Id, flags: Id, context: Id) -> Id {
+extern "C-unwind" fn new_regexp(_: Id, _: Sel, pattern: Id, flags: Id, context: Id) -> Id {
     make(context, |c, e| unsafe {
         let args = [string(c, &text(pattern)), string(c, &text(flags))];
         JSObjectMakeRegExp(c, 2, args.as_ptr(), e)
     })
 }
-extern "C" fn new_symbol(_: Id, _: Sel, description: Id, context: Id) -> Id {
+extern "C-unwind" fn new_symbol(_: Id, _: Sel, description: Id, context: Id) -> Id {
     make(context, |c, _| unsafe {
         let s = JSStringCreateWithCFString(description);
         let r = JSValueMakeSymbol(c, s);
@@ -144,7 +144,7 @@ extern "C" fn new_symbol(_: Id, _: Sel, description: Id, context: Id) -> Id {
 
 /// `executor` is `void (^)(JSValue *resolve, JSValue *reject)`; an exception it leaves in the
 /// context rejects the promise.
-extern "C" fn new_promise(_: Id, _: Sel, context: Id, executor: Id) -> Id {
+extern "C-unwind" fn new_promise(_: Id, _: Sel, context: Id, executor: Id) -> Id {
     make(context, |c, e| unsafe {
         let (mut resolve, mut reject) = (0, 0);
         let p = JSObjectMakeDeferredPromise(c, &mut resolve, &mut reject, e);
@@ -170,46 +170,46 @@ fn settled(how: &'static std::ffi::CStr, value: Id, context: Id) -> Id {
         give(c, helper(c, how, &mut [decode(v)]), e)
     })
 }
-extern "C" fn promise_resolved(_: Id, _: Sel, value: Id, context: Id) -> Id {
+extern "C-unwind" fn promise_resolved(_: Id, _: Sel, value: Id, context: Id) -> Id {
     settled(c"resolved", value, context)
 }
-extern "C" fn promise_rejected(_: Id, _: Sel, reason: Id, context: Id) -> Id {
+extern "C-unwind" fn promise_rejected(_: Id, _: Sel, reason: Id, context: Id) -> Id {
     settled(c"rejected", reason, context)
 }
 
 // ----- conversion -----
 
-extern "C" fn value_ref(this: Id, _: Sel) -> Ref {
+extern "C-unwind" fn value_ref(this: Id, _: Sel) -> Ref {
     ref_of(this).unwrap_or(0)
 }
-extern "C" fn value_context(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn value_context(this: Id, _: Sel) -> Id {
     unsafe { payload_ref::<Value>(this) }.map_or(NIL, |v| v.context as Id)
 }
-extern "C" fn to_object(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn to_object(this: Id, _: Sel) -> Id {
     with(this, NIL, |_, c, r, e| unsafe { convert::to_objc(c, r, e) })
 }
-extern "C" fn to_object_of_class(this: Id, _: Sel, class: Id) -> Id {
+extern "C-unwind" fn to_object_of_class(this: Id, _: Sel, class: Id) -> Id {
     let o = to_object(this, std::ptr::null());
     if !o.is_null() && send_bool(o, "isKindOfClass:", &[class as usize]) { o } else { NIL }
 }
-extern "C" fn to_bool(this: Id, _: Sel) -> Bool {
+extern "C-unwind" fn to_bool(this: Id, _: Sel) -> Bool {
     with(this, 0, |_, c, r, _| unsafe { (JS_ToBool((*c).q, decode(r)) > 0) as Bool })
 }
-extern "C" fn to_double(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn to_double(this: Id, _: Sel) -> f64 {
     with(this, f64::NAN, |_, c, r, e| unsafe { to_number(c, r, e) })
 }
-extern "C" fn to_int32(this: Id, _: Sel) -> i32 {
+extern "C-unwind" fn to_int32(this: Id, _: Sel) -> i32 {
     with(this, 0, |_, c, r, e| unsafe { JSValueToInt32(c, r, e) })
 }
-extern "C" fn to_uint32(this: Id, _: Sel) -> u32 {
+extern "C-unwind" fn to_uint32(this: Id, _: Sel) -> u32 {
     to_int32(this, std::ptr::null()) as u32
 }
-extern "C" fn to_int64(this: Id, _: Sel) -> u64 {
+extern "C-unwind" fn to_int64(this: Id, _: Sel) -> u64 {
     with(this, 0, |_, c, r, e| unsafe { to_u64(c, r, e) })
 }
 macro_rules! conversions {
     ($($name:ident $f:expr),*) => {$(
-        extern "C" fn $name(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $name(this: Id, _: Sel) -> Id {
             with(this, NIL, |context, c, r, e| unsafe { $f(context, c, r, e) })
         }
     )*};
@@ -224,26 +224,26 @@ conversions!(
 fn pair(this: Id, names: [&str; 2]) -> [f64; 2] {
     with(this, [f64::NAN; 2], |_, c, r, e| unsafe { convert::fields(c, r, names, e) })
 }
-extern "C" fn to_point(this: Id, _: Sel) -> NSPoint {
+extern "C-unwind" fn to_point(this: Id, _: Sel) -> NSPoint {
     let [x, y] = pair(this, ["x", "y"]);
     NSPoint { x, y }
 }
-extern "C" fn to_size(this: Id, _: Sel) -> NSSize {
+extern "C-unwind" fn to_size(this: Id, _: Sel) -> NSSize {
     let [width, height] = pair(this, ["width", "height"]);
     NSSize { width, height }
 }
-extern "C" fn to_rect(this: Id, s: Sel) -> NSRect {
+extern "C-unwind" fn to_rect(this: Id, s: Sel) -> NSRect {
     let (p, z) = (to_point(this, s), to_size(this, s));
     NSRect::new(p.x, p.y, z.width, z.height)
 }
-extern "C" fn to_range(this: Id, _: Sel) -> NSRange {
+extern "C-unwind" fn to_range(this: Id, _: Sel) -> NSRange {
     let [location, length] = pair(this, ["location", "length"]).map(|d| wrap_to_u32(d) as usize);
     NSRange { location, length }
 }
 
 macro_rules! tests {
     ($($name:ident $f:ident),*) => {$(
-        extern "C" fn $name(this: Id, _: Sel) -> Bool {
+        extern "C-unwind" fn $name(this: Id, _: Sel) -> Bool {
             with(this, 0, |_, c, r, _| unsafe { $f(c, r) })
         }
     )*};
@@ -253,19 +253,19 @@ tests!(
     is_string JSValueIsString, is_object_value JSValueIsObject, is_array JSValueIsArray, is_date JSValueIsDate,
     is_symbol JSValueIsSymbol, is_bigint JSValueIsBigInt
 );
-extern "C" fn is_equal(this: Id, _: Sel, o: Id) -> Bool {
+extern "C-unwind" fn is_equal(this: Id, _: Sel, o: Id) -> Bool {
     with(this, 0, |x, c, r, _| unsafe { JSValueIsStrictEqual(c, r, to_js(x, c, o)) })
 }
-extern "C" fn is_loosely_equal(this: Id, _: Sel, o: Id) -> Bool {
+extern "C-unwind" fn is_loosely_equal(this: Id, _: Sel, o: Id) -> Bool {
     with(this, 0, |x, c, r, e| unsafe { JSValueIsEqual(c, r, to_js(x, c, o), e) })
 }
-extern "C" fn is_instance_of(this: Id, _: Sel, o: Id) -> Bool {
+extern "C-unwind" fn is_instance_of(this: Id, _: Sel, o: Id) -> Bool {
     with(this, 0, |x, c, r, e| unsafe {
         let ctor = JSValueToObject(c, to_js(x, c, o), e);
         if ctor == 0 { 0 } else { JSValueIsInstanceOfConstructor(c, r, ctor, e) }
     })
 }
-extern "C" fn description(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn description(this: Id, s: Sel) -> Id {
     match ref_of(this).and_then(|r| unsafe { convert::unwrap(decode(r)) }) {
         Some(o) => send(o, "description", &[]),
         None => to_string(this, s),
@@ -291,31 +291,31 @@ fn set(this: Id, value: Id, key: impl FnOnce(Id, *mut Ctx) -> Ref) {
         }
     })
 }
-extern "C" fn value_for_property(this: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn value_for_property(this: Id, _: Sel, key: Id) -> Id {
     get(this, |x, c| unsafe { convert::key(x, c, key) })
 }
-extern "C" fn set_value_for_property(this: Id, _: Sel, value: Id, key: Id) {
+extern "C-unwind" fn set_value_for_property(this: Id, _: Sel, value: Id, key: Id) {
     set(this, value, |x, c| unsafe { convert::key(x, c, key) })
 }
-extern "C" fn value_at_index(this: Id, _: Sel, i: usize) -> Id {
+extern "C-unwind" fn value_at_index(this: Id, _: Sel, i: usize) -> Id {
     get(this, |_, _| number(i as f64))
 }
-extern "C" fn set_value_at_index(this: Id, _: Sel, value: Id, i: usize) {
+extern "C-unwind" fn set_value_at_index(this: Id, _: Sel, value: Id, i: usize) {
     set(this, value, |_, _| number(i as f64))
 }
-extern "C" fn delete_property(this: Id, _: Sel, key: Id) -> Bool {
+extern "C-unwind" fn delete_property(this: Id, _: Sel, key: Id) -> Bool {
     with(this, 0, |x, c, r, e| unsafe {
         let o = JSValueToObject(c, r, e);
         if o == 0 { 0 } else { JSObjectDeletePropertyForKey(c, o, convert::key(x, c, key), e) }
     })
 }
-extern "C" fn has_property(this: Id, _: Sel, key: Id) -> Bool {
+extern "C-unwind" fn has_property(this: Id, _: Sel, key: Id) -> Bool {
     with(this, 0, |x, c, r, e| unsafe {
         let o = JSValueToObject(c, r, e);
         if o == 0 { 0 } else { JSObjectHasPropertyForKey(c, o, convert::key(x, c, key), e) }
     })
 }
-extern "C" fn define_property(this: Id, _: Sel, key: Id, descriptor: Id) {
+extern "C-unwind" fn define_property(this: Id, _: Sel, key: Id, descriptor: Id) {
     with(this, (), |x, c, r, e| unsafe {
         let (k, d) = (convert::key(x, c, key), to_js(x, c, descriptor));
         if let Some(v) = ok(c, helper(c, c"defprop", &mut [decode(r), decode(k), decode(d)]), e) {
@@ -339,13 +339,13 @@ fn call(this: Id, args: Id, f: impl FnOnce(*mut Ctx, Ref, &[Ref], *mut Ref) -> R
         if o == 0 { 0 } else { f(c, o, &args, e) }
     })
 }
-extern "C" fn call_with_arguments(this: Id, _: Sel, args: Id) -> Id {
+extern "C-unwind" fn call_with_arguments(this: Id, _: Sel, args: Id) -> Id {
     call(this, args, |c, f, a, e| unsafe { JSObjectCallAsFunction(c, f, 0, a.len(), a.as_ptr(), e) })
 }
-extern "C" fn construct_with_arguments(this: Id, _: Sel, args: Id) -> Id {
+extern "C-unwind" fn construct_with_arguments(this: Id, _: Sel, args: Id) -> Id {
     call(this, args, |c, f, a, e| unsafe { JSObjectCallAsConstructor(c, f, a.len(), a.as_ptr(), e) })
 }
-extern "C" fn invoke_method(this: Id, _: Sel, name: Id, args: Id) -> Id {
+extern "C-unwind" fn invoke_method(this: Id, _: Sel, name: Id, args: Id) -> Id {
     call(this, args, |c, o, a, e| unsafe {
         let s = JSStringCreateWithCFString(name);
         let f = JSObjectGetProperty(c, o, s, e);

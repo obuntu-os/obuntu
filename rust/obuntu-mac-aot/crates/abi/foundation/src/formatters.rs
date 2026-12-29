@@ -32,11 +32,11 @@ fn change<T: Default + 'static>(o: Id, f: impl FnOnce(&mut T)) {
         f(&mut m.lock().unwrap());
     }
 }
-extern "C" fn copy<T: Default + Clone + 'static>(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn copy<T: Default + Clone + 'static>(this: Id, _: Sel, _zone: usize) -> Id {
     let class = obuntu_abi_objc::runtime::object_getClass(this);
     crate::payload::alloc_with_payload(class, Mutex::new(read::<T>(this)))
 }
-extern "C" fn init<T: Default + 'static>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn init<T: Default + 'static>(this: Id, _: Sel) -> Id {
     change::<T>(this, |_| ());
     this
 }
@@ -45,11 +45,11 @@ extern "C" fn init<T: Default + 'static>(this: Id, _: Sel) -> Id {
 macro_rules! accessors {
     ($settings:ty; $($get:ident, $set:ident: $ty:ty, |$s:ident| $read:expr, |$t:ident, $v:ident| $write:expr;)*) => {
         $(
-            extern "C" fn $get(this: Id, _: Sel) -> $ty {
+            extern "C-unwind" fn $get(this: Id, _: Sel) -> $ty {
                 let $s = read::<$settings>(this);
                 $read
             }
-            extern "C" fn $set(this: Id, _: Sel, $v: $ty) {
+            extern "C-unwind" fn $set(this: Id, _: Sel, $v: $ty) {
                 change::<$settings>(this, |$t| $write);
             }
         )*
@@ -151,18 +151,18 @@ accessors! { Dates;
         None => text(&with_date_format(&s, |f| f.pattern())),
     }, |s, v| s.pattern = Some(string(v).unwrap_or_default());
 }
-extern "C" fn df_template(this: Id, _: Sel, template: Id) {
+extern "C-unwind" fn df_template(this: Id, _: Sel, template: Id) {
     let locale = read::<Dates>(this).locale();
     let pattern = icu::best_pattern(&string(template).unwrap_or_default(), &locale);
     change::<Dates>(this, |s| s.pattern = Some(pattern));
 }
-extern "C" fn df_from_template(_: Id, _: Sel, template: Id, _options: usize, locale: Id) -> Id {
+extern "C-unwind" fn df_from_template(_: Id, _: Sel, template: Id, _options: usize, locale: Id) -> Id {
     text(&icu::best_pattern(&string(template).unwrap_or_default(), &locale_id(locale)))
 }
-extern "C" fn df_string(this: Id, _: Sel, date: Id) -> Id {
+extern "C-unwind" fn df_string(this: Id, _: Sel, date: Id) -> Id {
     nsdate_to_unix_secs(date).map_or(NIL, |t| text(&read::<Dates>(this).format(t)))
 }
-extern "C" fn df_date(this: Id, _: Sel, from: Id) -> Id {
+extern "C-unwind" fn df_date(this: Id, _: Sel, from: Id) -> Id {
     let Some(t) = string(from) else { return NIL };
     // The whole text has to be a date.
     match read::<Dates>(this).parse(&t).filter(|(_, n)| *n == t.encode_utf16().count()) {
@@ -170,7 +170,7 @@ extern "C" fn df_date(this: Id, _: Sel, from: Id) -> Id {
         None => NIL,
     }
 }
-extern "C" fn df_object(this: Id, _: Sel, out: *mut Id, from: Id, range: *mut NSRange, error: *mut Id) -> bool {
+extern "C-unwind" fn df_object(this: Id, _: Sel, out: *mut Id, from: Id, range: *mut NSRange, error: *mut Id) -> bool {
     let found = string(from).and_then(|t| read::<Dates>(this).parse(&t));
     match found {
         Some((s, n)) => unsafe {
@@ -191,12 +191,12 @@ extern "C" fn df_object(this: Id, _: Sel, out: *mut Id, from: Id, range: *mut NS
         }
     }
 }
-extern "C" fn df_localized(_: Id, _: Sel, date: Id, date_style: usize, time_style: usize) -> Id {
+extern "C-unwind" fn df_localized(_: Id, _: Sel, date: Id, date_style: usize, time_style: usize) -> Id {
     let d = Dates { date_style, time_style, ..Default::default() };
     nsdate_to_unix_secs(date).map_or(NIL, |t| text(&d.format(t)))
 }
 /// Month, day and half-day names, from the formatter's own calendar and locale.
-extern "C" fn df_symbols<const KIND: i32>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn df_symbols<const KIND: i32>(this: Id, _: Sel) -> Id {
     let names = DateFormat::styled(0, 0, &read::<Dates>(this).locale(), "GMT").symbols(KIND);
     objc_autorelease(crate::collections::nsarray_from_vec(names.iter().filter(|n| !n.is_empty()).map(|n| text(n)).collect()))
 }
@@ -264,15 +264,15 @@ accessors! { Iso;
     iso_options, iso_set_options: usize, |s| s.options, |s, v| s.options = v;
     iso_zone, iso_set_zone: Id, |s| objc_autorelease(objc_retain(s.dates().zone.get())), |s, v| s.zone = Held::new(v);
 }
-extern "C" fn iso_string(this: Id, _: Sel, date: Id) -> Id {
+extern "C-unwind" fn iso_string(this: Id, _: Sel, date: Id) -> Id {
     nsdate_to_unix_secs(date).map_or(NIL, |t| text(&read::<Iso>(this).dates().format(t)))
 }
-extern "C" fn iso_date(this: Id, _: Sel, from: Id) -> Id {
+extern "C-unwind" fn iso_date(this: Id, _: Sel, from: Id) -> Id {
     let Some(t) = string(from) else { return NIL };
     let found = read::<Iso>(this).dates().parse(&t).filter(|(_, n)| *n == t.encode_utf16().count());
     found.map_or(NIL, |(s, _)| objc_autorelease(nsdate_from_unix_secs(s)))
 }
-extern "C" fn iso_class_string(_: Id, _: Sel, date: Id, zone: Id, options: usize) -> Id {
+extern "C-unwind" fn iso_class_string(_: Id, _: Sel, date: Id, zone: Id, options: usize) -> Id {
     let f = Iso { options, zone: Held::new(zone) };
     nsdate_to_unix_secs(date).map_or(NIL, |t| text(&f.dates().format(t)))
 }
@@ -366,20 +366,20 @@ fn double_of(n: Id) -> Option<f64> {
         NumberVal::Bool(v) => Some(v as u8 as f64),
     }
 }
-extern "C" fn nf_string(this: Id, _: Sel, n: Id) -> Id {
+extern "C-unwind" fn nf_string(this: Id, _: Sel, n: Id) -> Id {
     let f = read::<Numbers>(this);
     match nsnumber_to_val(n) {
         Some(v) => text(&f.format(v)),
         None => f.nil_symbol.as_deref().map_or(NIL, text),
     }
 }
-extern "C" fn nf_number(this: Id, _: Sel, from: Id) -> Id {
+extern "C-unwind" fn nf_number(this: Id, _: Sel, from: Id) -> Id {
     let Some(t) = string(from) else { return NIL };
     let found = read::<Numbers>(this).parse(&t).filter(|(_, n)| *n == t.encode_utf16().count());
     found.map_or(NIL, |(v, _)| number_object(v))
 }
 /// `getObjectValue:forString:range:error:` and, without the range, `…errorDescription:`.
-extern "C" fn nf_object(this: Id, _: Sel, out: *mut Id, from: Id, range: *mut NSRange, error: *mut Id) -> bool {
+extern "C-unwind" fn nf_object(this: Id, _: Sel, out: *mut Id, from: Id, range: *mut NSRange, error: *mut Id) -> bool {
     let found = string(from).and_then(|t| read::<Numbers>(this).parse(&t));
     if let Some((v, n)) = found {
         unsafe {
@@ -408,20 +408,20 @@ fn object_described(value: Id, out: *mut Id, message: *mut Id) -> bool {
     }
     !value.is_null()
 }
-extern "C" fn nf_object_described(this: Id, s: Sel, out: *mut Id, from: Id, message: *mut Id) -> bool {
+extern "C-unwind" fn nf_object_described(this: Id, s: Sel, out: *mut Id, from: Id, message: *mut Id) -> bool {
     object_described(nf_number(this, s, from), out, message)
 }
-extern "C" fn df_object_described(this: Id, s: Sel, out: *mut Id, from: Id, message: *mut Id) -> bool {
+extern "C-unwind" fn df_object_described(this: Id, s: Sel, out: *mut Id, from: Id, message: *mut Id) -> bool {
     object_described(df_date(this, s, from), out, message)
 }
-extern "C" fn nf_localized(_: Id, _: Sel, n: Id, style: usize) -> Id {
+extern "C-unwind" fn nf_localized(_: Id, _: Sel, n: Id, style: usize) -> Id {
     let f = Numbers { style, ..Default::default() };
     nsnumber_to_val(n).map_or(NIL, |v| text(&f.format(v)))
 }
-extern "C" fn nf_style(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn nf_style(this: Id, _: Sel) -> usize {
     read::<Numbers>(this).style
 }
-extern "C" fn nf_set_style(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn nf_set_style(this: Id, _: Sel, v: usize) {
     change::<Numbers>(this, |s| {
         s.style = v;
         s.positive = None;
@@ -429,35 +429,35 @@ extern "C" fn nf_set_style(this: Id, _: Sel, v: usize) {
         s.attributes.clear();
     });
 }
-extern "C" fn nf_get<const A: i32>(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn nf_get<const A: i32>(this: Id, _: Sel) -> isize {
     read::<Numbers>(this).open().get(A) as isize
 }
-extern "C" fn nf_set<const A: i32>(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn nf_set<const A: i32>(this: Id, _: Sel, v: isize) {
     change::<Numbers>(this, |s| {
         s.attributes.insert(A, v as i64);
     });
 }
-extern "C" fn nf_get_bool<const A: i32>(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn nf_get_bool<const A: i32>(this: Id, _: Sel) -> bool {
     read::<Numbers>(this).open().get(A) != 0
 }
-extern "C" fn nf_set_bool<const A: i32>(this: Id, _: Sel, v: bool) {
+extern "C-unwind" fn nf_set_bool<const A: i32>(this: Id, _: Sel, v: bool) {
     change::<Numbers>(this, |s| {
         s.attributes.insert(A, v as i64);
     });
 }
-extern "C" fn nf_text<const A: i32>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn nf_text<const A: i32>(this: Id, _: Sel) -> Id {
     text(&read::<Numbers>(this).open().text(A))
 }
-extern "C" fn nf_set_text<const A: i32>(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn nf_set_text<const A: i32>(this: Id, _: Sel, v: Id) {
     change::<Numbers>(this, |s| match string(v) {
         Some(v) => drop(s.texts.insert(A, v)),
         None => drop(s.texts.remove(&A)),
     });
 }
-extern "C" fn nf_symbol<const A: i32>(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn nf_symbol<const A: i32>(this: Id, _: Sel) -> Id {
     text(&read::<Numbers>(this).open().symbol(A))
 }
-extern "C" fn nf_set_symbol<const A: i32>(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn nf_set_symbol<const A: i32>(this: Id, _: Sel, v: Id) {
     change::<Numbers>(this, |s| match string(v) {
         Some(v) => drop(s.symbols.insert(A, v)),
         None => drop(s.symbols.remove(&A)),
@@ -493,7 +493,7 @@ accessors! { Numbers;
     nf_decimals, nf_set_decimals: bool, |s| s.decimals, |s, v| s.decimals = v;
     nf_partial, nf_set_partial: bool, |s| s.partial_validation, |s, v| s.partial_validation = v;
 }
-extern "C" fn nf_set_plain_format(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn nf_set_plain_format(this: Id, _: Sel, v: Id) {
     let whole = string(v).unwrap_or_default();
     let mut parts = whole.split(';').map(str::to_owned);
     change::<Numbers>(this, |s| (s.positive, s.negative) = (parts.next(), parts.next()));
@@ -568,13 +568,13 @@ accessors! { Sizes;
     bc_adaptive, bc_set_adaptive: bool, |s| !s.not_adaptive, |s, v| s.not_adaptive = !v;
     bc_pads, bc_set_pads: bool, |s| s.pads, |s, v| s.pads = v;
 }
-extern "C" fn bc_string(this: Id, _: Sel, bytes: i64) -> Id {
+extern "C-unwind" fn bc_string(this: Id, _: Sel, bytes: i64) -> Id {
     text(&read::<Sizes>(this).format(bytes))
 }
-extern "C" fn bc_class_string(_: Id, _: Sel, bytes: i64, style: isize) -> Id {
+extern "C-unwind" fn bc_class_string(_: Id, _: Sel, bytes: i64, style: isize) -> Id {
     text(&Sizes { style, ..Default::default() }.format(bytes))
 }
-extern "C" fn bc_object(this: Id, s: Sel, n: Id) -> Id {
+extern "C-unwind" fn bc_object(this: Id, s: Sel, n: Id) -> Id {
     double_of(n).map_or(NIL, |v| bc_string(this, s, v as i64))
 }
 
@@ -701,17 +701,17 @@ accessors! { Durations;
     cf_remains, cf_set_remains: bool, |s| s.remains, |s, v| s.remains = v;
     cf_calendar, cf_set_calendar: Id, |s| objc_autorelease(objc_retain(s.calendar.get())), |s, v| s.calendar = Held::new(v);
 }
-extern "C" fn cf_interval(this: Id, _: Sel, seconds: f64) -> Id {
+extern "C-unwind" fn cf_interval(this: Id, _: Sel, seconds: f64) -> Id {
     text(&read::<Durations>(this).of_interval(seconds))
 }
-extern "C" fn cf_between(this: Id, _: Sel, from: Id, to: Id) -> Id {
+extern "C-unwind" fn cf_between(this: Id, _: Sel, from: Id, to: Id) -> Id {
     text(&read::<Durations>(this).between(from, to))
 }
-extern "C" fn cf_components(this: Id, _: Sel, c: Id) -> Id {
+extern "C-unwind" fn cf_components(this: Id, _: Sel, c: Id) -> Id {
     let f = read::<Durations>(this);
     text(&f.of_components(c, &f.allowed()))
 }
-extern "C" fn cf_class_string(_: Id, _: Sel, c: Id, style: isize) -> Id {
+extern "C-unwind" fn cf_class_string(_: Id, _: Sel, c: Id, style: isize) -> Id {
     let f = Durations { style, ..Default::default() };
     text(&f.of_components(c, &f.allowed()))
 }
@@ -749,14 +749,14 @@ accessors! { Relative;
     rf_locale, rf_set_locale: Id, |s| objc_autorelease(objc_retain(s.locale.get())), |s, v| s.locale = Held::new(v);
     rf_calendar, rf_set_calendar: Id, |s| objc_autorelease(objc_retain(s.calendar.get())), |s, v| s.calendar = Held::new(v);
 }
-extern "C" fn rf_between(this: Id, _: Sel, date: Id, reference: Id) -> Id {
+extern "C-unwind" fn rf_between(this: Id, _: Sel, date: Id, reference: Id) -> Id {
     let t = |d| nsdate_to_unix_secs(d).unwrap_or_default();
     text(&read::<Relative>(this).of(t(date) - t(reference)))
 }
-extern "C" fn rf_interval(this: Id, _: Sel, seconds: f64) -> Id {
+extern "C-unwind" fn rf_interval(this: Id, _: Sel, seconds: f64) -> Id {
     text(&read::<Relative>(this).of(seconds))
 }
-extern "C" fn rf_components(this: Id, _: Sel, c: Id) -> Id {
+extern "C-unwind" fn rf_components(this: Id, _: Sel, c: Id) -> Id {
     let value = |i: usize| objc_msgSend(c, intern_sel("valueForComponent:"), SPANS[i].0, 0, 0, 0) as i64;
     let first = (0..7).map(|i| (i, value(i))).find(|(_, v)| *v != i64::MAX && *v != 0);
     let (i, v) = first.unwrap_or((6, 0));
@@ -782,20 +782,20 @@ fn list(f: &Lists, items: Id) -> Id {
     let items: Vec<String> = crate::collections::nsarray_to_vec(items).unwrap_or_default().into_iter().map(|o| say(o).unwrap_or_default()).collect();
     text(&icu::list(&items, &locale_id(f.locale.get())))
 }
-extern "C" fn lf_string(this: Id, _: Sel, items: Id) -> Id {
+extern "C-unwind" fn lf_string(this: Id, _: Sel, items: Id) -> Id {
     list(&read::<Lists>(this), items)
 }
-extern "C" fn lf_join(_: Id, _: Sel, items: Id) -> Id {
+extern "C-unwind" fn lf_join(_: Id, _: Sel, items: Id) -> Id {
     list(&Lists::default(), items)
 }
 
 // ---------------------------------------------------------------- Registration
 
 /// `-stringForObjectValue:` of `NSFormatter` itself, which only its kinds answer.
-extern "C" fn editing_string(this: Id, _: Sel, object: Id) -> Id {
+extern "C-unwind" fn editing_string(this: Id, _: Sel, object: Id) -> Id {
     objc_msgSend(this, intern_sel("stringForObjectValue:"), object as usize, 0, 0, 0)
 }
-extern "C" fn partial_is_valid(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn partial_is_valid(_: Id, _: Sel) -> bool {
     true
 }
 
@@ -983,30 +983,30 @@ fn make_unit(class_name: &str, symbol: &str, coeff: f64, constant: f64) -> Id {
     )
 }
 
-extern "C" fn unit_init_symbol(this: Id, _: Sel, sym: Id) -> Id {
+extern "C-unwind" fn unit_init_symbol(this: Id, _: Sel, sym: Id) -> Id {
     let s = string(sym).unwrap_or_default();
     change::<UnitInfo>(this, |u| u.symbol = s);
     this
 }
-extern "C" fn unit_symbol(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn unit_symbol(this: Id, _: Sel) -> Id {
     text(&read::<UnitInfo>(this).symbol)
 }
-extern "C" fn unit_is_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn unit_is_equal(this: Id, _: Sel, other: Id) -> bool {
     if this == other { return true; }
     if this.is_null() || other.is_null() { return false; }
     let a = read::<UnitInfo>(this);
     let b = read::<UnitInfo>(other);
     a.symbol == b.symbol && (a.coeff - b.coeff).abs() < 1e-12 && (a.constant - b.constant).abs() < 1e-12
 }
-extern "C" fn unit_temp_celsius(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn unit_temp_celsius(_: Id, _: Sel) -> Id {
     static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *U.get_or_init(|| make_unit("NSUnitTemperature", "°C", 1.0, 273.15) as usize) as Id
 }
-extern "C" fn unit_temp_fahrenheit(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn unit_temp_fahrenheit(_: Id, _: Sel) -> Id {
     static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *U.get_or_init(|| make_unit("NSUnitTemperature", "°F", 5.0 / 9.0, 255.3722222222222) as usize) as Id
 }
-extern "C" fn unit_temp_kelvin(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn unit_temp_kelvin(_: Id, _: Sel) -> Id {
     static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *U.get_or_init(|| make_unit("NSUnitTemperature", "K", 1.0, 0.0) as usize) as Id
 }
@@ -1030,7 +1030,7 @@ struct MeasurementState {
     value: f64,
     unit: Held,
 }
-extern "C" fn meas_init_value_unit(this: Id, _: Sel, unit_ptr: Id) -> Id {
+extern "C-unwind" fn meas_init_value_unit(this: Id, _: Sel, unit_ptr: Id) -> Id {
     let val = obuntu_abi_objc::dispatch::msg_f64(0, 0);
     change::<MeasurementState>(this, |m| {
         m.value = val;
@@ -1038,13 +1038,13 @@ extern "C" fn meas_init_value_unit(this: Id, _: Sel, unit_ptr: Id) -> Id {
     });
     this
 }
-extern "C" fn meas_double_value(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn meas_double_value(this: Id, _: Sel) -> f64 {
     read::<MeasurementState>(this).value
 }
-extern "C" fn meas_unit(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn meas_unit(this: Id, _: Sel) -> Id {
     read::<MeasurementState>(this).unit.get()
 }
-extern "C" fn meas_convert(this: Id, _: Sel, to_unit: Id) -> Id {
+extern "C-unwind" fn meas_convert(this: Id, _: Sel, to_unit: Id) -> Id {
     let m = read::<MeasurementState>(this);
     let converted = nsunit_convert(m.value, m.unit.get(), to_unit);
     let cls = get_class("NSMeasurement");
@@ -1069,7 +1069,7 @@ accessors! { MeasurementFmt;
     mf_style, mf_set_style: isize, |s| s.unit_style, |s, v| s.unit_style = v;
     mf_locale, mf_set_locale: Id, |s| s.locale.get(), |s, v| s.locale = Held::new(v);
 }
-extern "C" fn mf_number_formatter(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn mf_number_formatter(this: Id, _: Sel) -> Id {
     let mut out = NIL;
     change::<MeasurementFmt>(this, |s| {
         if s.number_formatter.get().is_null() {
@@ -1080,7 +1080,7 @@ extern "C" fn mf_number_formatter(this: Id, _: Sel) -> Id {
     });
     out
 }
-extern "C" fn mf_set_number_formatter(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn mf_set_number_formatter(this: Id, _: Sel, v: Id) {
     change::<MeasurementFmt>(this, |s| s.number_formatter = Held::new(v));
 }
 
@@ -1104,14 +1104,14 @@ pub fn nsmeasurement_format(formatter: *const c_void, value: f64, unit: *const c
     }
 }
 
-extern "C" fn mf_string_from_measurement(this: Id, _: Sel, m: Id) -> Id {
+extern "C-unwind" fn mf_string_from_measurement(this: Id, _: Sel, m: Id) -> Id {
     if m.is_null() {
         return text("");
     }
     let st = read::<MeasurementState>(m);
     text(&nsmeasurement_format(this, st.value, st.unit.get()))
 }
-extern "C" fn mf_string_from_unit(_: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn mf_string_from_unit(_: Id, _: Sel, u: Id) -> Id {
     if u.is_null() { text("") } else { text(&read::<UnitInfo>(u).symbol) }
 }
 
@@ -1131,6 +1131,66 @@ fn register_units_and_measurements() {
     add_class_method(ns_temp, "fahrenheit", unit_temp_fahrenheit as P);
     add_class_method(ns_temp, "kelvin", unit_temp_kelvin as P);
     add_class_method(ns_temp, "baseUnit", unit_temp_kelvin as P);
+
+    macro_rules! dim_unit {
+        ($fn_name:ident, $cls:literal, $sym:literal, $coeff:expr) => {
+            extern "C-unwind" fn $fn_name(_: Id, _: Sel) -> Id {
+                static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                *U.get_or_init(|| make_unit($cls, $sym, $coeff, 0.0) as usize) as Id
+            }
+        };
+    }
+    dim_unit!(u_dur_hr, "NSUnitDuration", "hr", 3600.0);
+    dim_unit!(u_dur_min, "NSUnitDuration", "min", 60.0);
+    dim_unit!(u_dur_sec, "NSUnitDuration", "s", 1.0);
+    dim_unit!(u_dur_ms, "NSUnitDuration", "ms", 1e-3);
+    dim_unit!(u_dur_us, "NSUnitDuration", "µs", 1e-6);
+    dim_unit!(u_dur_ns, "NSUnitDuration", "ns", 1e-9);
+    dim_unit!(u_dur_ps, "NSUnitDuration", "ps", 1e-12);
+
+    let ns_dur = define_class::<Mutex<UnitInfo>>("NSUnitDuration", ns_dim);
+    add_class_method(ns_dur, "hours", u_dur_hr as P);
+    add_class_method(ns_dur, "minutes", u_dur_min as P);
+    add_class_method(ns_dur, "seconds", u_dur_sec as P);
+    add_class_method(ns_dur, "milliseconds", u_dur_ms as P);
+    add_class_method(ns_dur, "microseconds", u_dur_us as P);
+    add_class_method(ns_dur, "nanoseconds", u_dur_ns as P);
+    add_class_method(ns_dur, "picoseconds", u_dur_ps as P);
+    add_class_method(ns_dur, "baseUnit", u_dur_sec as P);
+
+    dim_unit!(u_is_bits, "NSUnitInformationStorage", "bit", 1.0);
+    dim_unit!(u_is_nibbles, "NSUnitInformationStorage", "nibble", 4.0);
+    dim_unit!(u_is_bytes, "NSUnitInformationStorage", "B", 8.0);
+    dim_unit!(u_is_kb, "NSUnitInformationStorage", "kB", 8e3);
+    dim_unit!(u_is_mb, "NSUnitInformationStorage", "MB", 8e6);
+    dim_unit!(u_is_gb, "NSUnitInformationStorage", "GB", 8e9);
+    dim_unit!(u_is_tb, "NSUnitInformationStorage", "TB", 8e12);
+    dim_unit!(u_is_pb, "NSUnitInformationStorage", "PB", 8e15);
+    dim_unit!(u_is_kib, "NSUnitInformationStorage", "KiB", 8.0 * 1024.0);
+    dim_unit!(u_is_mib, "NSUnitInformationStorage", "MiB", 8.0 * 1048576.0);
+    dim_unit!(u_is_gib, "NSUnitInformationStorage", "GiB", 8.0 * 1073741824.0);
+    dim_unit!(u_is_tib, "NSUnitInformationStorage", "TiB", 8.0 * 1099511627776.0);
+    dim_unit!(u_is_kbit, "NSUnitInformationStorage", "kbit", 1e3);
+    dim_unit!(u_is_mbit, "NSUnitInformationStorage", "Mbit", 1e6);
+    dim_unit!(u_is_gbit, "NSUnitInformationStorage", "Gbit", 1e9);
+
+    let ns_info = define_class::<Mutex<UnitInfo>>("NSUnitInformationStorage", ns_dim);
+    add_class_method(ns_info, "bits", u_is_bits as P);
+    add_class_method(ns_info, "nibbles", u_is_nibbles as P);
+    add_class_method(ns_info, "bytes", u_is_bytes as P);
+    add_class_method(ns_info, "kilobytes", u_is_kb as P);
+    add_class_method(ns_info, "megabytes", u_is_mb as P);
+    add_class_method(ns_info, "gigabytes", u_is_gb as P);
+    add_class_method(ns_info, "terabytes", u_is_tb as P);
+    add_class_method(ns_info, "petabytes", u_is_pb as P);
+    add_class_method(ns_info, "kibibytes", u_is_kib as P);
+    add_class_method(ns_info, "mebibytes", u_is_mib as P);
+    add_class_method(ns_info, "gibibytes", u_is_gib as P);
+    add_class_method(ns_info, "tebibytes", u_is_tib as P);
+    add_class_method(ns_info, "kilobits", u_is_kbit as P);
+    add_class_method(ns_info, "megabits", u_is_mbit as P);
+    add_class_method(ns_info, "gigabits", u_is_gbit as P);
+    add_class_method(ns_info, "baseUnit", u_is_bits as P);
 
     let ns_meas = define_class::<Mutex<MeasurementState>>("NSMeasurement", ns_object);
     add_method(ns_meas, "initWithDoubleValue:unit:", meas_init_value_unit as P);

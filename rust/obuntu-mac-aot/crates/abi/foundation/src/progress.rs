@@ -124,27 +124,27 @@ fn join_current(part: Id) {
 fn new(class: Id, total: i64) -> Id {
     make(class, Progress { total, ..Progress::default() })
 }
-extern "C" fn p_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_current(_: Id, _: Sel) -> Id {
     current()
 }
-extern "C" fn p_make(class: Id, _: Sel, total: i64) -> Id {
+extern "C-unwind" fn p_make(class: Id, _: Sel, total: i64) -> Id {
     let p = new(class, total);
     join_current(p);
     p
 }
-extern "C" fn p_make_discrete(class: Id, _: Sel, total: i64) -> Id {
+extern "C-unwind" fn p_make_discrete(class: Id, _: Sel, total: i64) -> Id {
     new(class, total)
 }
-extern "C" fn p_make_part(class: Id, _: Sel, total: i64, whole: Id, units: i64) -> Id {
+extern "C-unwind" fn p_make_part(class: Id, _: Sel, total: i64, whole: Id, units: i64) -> Id {
     let p = new(class, total);
     attach(p, whole, units);
     p
 }
-extern "C" fn p_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_init(this: Id, _: Sel) -> Id {
     state(this, |_| ());
     this
 }
-extern "C" fn p_init_whole(this: Id, _: Sel, whole: Id, info: Id) -> Id {
+extern "C-unwind" fn p_init_whole(this: Id, _: Sel, whole: Id, info: Id) -> Id {
     let info = Held::new(objc_autorelease(send(info, "mutableCopy", &[])));
     state(this, |p| p.info = info);
     if !whole.is_null() && whole == current() {
@@ -152,10 +152,10 @@ extern "C" fn p_init_whole(this: Id, _: Sel, whole: Id, info: Id) -> Id {
     }
     this
 }
-extern "C" fn p_add(this: Id, _: Sel, part: Id, units: i64) {
+extern "C-unwind" fn p_add(this: Id, _: Sel, part: Id, units: i64) {
     attach(part, this, units);
 }
-extern "C" fn p_become(this: Id, _: Sel, units: i64) {
+extern "C-unwind" fn p_become(this: Id, _: Sel, units: i64) {
     let progress = Held::new(this);
     CURRENT.with_borrow_mut(|c| c.push(Current { progress, units, used: false }));
 }
@@ -173,25 +173,25 @@ extern "C-unwind" fn p_perform(this: Id, s: Sel, units: i64, block: Id) {
     call(block, &[]);
     p_resign(this, s);
 }
-extern "C" fn p_total(this: Id, _: Sel) -> i64 {
+extern "C-unwind" fn p_total(this: Id, _: Sel) -> i64 {
     counts(this).1
 }
-extern "C" fn p_set_total(this: Id, _: Sel, n: i64) {
+extern "C-unwind" fn p_set_total(this: Id, _: Sel, n: i64) {
     change(this, &["totalUnitCount"], |p| p.total = n);
 }
-extern "C" fn p_done(this: Id, _: Sel) -> i64 {
+extern "C-unwind" fn p_done(this: Id, _: Sel) -> i64 {
     counts(this).0
 }
-extern "C" fn p_set_done(this: Id, _: Sel, n: i64) {
+extern "C-unwind" fn p_set_done(this: Id, _: Sel, n: i64) {
     change(this, &["completedUnitCount"], |p| p.done = n);
 }
-extern "C" fn p_fraction(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn p_fraction(this: Id, _: Sel) -> f64 {
     fraction(this)
 }
-extern "C" fn p_finished(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_finished(this: Id, _: Sel) -> bool {
     is_finished(counts(this))
 }
-extern "C" fn p_indeterminate(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_indeterminate(this: Id, _: Sel) -> bool {
     is_indeterminate(counts(this))
 }
 
@@ -219,11 +219,11 @@ extern "C-unwind" fn p_resume(this: Id, _: Sel) {
 }
 macro_rules! flags {
     ($($get:ident $set:ident |$p:ident, $v:ident| $read:expr, $write:expr;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> bool {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> bool {
             state(this, |$p| $read)
         }
         #[allow(dead_code)]
-        extern "C" fn $set(this: Id, _: Sel, $v: bool) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, $v: bool) {
             state(this, |$p| $write);
         }
     )* };
@@ -232,18 +232,18 @@ flags! {
     p_cancellable p_set_cancellable |p, v| !p.not_cancellable, p.not_cancellable = !v;
     p_pausable p_set_pausable |p, v| p.pausable, p.pausable = v;
 }
-extern "C" fn p_cancelled(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_cancelled(this: Id, _: Sel) -> bool {
     state(this, |p| p.cancelled)
 }
-extern "C" fn p_paused(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn p_paused(this: Id, _: Sel) -> bool {
     state(this, |p| p.paused)
 }
 macro_rules! handlers {
     ($($get:ident $set:ident $field:ident;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             state(this, |p| p.$field.clone()).get()
         }
-        extern "C" fn $set(this: Id, _: Sel, block: Id) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, block: Id) {
             let block = keep_block(block);
             let _old = state(this, |p| std::mem::replace(&mut p.$field, block));
         }
@@ -254,11 +254,11 @@ handlers! {
     p_on_pause p_set_on_pause on_pause;
     p_on_resume p_set_on_resume on_resume;
 }
-extern "C" fn p_set_description(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn p_set_description(this: Id, _: Sel, s: Id) {
     let s = Held::new(objc_autorelease(send(s, "copy", &[])));
     change(this, &[], |p| p.description = s);
 }
-extern "C" fn p_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_description(this: Id, _: Sel) -> Id {
     let own = state(this, |p| p.description.clone()).get();
     if !own.is_null() {
         return own;
@@ -268,11 +268,11 @@ extern "C" fn p_description(this: Id, _: Sel) -> Id {
     }
     text(&format!("{}% completed", (fraction(this) * 100.0).floor()))
 }
-extern "C" fn p_set_more(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn p_set_more(this: Id, _: Sel, s: Id) {
     let s = Held::new(objc_autorelease(send(s, "copy", &[])));
     change(this, &[], |p| p.more = s);
 }
-extern "C" fn p_more(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_more(this: Id, _: Sel) -> Id {
     let own = state(this, |p| p.more.clone()).get();
     if !own.is_null() {
         return own;
@@ -301,19 +301,19 @@ fn info(this: Id) -> Id {
     })
     .get()
 }
-extern "C" fn p_info(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_info(this: Id, _: Sel) -> Id {
     info(this)
 }
-extern "C" fn p_set_info(this: Id, _: Sel, v: Id, key: Id) {
+extern "C-unwind" fn p_set_info(this: Id, _: Sel, v: Id, key: Id) {
     let i = info(this);
     if v.is_null() { send(i, "removeObjectForKey:", &[key as usize]) } else { send(i, "setObject:forKey:", &[v as usize, key as usize]) };
 }
 macro_rules! in_info {
     ($($get:ident $set:ident $key:literal;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             send(info(this), "objectForKey:", &[text($key) as usize])
         }
-        extern "C" fn $set(this: Id, s: Sel, v: Id) {
+        extern "C-unwind" fn $set(this: Id, s: Sel, v: Id) {
             p_set_info(this, s, v, text($key));
         }
     )* };
@@ -381,7 +381,7 @@ extern "C-unwind" fn p_subscribe(_: Id, _: Sel, url: Id, block: Id) -> Id {
     there.iter().filter(|p| !p.get().is_null()).for_each(|p| introduce(token as usize, &block, p.get()));
     token
 }
-extern "C" fn p_unsubscribe(_: Id, _: Sel, token: Id) {
+extern "C-unwind" fn p_unsubscribe(_: Id, _: Sel, token: Id) {
     let gone = published(|_, s| s.extract_if(.., |s| s.token == token as usize).collect::<Vec<_>>());
     if !gone.is_empty() {
         obuntu_abi_objc::runtime::objc_release(token);

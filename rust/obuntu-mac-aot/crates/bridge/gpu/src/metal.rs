@@ -161,7 +161,10 @@ impl MetalDeviceHandle {
 
     pub fn new_buffer(&self, length: usize) -> MTLBuffer {
         let room = length.max(16);
-        let of = |vk_ctx, vk_alloc, fallback_ram| MTLBuffer { length, vk_ctx, vk_alloc, fallback_ram, lent: None };
+        let of = |vk_ctx, vk_alloc, fallback_ram| MTLBuffer { length, vk_ctx, vk_alloc, later: None, fallback_ram, lent: None };
+        if let Some((vk, later)) = self.vulkan.as_ref().and_then(|vk| Some((vk, crate::host_memory::Later::new(vk, room as u64)?))) {
+            return MTLBuffer { length, vk_ctx: Some(vk.clone()), vk_alloc: None, later: Some(later), fallback_ram: Vec::new(), lent: None };
+        }
         match self.vulkan.as_ref().and_then(|vk| Some((vk, vk.create_buffer(room as u64).ok()?))) {
             Some((vk, alloc)) => {
                 // As on a Mac, an app's new buffer is all zeros.
@@ -178,7 +181,7 @@ impl MetalDeviceHandle {
     pub fn buffer_over(&self, bytes: *mut c_void, length: usize) -> Result<MTLBuffer, String> {
         let vk = self.vulkan.as_ref().ok_or("there is no GPU")?;
         let alloc = vk.buffer_over(bytes, length.next_multiple_of(crate::host_memory::PAGE) as u64)?;
-        Ok(MTLBuffer { length, vk_ctx: Some(vk.clone()), vk_alloc: Some(alloc), fallback_ram: Vec::new(), lent: None })
+        Ok(MTLBuffer { length, vk_ctx: Some(vk.clone()), vk_alloc: Some(alloc), later: None, fallback_ram: Vec::new(), lent: None })
     }
 
     pub fn new_texture_2d(&self, width: u32, height: u32, pixel_format: u32) -> MTLTexture {
@@ -228,6 +231,7 @@ pub struct MTLBuffer {
     pub length: usize,
     vk_ctx: Option<Arc<VulkanContext>>,
     vk_alloc: Option<VulkanBufferAlloc>,
+    later: Option<crate::host_memory::Later>,
     fallback_ram: Vec<u8>,
     /// The app's memory it was made over. Goes last: the GPU has let go of it by then.
     pub lent: Option<crate::host_memory::Lent>,
@@ -235,20 +239,26 @@ pub struct MTLBuffer {
 
 impl MTLBuffer {
     pub fn is_vulkan_backed(&self) -> bool {
-        self.vk_alloc.is_some()
+        self.vk_alloc.is_some() || self.later.is_some()
     }
 
     pub fn vk_buffer(&self) -> u64 {
+        if let (Some(vk), Some(l)) = (&self.vk_ctx, &self.later) {
+            return l.buffer(vk);
+        }
         self.vk_alloc.as_ref().map(|a| a.buffer).unwrap_or(0)
     }
 
     pub fn mapped_ptr(&self) -> usize {
-        self.vk_alloc.as_ref().map(|a| a.mapped as usize).unwrap_or(0)
+        let own = self.later.as_ref().map(|l| l.at as usize);
+        own.or(self.vk_alloc.as_ref().map(|a| a.mapped as usize)).unwrap_or(0)
     }
 
     pub fn contents(&mut self) -> *mut u8 {
         if let Some(ref lent) = self.lent {
             lent.at
+        } else if let Some(ref later) = self.later {
+            later.at
         } else if let Some(ref alloc) = self.vk_alloc {
             alloc.mapped
         } else {
@@ -259,6 +269,9 @@ impl MTLBuffer {
 
 impl Drop for MTLBuffer {
     fn drop(&mut self) {
+        if let Some(l) = &mut self.later {
+            l.let_go(self.vk_ctx.as_deref());
+        }
         if let (Some(ctx), Some(alloc)) = (&self.vk_ctx, self.vk_alloc.take()) {
             ctx.destroy_buffer(alloc);
         }
@@ -303,12 +316,7 @@ pub fn default_metal_device() -> &'static MetalDeviceHandle {
         let caps = probe_gpu_capabilities();
         let vulkan = VulkanContext::create().ok().map(Arc::new);
         if vulkan.is_some() {
-            extern "C" {
-                fn atexit(func: extern "C" fn()) -> std::ffi::c_int;
-            }
-            unsafe {
-                atexit(flush_default_vk_cache_atexit);
-            }
+            obuntu_abi_darwin::signals::at_end(flush_default_vk_cache_atexit);
         }
         let (name, vendor_id) = if let Some(ref vk) = vulkan {
             (vk.info.name.clone(), vk.info.vendor_id)

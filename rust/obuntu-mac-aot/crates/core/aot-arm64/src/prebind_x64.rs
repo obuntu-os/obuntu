@@ -105,6 +105,12 @@ pub fn analyze_x64_image(
 }
 
 /// Backward-compatible text-only scanner.
+/// Whether there may be a `syscall` instruction in a program's code: its two bytes are somewhere,
+/// be it within another one. It stops at the first, as most large programs have them early.
+pub fn may_have_raw_syscalls(text: &[u8]) -> bool {
+    text.windows(2).any(|b| b == [0x0f, 0x05])
+}
+
 pub fn analyze_x64_text(text_bytes: &[u8], text_va: u64, function_count: usize) -> X64PrebindReport {
     let mut rep = X64PrebindReport {
         text_size: text_bytes.len(),

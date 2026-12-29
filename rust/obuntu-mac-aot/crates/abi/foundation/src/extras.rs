@@ -2,13 +2,13 @@
 //! `NSTimeZone`, `NSDateComponents`, `NSCalendar`, `NSCharacterSet`, `NSDateFormatter`,
 //! `NSMethodSignature`, `NSInvocation`, and `NSAppleEventManager`.
 
-use crate::collections::{nsdict_from_pairs, nsdict_to_pairs};
+use crate::collections::nsdict_from_pairs;
 use crate::payload::{
     add_class_method, add_method, alloc_with_payload, define_class, payload_init_if_null,
     payload_ref, pin_immortal,
 };
 use crate::strings::{nsstring_from_str, nsstring_to_string};
-use obuntu_abi_objc::runtime::{objc_release, objc_retain, ObjcClass};
+use obuntu_abi_objc::runtime::{objc_msgSend, objc_release, objc_retain, ObjcClass};
 use obuntu_abi_objc::selector::sel_getName;
 use obuntu_abi_objc::sync_eh::objc_exception_throw;
 use std::collections::HashMap;
@@ -56,7 +56,7 @@ pub fn nserror_new(domain: &str, code: isize, desc: &str) -> *mut c_void {
     )
 }
 
-extern "C" fn err_cls_create(
+extern "C-unwind" fn err_cls_create(
     cls: *const ObjcClass,
     _sel: *const c_char,
     domain: *const c_void,
@@ -71,7 +71,7 @@ extern "C" fn err_cls_create(
     alloc_with_payload(cls, Mutex::new(data))
 }
 
-extern "C" fn err_init(
+extern "C-unwind" fn err_init(
     obj: *mut c_void,
     _sel: *const c_char,
     domain: *const c_void,
@@ -90,45 +90,80 @@ extern "C" fn err_init(
     obj
 }
 
-extern "C" fn err_domain(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_domain(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let d = unsafe { payload_ref::<Mutex<ErrorData>>(obj) }
         .map(|m| m.lock().unwrap().domain.clone())
         .unwrap_or_default();
-    nsstring_from_str(&d)
+    crate::support::text(&d)
 }
 
-extern "C" fn err_code(obj: *const c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn err_code(obj: *const c_void, _sel: *const c_char) -> isize {
     unsafe { payload_ref::<Mutex<ErrorData>>(obj) }
         .map(|m| m.lock().unwrap().code)
         .unwrap_or(0)
 }
 
-extern "C" fn err_user_info(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn err_user_info(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     unsafe { payload_ref::<Mutex<ErrorData>>(obj) }
         .map(|m| m.lock().unwrap().user_info as *mut c_void)
         .unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn err_localized_desc(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
-    let Some(m) = (unsafe { payload_ref::<Mutex<ErrorData>>(obj) }) else {
-        return nsstring_from_str("The operation couldn't be completed.");
+/// What an error without words of its own says.
+pub fn plain_error_words(domain: &str, code: isize) -> String {
+    format!("The operation couldn’t be completed. ({domain} error {code}.)")
+}
+/// What Cocoa says of its own errors, of a file with this name if there is one.
+fn cocoa_words(code: isize, name: Option<&str>) -> Option<String> {
+    let file = name.map_or("The file".to_owned(), |n| format!("The file “{n}”"));
+    let (did, why) = match code {
+        4 => ("doesn’t exist", ""),
+        255 => ("couldn’t be locked", ""),
+        256 => ("couldn’t be opened", ""),
+        257 => ("couldn’t be opened", " because you don’t have permission to view it"),
+        258 => ("couldn’t be opened", " because the file name is invalid"),
+        259 => ("couldn’t be opened", " because it isn’t in the correct format"),
+        260 => ("couldn’t be opened", " because there is no such file"),
+        261 | 264 => ("couldn’t be opened", " using the text encoding it seems to have"),
+        262 => ("couldn’t be opened", " because the specified URL type isn’t supported"),
+        263 => ("couldn’t be opened", " because it is too large"),
+        512 => ("couldn’t be saved", ""),
+        513 => ("couldn’t be saved", " because you don’t have permission"),
+        514 => ("couldn’t be saved", " because the file name is invalid"),
+        516 => ("couldn’t be saved", " because a file with the same name already exists"),
+        517 => ("couldn’t be saved", " using the chosen text encoding"),
+        518 => ("couldn’t be saved", " because the specified URL type isn’t supported"),
+        640 => ("couldn’t be saved", " because there isn’t enough space"),
+        642 => ("couldn’t be saved", " because the volume is read only"),
+        3072 => return Some("The operation was cancelled.".into()),
+        3328 => return Some("The requested operation couldn’t be completed because the feature is not supported.".into()),
+        3840..=3842 | 4864 => return Some("The data couldn’t be read because it isn’t in the correct format.".into()),
+        3851 | 3852 | 4866 => return Some("The data couldn’t be written because it isn’t in the correct format.".into()),
+        4865 => return Some("The data couldn’t be read because it is missing.".into()),
+        _ => return None,
     };
-    let (domain, code, info_ptr) = {
-        let g = m.lock().unwrap();
-        (g.domain.clone(), g.code, g.user_info as *const c_void)
-    };
-    if let Some(pairs) = nsdict_to_pairs(info_ptr) {
-        for (k, v) in pairs {
-            if nsstring_to_string(k).as_deref() == Some("NSLocalizedDescription") {
-                if let Some(s) = nsstring_to_string(v) {
-                    return nsstring_from_str(&s);
-                }
-            }
-        }
-    }
-    nsstring_from_str(&format!(
-        "The operation couldn't be completed. ({domain} error {code}.)"
-    ))
+    Some(format!("{file} {did}{why}."))
+}
+/// Asks the object for its domain and the rest: a class of its own may keep them elsewhere, as
+/// Swift's errors do.
+extern "C-unwind" fn err_localized_desc(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    use crate::support::{send, string, text};
+    let info = send(obj, "userInfo", &[]);
+    let own = if info.is_null() { None } else { string(send(info, "objectForKey:", &[text("NSLocalizedDescription") as usize])) };
+    let words = own.unwrap_or_else(|| {
+        let (domain, code) = (string(send(obj, "domain", &[])).unwrap_or_default(), send(obj, "code", &[]) as isize);
+        let path = if info.is_null() { None } else { string(send(info, "objectForKey:", &[text("NSFilePath") as usize])) };
+        let name = path.as_deref().and_then(|p| p.trim_end_matches('/').rsplit('/').next());
+        let known = if domain == "NSCocoaErrorDomain" { cocoa_words(code, name) } else { None };
+        known.unwrap_or_else(|| plain_error_words(&domain, code))
+    });
+    text(&words)
+}
+/// Such as `Error Domain=NSCocoaErrorDomain Code=4 "…"`.
+extern "C-unwind" fn err_description(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+    use crate::support::{send, string, text};
+    let of = |m: &str| string(send(obj, m, &[])).unwrap_or_default();
+    text(&format!("Error Domain={} Code={} \"{}\"", of("domain"), send(obj, "code", &[]) as isize, of("localizedDescription")))
 }
 
 // --- NSException ---
@@ -159,7 +194,7 @@ pub(crate) fn nsexception_new(name: &str, reason: &str, user_info: *mut c_void) 
     )
 }
 
-extern "C" fn exc_cls_create(
+extern "C-unwind" fn exc_cls_create(
     cls: *const ObjcClass,
     _sel: *const c_char,
     name: *const c_void,
@@ -176,7 +211,7 @@ extern "C" fn exc_cls_create(
     )
 }
 
-extern "C" fn exc_init(
+extern "C-unwind" fn exc_init(
     obj: *mut c_void,
     _sel: *const c_char,
     name: *const c_void,
@@ -205,21 +240,21 @@ pub fn raise(name: &str, reason: &str) {
     objc_release(exc);
 }
 
-extern "C" fn exc_name(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn exc_name(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = unsafe { payload_ref::<Mutex<ExceptionData>>(obj) }
         .map(|m| m.lock().unwrap().name.clone())
         .unwrap_or_default();
     nsstring_from_str(&s)
 }
 
-extern "C" fn exc_reason(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn exc_reason(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = unsafe { payload_ref::<Mutex<ExceptionData>>(obj) }
         .map(|m| m.lock().unwrap().reason.clone())
         .unwrap_or_default();
     nsstring_from_str(&s)
 }
 
-extern "C" fn exc_user_info(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn exc_user_info(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     unsafe { payload_ref::<Mutex<ExceptionData>>(obj) }
         .map(|m| m.lock().unwrap().user_info as *mut c_void)
         .unwrap_or(std::ptr::null_mut())
@@ -234,7 +269,7 @@ extern "C-unwind" fn exc_raise(obj: *mut c_void, _sel: *const c_char) {
 #[derive(Default)]
 struct AssertionHandlerData;
 
-extern "C" fn assert_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn assert_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *CURRENT_ASSERTION_HANDLER.get_or_init(|| {
         pin_immortal(alloc_with_payload(
             *NS_ASSERTION_CLS.get().unwrap() as *const ObjcClass,
@@ -292,7 +327,7 @@ struct AppleEventManagerData {
     current_event: std::sync::atomic::AtomicUsize,
 }
 
-extern "C" fn aem_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn aem_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *SHARED_APPLE_EVENT_MGR.get_or_init(|| {
         pin_immortal(alloc_with_payload(
             *NS_APPLEEVENT_CLS.get().unwrap() as *const ObjcClass,
@@ -301,7 +336,7 @@ extern "C" fn aem_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_
     }) as *mut c_void
 }
 
-extern "C" fn aem_set_handler(
+extern "C-unwind" fn aem_set_handler(
     obj: *mut c_void,
     _sel: *const c_char,
     handler: *mut c_void,
@@ -317,7 +352,17 @@ extern "C" fn aem_set_handler(
     }
 }
 
-extern "C" fn aem_remove_handler(
+/// Gives an Apple event to whoever asked for its kind; whether anyone did.
+pub fn deliver_apple_event(class: u32, id: u32, event: *mut c_void) -> bool {
+    use crate::support::{class as class_named, send};
+    let manager = send(class_named("NSAppleEventManager"), "sharedAppleEventManager", &[]);
+    let found = unsafe { payload_ref::<AppleEventManagerData>(manager) }.and_then(|m| m.handlers.lock().unwrap().get(&(class, id)).copied());
+    let Some((handler, sel)) = found else { return false };
+    let answer = crate::apple_descriptor::event(u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"ansr"));
+    objc_msgSend(handler as *mut c_void, sel as *const c_char, event as usize, answer as usize, 0, 0);
+    true
+}
+extern "C-unwind" fn aem_remove_handler(
     obj: *mut c_void,
     _sel: *const c_char,
     event_class: u32,
@@ -328,7 +373,7 @@ extern "C" fn aem_remove_handler(
     }
 }
 
-extern "C" fn aem_current_apple_event(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn aem_current_apple_event(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     unsafe { payload_ref::<AppleEventManagerData>(obj) }
         .map_or(std::ptr::null_mut(), |m| {
             m.current_event.load(std::sync::atomic::Ordering::Acquire) as *mut c_void
@@ -343,7 +388,7 @@ pub fn register_extra_classes() {
     add_method(err, "code", err_code as *const c_void);
     add_method(err, "userInfo", err_user_info as *const c_void);
     add_method(err, "localizedDescription", err_localized_desc as *const c_void);
-    add_method(err, "description", err_localized_desc as *const c_void);
+    add_method(err, "description", err_description as *const c_void);
     let _ = NS_ERROR_CLS.set(err as usize);
 
     let exc = define_class::<Mutex<ExceptionData>>("NSException", std::ptr::null());

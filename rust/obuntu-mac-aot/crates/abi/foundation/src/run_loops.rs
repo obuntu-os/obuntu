@@ -361,7 +361,7 @@ extern "C-unwind" fn is_main(_: Id, _: Sel) -> bool {
 extern "C-unwind" fn is_the_main(t: Id, s: Sel) -> bool {
     t == main_thread(NIL, s)
 }
-extern "C" fn many(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn many(_: Id, _: Sel) -> bool {
     MANY.load(Ordering::Acquire)
 }
 extern "C-unwind" fn init_thread(t: Id, _: Sel, target: Id, what: Sel, argument: Id) -> Id {
@@ -441,7 +441,7 @@ extern "C-unwind" fn detach_block(c: Id, _: Sel, block: Id) {
 extern "C-unwind" fn exit(_: Id, _: Sel) {
     std::panic::resume_unwind(Box::new(Exit));
 }
-extern "C" fn sleep_for(_: Id, _: Sel, s: f64) {
+extern "C-unwind" fn sleep_for(_: Id, _: Sel, s: f64) {
     if s > 0.0 {
         std::thread::sleep(std::time::Duration::try_from_secs_f64(s).unwrap_or(std::time::Duration::MAX));
     }

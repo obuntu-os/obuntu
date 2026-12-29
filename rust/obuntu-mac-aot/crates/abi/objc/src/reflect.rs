@@ -97,7 +97,7 @@ pub extern "C" fn property_copy_attribute_list(p: *const ObjcProperty, count: *m
     let all: Vec<Attribute> = attributes(&s).iter().map(|a| Attribute { name: intern_sel(a.0), value: intern_sel(a.1) }).collect();
     malloc_list(&all, count)
 }
-pub extern "C" fn property_copy_attribute_value(p: *const ObjcProperty, name: *const c_char) -> *mut c_char {
+pub extern "C-unwind" fn property_copy_attribute_value(p: *const ObjcProperty, name: *const c_char) -> *mut c_char {
     let (s, name) = (attributes_of(p), text(name));
     attributes(&s).iter().find(|a| a.0 == name).map_or(std::ptr::null_mut(), |a| copied(a.1))
 }
@@ -112,10 +112,10 @@ fn set_property(c: *const ObjcClass, name: *const c_char, a: *const Attribute, n
     }
     true
 }
-pub extern "C" fn class_add_property(c: *mut ObjcClass, name: *const c_char, a: *const Attribute, n: c_uint) -> bool {
+pub extern "C-unwind" fn class_add_property(c: *mut ObjcClass, name: *const c_char, a: *const Attribute, n: c_uint) -> bool {
     set_property(c, name, a, n, false)
 }
-pub extern "C" fn class_replace_property(c: *mut ObjcClass, name: *const c_char, a: *const Attribute, n: c_uint) {
+pub extern "C-unwind" fn class_replace_property(c: *mut ObjcClass, name: *const c_char, a: *const Attribute, n: c_uint) {
     set_property(c, name, a, n, true);
 }
 
@@ -210,11 +210,11 @@ fn method(p: *const ObjcProtocol, sel: *const c_char, required: bool, instance: 
     let sel = if sel.is_null() { return None } else { sel_registerName(sel) as usize };
     anywhere(p, &mut Vec::new(), &mut |p| p.methods.read().unwrap_or_else(|e| e.into_inner()).iter().find(|m| m.sel == sel && m.required == required && m.instance == instance).cloned())
 }
-pub extern "C" fn protocol_get_method_description(p: *const ObjcProtocol, sel: *const c_char, required: bool, instance: bool) -> MethodDescription {
+pub extern "C-unwind" fn protocol_get_method_description(p: *const ObjcProtocol, sel: *const c_char, required: bool, instance: bool) -> MethodDescription {
     method(p, sel, required, instance).map_or(NOTHING, |m| MethodDescription { name: m.sel as *const c_char, types: intern_sel(&m.types) })
 }
 /// The types with the classes and blocks in them named, which only protocols have.
-pub extern "C" fn protocol_get_method_type_encoding(p: *const ObjcProtocol, sel: *const c_char, required: bool, instance: bool) -> *const c_char {
+pub extern "C-unwind" fn protocol_get_method_type_encoding(p: *const ObjcProtocol, sel: *const c_char, required: bool, instance: bool) -> *const c_char {
     method(p, sel, required, instance).and_then(|m| m.full_types).map_or(std::ptr::null(), |t| intern_sel(&t))
 }
 pub extern "C" fn protocol_copy_method_description_list(p: *const ObjcProtocol, required: bool, instance: bool, count: *mut c_uint) -> *mut MethodDescription {
@@ -234,7 +234,7 @@ pub extern "C" fn protocol_copy_property_list2(p: *const ObjcProtocol, count: *m
 pub extern "C" fn protocol_copy_property_list(p: *const ObjcProtocol, count: *mut c_uint) -> *mut *const ObjcProperty {
     protocol_copy_property_list2(p, count, true, true)
 }
-pub extern "C" fn protocol_get_property(p: *const ObjcProtocol, name: *const c_char, required: bool, instance: bool) -> *const ObjcProperty {
+pub extern "C-unwind" fn protocol_get_property(p: *const ObjcProtocol, name: *const c_char, required: bool, instance: bool) -> *const ObjcProperty {
     let name = text(name);
     let find = &mut |p: &ObjcProtocol| {
         let all = p.properties.read().unwrap_or_else(|e| e.into_inner());
@@ -249,12 +249,12 @@ pub extern "C" fn protocol_copy_protocol_list(p: *const ObjcProtocol, count: *mu
 pub extern "C" fn protocol_is_equal(a: *const ObjcProtocol, b: *const ObjcProtocol) -> bool {
     a == b || matches!((proto(a), proto(b)), (Some(a), Some(b)) if a.name == b.name)
 }
-pub extern "C" fn protocol_add_method_description(p: *mut ObjcProtocol, sel: *const c_char, types: *const c_char, required: bool, instance: bool) {
+pub extern "C-unwind" fn protocol_add_method_description(p: *mut ObjcProtocol, sel: *const c_char, types: *const c_char, required: bool, instance: bool) {
     if let Some(p) = proto(p).filter(|_| !sel.is_null()) {
         p.add_method(ProtocolMethod { sel: sel_registerName(sel) as usize, types: text(types), full_types: None, required, instance });
     }
 }
-pub extern "C" fn protocol_add_property(p: *mut ObjcProtocol, name: *const c_char, a: *const Attribute, n: c_uint, required: bool, instance: bool) {
+pub extern "C-unwind" fn protocol_add_property(p: *mut ObjcProtocol, name: *const c_char, a: *const Attribute, n: c_uint, required: bool, instance: bool) {
     if let Some(p) = proto(p).filter(|_| !name.is_null()) {
         p.add_property(ProtocolProperty { property: Box::new(ObjcProperty { name: text(name), attributes: joined(a, n) }), required, instance });
     }

@@ -138,9 +138,17 @@ pub extern "C" fn cf_mach_port_create_runloop_source(_alloc: *const c_void, p: *
     cf_retain(s)
 }
 
+/// Whether there may be a message, which its descriptor tells without asking the broker.
+fn may_have_message(port: u32) -> bool {
+    use crate::cf_fd::{poll, PollFd, POLLIN};
+    let Some(fd) = crate::mach_ipc::mach_port_evfd(port) else { return true };
+    let mut p = PollFd { fd, events: POLLIN, revents: 0 };
+    // SAFETY: one descriptor, looked at without waiting.
+    unsafe { poll(&mut p, 1, 0) != 0 }
+}
 /// Takes the next message of a port, if there is one.
 pub(crate) fn message(port: u32) -> Option<Vec<u8>> {
-    if port == 0 {
+    if port == 0 || !may_have_message(port) {
         return None;
     }
     const USUAL: usize = 4096;

@@ -243,7 +243,8 @@ fn shape(rich: &Rich, piece: Range<usize>) -> Vec<Cluster> {
             }
             let rtl = text.chars().any(is_rtl);
             let mut found: Vec<Cluster> = Vec::new();
-            for (font, g) in engine.shape_with_fallback(&s.font.font_path, text, s.font.size_pt) {
+            for (font, g) in engine.shape_with_fallback(&s.font.font_path, text, s.font.size_pt).iter() {
+                let font = font.clone();
                 let at = part.start + g.cluster as usize;
                 let f = |v: i32| v as f64 / 64.0;
                 let glyph = Glyph { font, id: g.codepoint, size: s.font.size_pt, dx: f(g.x_offset), dy: f(g.y_offset) };

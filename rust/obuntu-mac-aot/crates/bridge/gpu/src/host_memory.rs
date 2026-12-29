@@ -33,6 +33,56 @@ pub struct HostPointerProperties {
 }
 pub type HostPointerPropertiesFn = unsafe extern "C" fn(*mut c_void, u32, *const c_void, *mut HostPointerProperties) -> i32;
 
+/// A large buffer's memory, which the GPU has only once it is to use it. A driver takes real memory
+/// for all of a buffer at once, and apps make large ones that they may never need: on a Mac, what
+/// was not touched costs nothing.
+pub struct Later {
+    pub at: *mut u8,
+    size: usize,
+    made: std::sync::OnceLock<Option<VulkanBufferAlloc>>,
+}
+unsafe impl Send for Later {}
+unsafe impl Sync for Later {}
+unsafe extern "C" {
+    fn mmap(at: *mut c_void, size: usize, rights: i32, flags: i32, fd: i32, from: i64) -> *mut c_void;
+    fn munmap(at: *mut c_void, size: usize) -> i32;
+}
+impl Later {
+    /// `None` if the GPU cannot use such memory, or this is too little to be worth it.
+    pub fn new(vk: &VulkanContext, size: u64) -> Option<Later> {
+        if size <= crate::spares::LARGEST_BUFFER || !vk.takes_host_memory() {
+            return None;
+        }
+        Self::room(size.next_multiple_of(PAGE as u64) as usize)
+    }
+    fn room(size: usize) -> Option<Later> {
+        const READ_WRITE: i32 = 3;
+        const PRIVATE_ANONYMOUS: i32 = 0x22;
+        // SAFETY: new memory of its own.
+        let at = unsafe { mmap(std::ptr::null_mut(), size, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0) };
+        (at as isize != -1).then(|| Later { at: at.cast(), size, made: Default::default() })
+    }
+    /// The GPU's side of it, made when this is first asked for.
+    pub fn buffer(&self, vk: &VulkanContext) -> u64 {
+        let made = self.made.get_or_init(|| {
+            let made = vk.buffer_over(self.at.cast(), self.size as u64);
+            made.inspect_err(|e| eprintln!("[obuntu-mac-aot] a buffer of {} MB: {e}", self.size >> 20)).ok()
+        });
+        made.as_ref().map_or(0, |b| b.buffer)
+    }
+    pub fn let_go(&mut self, vk: Option<&VulkanContext>) {
+        if let (Some(vk), Some(Some(b))) = (vk, self.made.take()) {
+            vk.free_buffer(&b);
+        }
+    }
+}
+impl Drop for Later {
+    fn drop(&mut self) {
+        // SAFETY: made above; the GPU has let go of it.
+        unsafe { munmap(self.at.cast(), self.size) };
+    }
+}
+
 /// Memory an app lent to a buffer, given back when the buffer is gone.
 pub struct Lent {
     pub at: *mut u8,
@@ -52,6 +102,17 @@ impl Drop for Lent {
 }
 
 impl VulkanContext {
+    /// Whether the GPU can use ordinary memory; tried once.
+    fn takes_host_memory(&self) -> bool {
+        *self.host_memory.get_or_init(|| {
+            let Some(mut a_bit) = Later::room(16 * PAGE) else { return false };
+            let made = self.buffer_over(a_bit.at.cast(), a_bit.size as u64);
+            let can = made.is_ok();
+            a_bit.made = std::sync::OnceLock::from(made.ok());
+            a_bit.let_go(Some(self));
+            can
+        })
+    }
     /// A buffer over `size` bytes at `host`, both whole pages, which stay the app's.
     pub fn buffer_over(&self, host: *mut c_void, size: u64) -> Result<VulkanBufferAlloc, String> {
         let ask = self.host_pointer_properties.ok_or("the GPU driver cannot use an app's memory")?;
@@ -146,7 +207,7 @@ fn rights(at: usize, length: usize) -> Rights {
 
 /// `-newBufferWithBytesNoCopy:length:options:deallocator:`. As on a Mac the memory must start on a
 /// page; nil when it does not or cannot be used, and then it stays the caller's to free.
-pub extern "C" fn new_buffer_no_copy(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _options: usize, deallocator: usize) -> *mut c_void {
+pub extern "C-unwind" fn new_buffer_no_copy(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _options: usize, deallocator: usize) -> *mut c_void {
     let (bytes, deallocator) = (bytes as *mut c_void, deallocator as *mut c_void);
     if bytes.is_null() || length == 0 || !(bytes as usize).is_multiple_of(PAGE) {
         return std::ptr::null_mut();

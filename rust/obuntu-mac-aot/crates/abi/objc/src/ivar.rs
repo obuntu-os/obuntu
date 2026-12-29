@@ -16,7 +16,7 @@ pub struct ObjcProperty {
     pub attributes: String,
 }
 
-pub extern "C" fn class_addIvar(
+pub extern "C-unwind" fn class_addIvar(
     cls: *mut ObjcClass,
     name: *const c_char,
     size: usize,
@@ -82,7 +82,7 @@ pub(crate) fn class_add_ivar_at_offset(
     }));
 }
 
-pub extern "C" fn class_getInstanceVariable(
+pub extern "C-unwind" fn class_getInstanceVariable(
     cls: *const ObjcClass,
     name: *const c_char,
 ) -> *const ObjcIvar {
@@ -156,7 +156,7 @@ pub fn add_property(cls: *mut ObjcClass, name: String, attributes: String) {
     props.push(Box::new(ObjcProperty { name, attributes }));
 }
 
-pub extern "C" fn class_getProperty(
+pub extern "C-unwind" fn class_getProperty(
     cls: *const ObjcClass,
     name: *const c_char,
 ) -> *const ObjcProperty {

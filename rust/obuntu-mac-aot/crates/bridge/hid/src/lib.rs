@@ -6,6 +6,8 @@ mod manager;
 mod pads;
 mod registry;
 
+pub use registry::{disk_name, media};
+
 use std::collections::HashMap;
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {

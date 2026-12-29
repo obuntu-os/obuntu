@@ -44,7 +44,7 @@ impl Drop for UrlResponseData {
     }
 }
 
-extern "C" fn urlresp_init(
+extern "C-unwind" fn urlresp_init(
     obj: *mut c_void,
     _sel: *const c_char,
     url: *mut c_void,
@@ -62,30 +62,30 @@ extern "C" fn urlresp_init(
     }
     obj
 }
-extern "C" fn urlresp_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn urlresp_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().url as *mut c_void)
         .unwrap_or(std::ptr::null_mut())
 }
-extern "C" fn urlresp_mime(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn urlresp_mime(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().mime_type.clone())
         .unwrap_or_default();
     if s.is_empty() { std::ptr::null_mut() } else { nsstring_from_str(&s) }
 }
-extern "C" fn urlresp_expected_len(obj: *const c_void, _sel: *const c_char) -> i64 {
+extern "C-unwind" fn urlresp_expected_len(obj: *const c_void, _sel: *const c_char) -> i64 {
     unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().expected_len)
         .unwrap_or(-1)
 }
-extern "C" fn urlresp_text_enc(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn urlresp_text_enc(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().text_encoding.clone())
         .unwrap_or_default();
     if s.is_empty() { std::ptr::null_mut() } else { nsstring_from_str(&s) }
 }
 
-extern "C" fn httpresp_init(
+extern "C-unwind" fn httpresp_init(
     obj: *mut c_void,
     _sel: *const c_char,
     url: *mut c_void,
@@ -103,18 +103,18 @@ extern "C" fn httpresp_init(
     }
     obj
 }
-extern "C" fn httpresp_status_code(obj: *const c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn httpresp_status_code(obj: *const c_void, _sel: *const c_char) -> isize {
     unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().status_code)
         .unwrap_or(200)
 }
-extern "C" fn httpresp_all_headers(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn httpresp_all_headers(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let h = unsafe { payload_ref::<Mutex<UrlResponseData>>(obj) }
         .map(|m| m.lock().unwrap().headers as *mut c_void)
         .unwrap_or(std::ptr::null_mut());
     if h.is_null() { nsdict_from_pairs(Vec::new()) } else { h }
 }
-extern "C" fn httpresp_localized_status(_cls: *const ObjcClass, _sel: *const c_char, code: isize) -> *mut c_void {
+extern "C-unwind" fn httpresp_localized_status(_cls: *const ObjcClass, _sel: *const c_char, code: isize) -> *mut c_void {
     let msg = match code {
         200 => "no error",
         201 => "created",

@@ -213,7 +213,7 @@ pub(crate) fn attach_ivars_from_list(
         if in_range(off_ptr, 4, lo, hi) {
             if ivar_slide > 0 {
                 let first_slide = SLID_IVAR_SLOTS
-                    .get_or_init(|| Mutex::new(HashSet::new()))
+                    .get_or_init(|| Mutex::new(HashSet::default()))
                     .lock()
                     .unwrap()
                     .insert(off_ptr);

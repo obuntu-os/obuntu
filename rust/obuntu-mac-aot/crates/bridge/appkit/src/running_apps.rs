@@ -206,54 +206,54 @@ fn url_of(obj: *mut c_void, field: impl FnOnce(Record) -> String) -> *mut c_void
     objc_msgSend(objc_getClass(c"NSURL".as_ptr()) as *mut c_void, intern_sel("fileURLWithPath:"), path as usize, 0, 0, 0)
 }
 
-extern "C" fn current(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn current(_: *mut c_void, _: *const c_char) -> *mut c_void {
     object_for(own_record())
 }
-extern "C" fn with_pid(_: *mut c_void, _: *const c_char, pid: i32) -> *mut c_void {
+extern "C-unwind" fn with_pid(_: *mut c_void, _: *const c_char, pid: i32) -> *mut c_void {
     u32::try_from(pid).ok().and_then(record_of).map_or(std::ptr::null_mut(), object_for)
 }
-extern "C" fn with_bundle_id(_: *mut c_void, _: *const c_char, id: *const c_void) -> *mut c_void {
+extern "C-unwind" fn with_bundle_id(_: *mut c_void, _: *const c_char, id: *const c_void) -> *mut c_void {
     let Some(id) = nsstring_to_string(id) else { return nsarray_from_vec(Vec::new()) };
     nsarray_from_vec(all_records().into_iter().filter(|r| r.bundle_id == id).map(object_for).collect())
 }
-extern "C" fn running_applications(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn running_applications(_: *mut c_void, _: *const c_char) -> *mut c_void {
     nsarray_from_vec(all_records().into_iter().map(object_for).collect())
 }
-extern "C" fn frontmost_application(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn frontmost_application(_: *mut c_void, _: *const c_char) -> *mut c_void {
     frontmost().map_or(std::ptr::null_mut(), object_for)
 }
 
-extern "C" fn pid(obj: *mut c_void, _: *const c_char) -> i32 {
+extern "C-unwind" fn pid(obj: *mut c_void, _: *const c_char) -> i32 {
     record(obj).map_or(-1, |r| r.pid as i32)
 }
-extern "C" fn bundle_identifier(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_identifier(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     string_of(obj, |r| r.bundle_id)
 }
-extern "C" fn localized_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn localized_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     string_of(obj, |r| r.name)
 }
-extern "C" fn bundle_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     url_of(obj, |r| r.bundle_path)
 }
-extern "C" fn executable_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn executable_url(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     url_of(obj, |r| r.executable)
 }
-extern "C" fn launch_date(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn launch_date(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     record(obj).map_or(std::ptr::null_mut(), |r| obuntu_abi_foundation::url_date::nsdate_from_unix_secs(r.launched))
 }
-extern "C" fn is_terminated(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn is_terminated(obj: *mut c_void, _: *const c_char) -> bool {
     !record(obj).is_some_and(|r| r.is_alive())
 }
 /// An app announces itself once it has launched.
-extern "C" fn is_finished_launching(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn is_finished_launching(obj: *mut c_void, _: *const c_char) -> bool {
     record(obj).is_some_and(|r| r.is_alive())
 }
-extern "C" fn is_active(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn is_active(obj: *mut c_void, _: *const c_char) -> bool {
     record(obj).is_some_and(|r| frontmost().is_some_and(|f| f.pid == r.pid))
 }
 
 /// Asks the desktop to bring the app's window forward.
-extern "C" fn activate(obj: *mut c_void, _: *const c_char, _options: usize) -> bool {
+extern "C-unwind" fn activate(obj: *mut c_void, _: *const c_char, _options: usize) -> bool {
     let Some(r) = record(obj).filter(Record::is_alive) else { return false };
     if r.pid == std::process::id() {
         objc_msgSend(crate::app::shared_application(), intern_sel("activateIgnoringOtherApps:"), 1, 0, 0, 0);
@@ -272,11 +272,11 @@ fn signal(obj: *mut c_void, signal: i32) -> bool {
     // Never a process that only happens to have a dead app's number.
     record(obj).filter(Record::is_alive).is_some_and(|r| unsafe { kill(r.pid as i32, signal) } == 0)
 }
-extern "C" fn terminate(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn terminate(obj: *mut c_void, _: *const c_char) -> bool {
     const SIGTERM: i32 = 15;
     signal(obj, SIGTERM)
 }
-extern "C" fn force_terminate(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn force_terminate(obj: *mut c_void, _: *const c_char) -> bool {
     const SIGKILL: i32 = 9;
     signal(obj, SIGKILL)
 }

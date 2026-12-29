@@ -14,9 +14,10 @@ use obuntu_abi_objc::macho_init::canonical_objc_class;
 use obuntu_abi_objc::runtime::{
     class_getInstanceSize, is_known_objc_class, is_objc_instance, object_getClass, ObjcClass,
 };
-use std::collections::{HashMap, HashSet};
+use obuntu_abi_darwin::fast::{HashMap, HashSet};
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use crate::unfinished::{self, Step};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 // --- Swift 5/6 Metadata Kind Constants ---
@@ -834,7 +835,30 @@ pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
     if let Some(&cached) = meta_reg().lock().unwrap().optionals.get(&(elem as usize)) {
         return cached as *const c_void;
     }
-
+    let waits = unfinished::is_unfinished(elem as usize);
+    let meta = optional_of(elem);
+    if waits {
+        unfinished::claim(meta);
+    }
+    let known = *meta_reg().lock().unwrap().optionals.entry(elem as usize).or_insert(meta);
+    if waits && known != meta {
+        unfinished::give_up(meta);
+    } else if waits {
+        let elem = elem as usize;
+        unfinished::follow(meta, vec![elem], move |meta| {
+            let new = optional_of(elem as *const c_void);
+            // SAFETY: both are of this kind; only the sizes are others.
+            unsafe { *((meta - 8) as *mut usize) = *((new - 8) as *const usize) };
+            let mut reg = meta_reg().lock().unwrap();
+            if let Some(layout) = reg.enums.remove(&new) {
+                reg.enums.insert(meta, layout);
+            }
+        });
+    }
+    known as *const c_void
+}
+/// The record of an optional, with the size that its value has now.
+fn optional_of(elem: *const c_void) -> usize {
     let elem_vwt = metadata_vwt(elem);
     let (elem_sz, elem_align, elem_xi, elem_flags) = if !elem_vwt.is_null() {
         let v = unsafe { &*elem_vwt };
@@ -886,17 +910,9 @@ pub fn make_optional_metadata(wrapped: *const c_void) -> *const c_void {
         opt_desc,
         [elem as usize, 0, 0, 0],
     );
-    let mut reg = meta_reg().lock().unwrap();
-    reg.enums.insert(
-        meta as usize,
-        EnumLayoutInfo {
-            payload_size: elem_sz,
-            num_payload_cases: 1,
-            tag_bytes,
-        },
-    );
-    let entry = *reg.optionals.entry(elem as usize).or_insert(meta as usize);
-    entry as *const c_void
+    let layout = EnumLayoutInfo { payload_size: elem_sz, num_payload_cases: 1, tag_bytes };
+    meta_reg().lock().unwrap().enums.insert(meta as usize, layout);
+    meta as usize
 }
 
 /// Metadata of a runtime-defined enum `desc<key...>` with one payload case, of type `key[0]`,
@@ -913,13 +929,13 @@ pub fn single_payload_enum_metadata(desc: *const c_void, key: &[usize]) -> *cons
 
 fn named_descriptors() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Mangled type names of descriptors made by [`named_descriptor_for_symbol`].
 fn descriptor_mangled_names() -> &'static Mutex<HashMap<usize, String>> {
     static MAP: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// A nominal type descriptor (`<type>Mn`) or protocol descriptor (`<proto>Mp`) for a Swift
@@ -1160,7 +1176,7 @@ struct RuntimeProtocol {
 
 fn runtime_protocols() -> &'static Mutex<HashMap<usize, RuntimeProtocol>> {
     static P: OnceLock<Mutex<HashMap<usize, RuntimeProtocol>>> = OnceLock::new();
-    P.get_or_init(|| Mutex::new(HashMap::new()))
+    P.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Defines a resilient protocol with `reqs` = `(flags, default implementation or 0)` in
@@ -1293,7 +1309,7 @@ pub fn protocol_is_class_bound(proto: usize) -> bool {
 
 fn known_protocols() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers a protocol descriptor under its mangled name (`SQ`, `7SwiftUI4ViewP`).
@@ -1528,16 +1544,9 @@ pub fn metadata_vwt(meta: *const c_void) -> *const ValueWitnessTable {
     if addr < 0x1000 || (addr & 7) != 0 || !is_valid_user_ptr(slot, 8) {
         return std::ptr::null();
     }
-    // Guard against 32-bit truncated / unmapped low addresses (< 4 GiB) via zero-fault `mincore`.
-    if addr < 0x1_0000_0000 {
-        extern "C" {
-            fn mincore(addr: *mut c_void, length: usize, vec: *mut u8) -> i32;
-        }
-        let mut present = 0u8;
-        let page = (slot & !0xfff) as *mut c_void;
-        if unsafe { mincore(page, 4096, &mut present) } != 0 {
-            return std::ptr::null();
-        }
+    // What is this low is a number more often than an address.
+    if addr < 0x1_0000_0000 && !obuntu_abi_darwin::mach_sys::is_readable(slot, 8) {
+        return std::ptr::null();
     }
     let vwt_addr = unsafe { *((meta as *const usize).sub(1)) };
     if !is_valid_user_ptr(vwt_addr, 8) {
@@ -1693,7 +1702,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         let int_meta = alloc_type_metadata(KIND_STRUCT, 8, 8, std::ptr::null(), 0, 0) as usize;
         let bool_meta = alloc_type_metadata_args_xi(KIND_STRUCT, 1, 1, 254, std::ptr::null(), [0; 4]) as usize;
         let fb = [int_meta; 4];
-        let mut mangled: HashMap<String, usize> = HashMap::new();
+        let mut mangled: HashMap<String, usize> = HashMap::default();
         mangled.insert("Si".into(), int_meta);
         mangled.insert("Sb".into(), bool_meta);
         mangled.insert("SS".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
@@ -1761,28 +1770,28 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             unsafe { *(m as *mut usize).sub(1) = vwt as usize };
         }
         Mutex::new(MetadataRegistry {
-            witnesses: HashMap::new(),
-            generics: HashMap::new(),
-            witness_tables: HashMap::new(),
-            mutable_witness_tables: HashSet::new(),
-            assoc_types: HashMap::new(),
-            assoc_confs: HashMap::new(),
-            opaque_types: HashMap::new(),
-            foreign: HashMap::new(),
-            functions: HashMap::new(),
-            metatypes: HashMap::new(),
-            existential_metatypes: HashMap::new(),
-            existentials: HashMap::new(),
-            existential_info: HashMap::new(),
-            objc_classes: HashMap::new(),
-            objc_wrapper_to_class: HashMap::new(),
+            witnesses: HashMap::default(),
+            generics: HashMap::default(),
+            witness_tables: HashMap::default(),
+            mutable_witness_tables: HashSet::default(),
+            assoc_types: HashMap::default(),
+            assoc_confs: HashMap::default(),
+            opaque_types: HashMap::default(),
+            foreign: HashMap::default(),
+            functions: HashMap::default(),
+            metatypes: HashMap::default(),
+            existential_metatypes: HashMap::default(),
+            existentials: HashMap::default(),
+            existential_info: HashMap::default(),
+            objc_classes: HashMap::default(),
+            objc_wrapper_to_class: HashMap::default(),
             mangled,
-            desc_to_meta: HashMap::new(),
-            optionals: HashMap::new(),
-            enums: HashMap::new(),
+            desc_to_meta: HashMap::default(),
+            optionals: HashMap::default(),
+            enums: HashMap::default(),
             registered_protocols: Vec::new(),
             registered_conformances: Vec::new(),
-            non_conformances: HashMap::new(),
+            non_conformances: HashMap::default(),
             registered_type_records: Vec::new(),
         })
     })
@@ -1793,7 +1802,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
 pub fn report_type_error(what: &str, which: &str) {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let line = format!("{what}: {which}");
-    if SEEN.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(line.clone()) {
+    if SEEN.get_or_init(|| Mutex::new(HashSet::default())).lock().unwrap().insert(line.clone()) {
         eprintln!("[swift] {line}");
     }
 }
@@ -2518,7 +2527,7 @@ struct HostGenericType {
 
 fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HostGenericType>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers a generic type whose metadata the runtime builds itself (a framework type
@@ -2527,7 +2536,7 @@ fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
 pub fn register_host_generic_type(desc: *const c_void, num_args: usize, instantiate: HostGenericInstantiator) {
     host_generic_types().lock().unwrap().insert(
         desc as usize,
-        HostGenericType { num_args, num_witnesses: 0, witnesses: None, instantiate, cache: HashMap::new() },
+        HostGenericType { num_args, num_witnesses: 0, witnesses: None, instantiate, cache: HashMap::default() },
     );
 }
 
@@ -2545,7 +2554,7 @@ pub fn register_host_generic_type_with_witnesses(
 ) {
     host_generic_types().lock().unwrap().insert(
         desc as usize,
-        HostGenericType { num_args, num_witnesses, witnesses: Some(witnesses), instantiate, cache: HashMap::new() },
+        HostGenericType { num_args, num_witnesses, witnesses: Some(witnesses), instantiate, cache: HashMap::default() },
     );
 }
 
@@ -2576,7 +2585,7 @@ pub fn host_generic_key_args(desc: *const c_void, type_args: &[usize]) -> Option
 
 fn host_generic_names() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Names a host generic type by its mangled nominal name (`s6ResultO`), so type names
@@ -2606,70 +2615,41 @@ fn host_generic_metadata(args: *const *const c_void, description: *const c_void)
         return Some(m as *const c_void);
     }
     // Instantiate outside the lock: field types may themselves be host generic types.
-    let meta = instantiate(description, &key);
-    let mut map = host_generic_types().lock().unwrap();
-    let t = map.get_mut(&(description as usize))?;
-    Some(*t.cache.entry(key).or_insert(meta as usize) as *const c_void)
-}
-
-/// Tracks metadata pointers currently executing `completion_fn` / `install_superclass`
-/// so recursive calls on the same thread (or mutually recursive cycles across threads)
-/// proceed immediately while non-cyclic sibling threads wait until completion finishes.
-#[derive(Default)]
-struct MetaInitState {
-    owners: HashMap<usize, std::thread::ThreadId>,
-    waiting_on: HashMap<std::thread::ThreadId, std::thread::ThreadId>,
-}
-
-fn meta_init_sync() -> &'static (Mutex<MetaInitState>, std::sync::Condvar) {
-    static S: OnceLock<(Mutex<MetaInitState>, std::sync::Condvar)> = OnceLock::new();
-    S.get_or_init(|| (Mutex::new(MetaInitState::default()), std::sync::Condvar::new()))
-}
-
-fn wait_metadata_complete(meta: usize) {
-    let me = std::thread::current().id();
-    let (lock, cvar) = meta_init_sync();
-    let mut state = lock.lock().unwrap();
-    loop {
-        let Some(&owner) = state.owners.get(&meta) else {
-            break;
-        };
-        if owner == me {
-            break;
-        }
-        // Break cross-thread mutually-recursive metadata cycles without deadlocking.
-        let mut cur = owner;
-        let mut cycle = false;
-        while let Some(&next) = state.waiting_on.get(&cur) {
-            if next == me {
-                cycle = true;
-                break;
-            }
-            cur = next;
-        }
-        if cycle {
-            break;
-        }
-        state.waiting_on.insert(me, owner);
-        state = cvar.wait(state).unwrap();
-        state.waiting_on.remove(&me);
+    let parts: Vec<usize> = key.iter().copied().filter(|&a| unfinished::is_unfinished(a)).collect();
+    let meta = instantiate(description, &key) as usize;
+    if !parts.is_empty() {
+        unfinished::claim(meta);
     }
+    let known = {
+        let mut map = host_generic_types().lock().unwrap();
+        *map.get_mut(&(description as usize))?.cache.entry(key.clone()).or_insert(meta)
+    };
+    if !parts.is_empty() {
+        if known != meta {
+            unfinished::give_up(meta);
+        } else {
+            let of = description as usize;
+            unfinished::follow(meta, parts, move |meta| {
+                let new = instantiate(of as *const c_void, &key) as usize;
+                // SAFETY: both are of this kind, and a structure has its fields' places after its arguments.
+                unsafe {
+                    *((meta - 8) as *mut usize) = *((new - 8) as *const usize);
+                    if metadata_kind(meta as *const c_void) == KIND_STRUCT {
+                        let (fields, at) = (*((of + 20) as *const u32) as usize, *((of + 24) as *const u32) as usize);
+                        if fields > 0 && at > 1 {
+                            std::ptr::copy_nonoverlapping((new + at * 8) as *const u32, (meta + at * 8) as *mut u32, fields);
+                        }
+                    }
+                }
+            });
+        }
+    }
+    Some(known as *const c_void)
 }
 
-struct MetadataCompleteGuard(usize);
-impl MetadataCompleteGuard {
-    fn begin(meta: usize) -> Self {
-        let (lock, _) = meta_init_sync();
-        lock.lock().unwrap().owners.insert(meta, std::thread::current().id());
-        Self(meta)
-    }
-}
-impl Drop for MetadataCompleteGuard {
-    fn drop(&mut self) {
-        let (lock, cvar) = meta_init_sync();
-        lock.lock().unwrap().owners.remove(&self.0);
-        cvar.notify_all();
-    }
+/// What a completion function says: the type that it needs first, if there is one.
+fn step_of(ran: (usize, usize)) -> Step {
+    if is_valid_user_ptr(ran.0, 8) { Step::Needs(ran.0) } else { Step::Done }
 }
 
 pub extern "C" fn swift_getGenericMetadata(
@@ -2678,7 +2658,7 @@ pub extern "C" fn swift_getGenericMetadata(
     description: *const c_void,
 ) -> MetadataResponse {
     if let Some(value) = host_generic_metadata(args, description) {
-        return MetadataResponse { value, state: 0 };
+        return MetadataResponse { value, state: unfinished::state(value as usize) };
     }
     let Some(info) = parse_generic_type_descriptor(description) else {
         return MetadataResponse { value: bind_host_template(description, args), state: 0 };
@@ -2691,8 +2671,7 @@ pub extern "C" fn swift_getGenericMetadata(
     let key = (description as usize, key_args);
     let cached = meta_reg().lock().unwrap().generics.get(&key).copied();
     if let Some(cached) = cached {
-        wait_metadata_complete(cached);
-        return MetadataResponse { value: cached as *const c_void, state: 0 };
+        return MetadataResponse { value: cached as *const c_void, state: unfinished::state(cached) };
     }
 
     // The instantiation function allocates the metadata and stores the arguments.
@@ -2712,34 +2691,39 @@ pub extern "C" fn swift_getGenericMetadata(
         }
     });
 
-    // Mark in-progress BEFORE publishing into the cache so same-thread recursion finds `meta`
-    // while other threads wait until completion finishes.
-    let _complete_guard = MetadataCompleteGuard::begin(meta);
+    // It is taken on before others can find it, so that they wait until it is finished.
+    unfinished::claim(meta);
     let entry = *meta_reg().lock().unwrap().generics.entry(key.clone()).or_insert(meta);
     if entry != meta {
-        drop(_complete_guard);
-        wait_metadata_complete(entry);
-        return MetadataResponse { value: entry as *const c_void, state: 0 };
+        unfinished::give_up(meta);
+        return MetadataResponse { value: entry as *const c_void, state: unfinished::state(entry) };
     }
 
     // The completion function resolves the field types and lays the type out.
-    let mut ok = true;
-    if info.completion_fn != 0 {
-        let mut context = [0usize; 4];
-        let ran = invoke_generic_callback(info.completion_fn, meta, context.as_mut_ptr() as usize, info.pattern as usize);
-        if ran.is_none() {
-            report_type_error("generic type could not be completed", &describe_descriptor(description));
-            ok = false;
+    let failed = std::sync::Arc::new(AtomicBool::new(false));
+    let (pattern, completion_fn, is_class) = (info.pattern as usize, info.completion_fn, info.ctx_kind == 16);
+    let (description, told) = (description as usize, failed.clone());
+    // What it keeps for the next time when it has to wait for another type.
+    let mut context = [0usize; 4];
+    let state = unfinished::finish(meta, Box::new(move || {
+        if completion_fn != 0 {
+            match invoke_generic_callback(completion_fn, meta, context.as_mut_ptr() as usize, pattern) {
+                Some(ran) => return step_of(ran),
+                None => {
+                    report_type_error("generic type could not be completed", &describe_descriptor(description as *const c_void));
+                    told.store(true, Ordering::Release);
+                }
+            }
+        } else if is_class {
+            crate::generic_class::install_superclass(meta);
         }
-    } else if info.ctx_kind == 16 {
-        crate::generic_class::install_superclass(meta);
-    }
-
-    if !ok {
+        Step::Done
+    }));
+    if failed.load(Ordering::Acquire) {
         meta_reg().lock().unwrap().generics.remove(&key);
         return MetadataResponse { value: std::ptr::null(), state: 0 };
     }
-    MetadataResponse { value: meta as *const c_void, state: 0 }
+    MetadataResponse { value: meta as *const c_void, state }
 }
 
 fn describe_descriptor(description: *const c_void) -> String {
@@ -2936,7 +2920,7 @@ pub type HostConformanceLookup = fn(type_meta: usize, proto: usize) -> Option<us
 
 fn host_conformances() -> &'static Mutex<HashMap<usize, HostConformance>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HostConformance>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 fn host_conformance_lookups() -> &'static Mutex<Vec<HostConformanceLookup>> {
@@ -3377,7 +3361,7 @@ fn runtime_associated_conformance(assoc_type: *const c_void, assoc_conformance: 
 
 fn runtime_assoc_protocols() -> &'static Mutex<HashMap<usize, usize>> {
     static MAP: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Records that the associated-conformance requirement at `requirement` requires a
@@ -3462,7 +3446,7 @@ pub type HostOpaqueResolver = fn(desc: usize, args: &[usize], index: usize) -> O
 
 fn host_opaque_types() -> &'static Mutex<HashMap<usize, (usize, HostOpaqueResolver)>> {
     static MAP: OnceLock<Mutex<HashMap<usize, (usize, HostOpaqueResolver)>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers an opaque type descriptor defined by the runtime (a framework function's
@@ -3473,7 +3457,7 @@ pub fn register_host_opaque_type(desc: usize, num_key_args: usize, resolve: Host
 
 fn opaque_cache() -> &'static Mutex<HashMap<(usize, Vec<usize>, usize), usize>> {
     static MAP: OnceLock<Mutex<HashMap<(usize, Vec<usize>, usize), usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 fn opaque_key_args(desc: usize, arguments: *const *const c_void) -> Vec<usize> {
@@ -3760,6 +3744,11 @@ fn tuple_labels(labels: *const c_char) -> String {
     unsafe { std::ffi::CStr::from_ptr(labels) }.to_string_lossy().into_owned()
 }
 
+/// A type with how far it is.
+pub fn found(value: *const c_void) -> MetadataResponse {
+    MetadataResponse { value, state: unfinished::state(value as usize) }
+}
+
 pub extern "C" fn swift_getTupleTypeMetadata(
     _request: usize,
     flags: usize,
@@ -3773,7 +3762,7 @@ pub extern "C" fn swift_getTupleTypeMetadata(
         return MetadataResponse { value: lookup_known_mangled_type("yt").unwrap_or(std::ptr::null()), state: 0 };
     }
     let elems: Vec<usize> = (0..n).map(|i| unsafe { *elements.add(i) as usize }).collect();
-    MetadataResponse { value: crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)), state: 0 }
+    found(crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)))
 }
 
 pub extern "C" fn swift_getTupleTypeMetadata2(
@@ -3783,8 +3772,7 @@ pub extern "C" fn swift_getTupleTypeMetadata2(
     labels: *const c_char,
     _proposed_witnesses: *const ValueWitnessTable,
 ) -> MetadataResponse {
-    let value = crate::tuple_meta::labelled_tuple_metadata(&[elt0 as usize, elt1 as usize], &tuple_labels(labels));
-    MetadataResponse { value, state: 0 }
+    found(crate::tuple_meta::labelled_tuple_metadata(&[elt0 as usize, elt1 as usize], &tuple_labels(labels)))
 }
 
 pub extern "C" fn swift_getTupleTypeMetadata3(
@@ -3796,7 +3784,7 @@ pub extern "C" fn swift_getTupleTypeMetadata3(
     _proposed_witnesses: *const ValueWitnessTable,
 ) -> MetadataResponse {
     let elems = [elt0 as usize, elt1 as usize, elt2 as usize];
-    MetadataResponse { value: crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)), state: 0 }
+    found(crate::tuple_meta::labelled_tuple_metadata(&elems, &tuple_labels(labels)))
 }
 
 const FN_NUM_PARAMS: usize = 0xffff;
@@ -4015,7 +4003,10 @@ pub extern "C" fn swift_getTypeByMangledNameInContext(
     context: *const c_void,
     generic_args: *const *const c_void,
 ) -> *const c_void {
-    crate::demangle::resolve_mangled_type(name, name_len, context, generic_args)
+    let found = crate::demangle::resolve_mangled_type(name, name_len, context, generic_args);
+    // Apps keep it for all their threads, so it is waited for.
+    unfinished::state(found as usize);
+    found
 }
 
 /// The Swift class metadata for `cls` when it is a Swift class (whose metadata *is* its
@@ -4153,7 +4144,7 @@ fn read_class_field_layout_safe(ptr: *const c_void) -> (usize, usize) {
 
 thread_local! {
     static IN_CLASS_LAYOUT: std::cell::RefCell<HashSet<usize>> =
-        std::cell::RefCell::new(HashSet::new());
+        std::cell::RefCell::new(HashSet::default());
 }
 
 /// Inspect a Swift or ObjC superclass pointer at `meta + 0x08` to find its instance size & alignment.
@@ -4907,10 +4898,7 @@ pub extern "C" fn swift_storeEnumTagMultiPayload(
 }
 
 pub extern "C" fn swift_checkMetadataState(_request: usize, meta: *const c_void) -> MetadataResponse {
-    MetadataResponse {
-        value: meta,
-        state: 0,
-    }
+    MetadataResponse { value: meta, state: unfinished::state(meta as usize) }
 }
 
 pub extern "C" fn swift_getTypeByMangledNameInContextInMetadataState(
@@ -4920,7 +4908,8 @@ pub extern "C" fn swift_getTypeByMangledNameInContextInMetadataState(
     context: *const c_void,
     generic_args: *const *const c_void,
 ) -> *const c_void {
-    swift_getTypeByMangledNameInContext(name, name_len, context, generic_args)
+    // The app asks how far it is itself.
+    crate::demangle::resolve_mangled_type(name, name_len, context, generic_args)
 }
 
 pub extern "C" fn swift_getSingletonMetadata(
@@ -4957,11 +4946,7 @@ pub extern "C" fn swift_getSingletonMetadata(
                 if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
                     let cached = unsafe { &*(cache_ptr as *const AtomicUsize) }.load(Ordering::Acquire);
                     if cached >= 0x1000 {
-                        wait_metadata_complete(cached);
-                        return MetadataResponse {
-                            value: cached as *const c_void,
-                            state: 0,
-                        };
+                        return MetadataResponse { value: cached as *const c_void, state: 0 };
                     }
                 }
                 if !has_resilient_super {
@@ -4970,40 +4955,38 @@ pub extern "C" fn swift_getSingletonMetadata(
                     if meta_rel != 0 {
                         let meta_ptr = (meta_slot as isize).wrapping_add(meta_rel as isize) as usize;
                         if meta_ptr >= 0x1000 && meta_ptr.is_multiple_of(8) {
-                            let _complete_guard = MetadataCompleteGuard::begin(meta_ptr);
-                            if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
-                                let cell = unsafe { &*(cache_ptr as *const AtomicUsize) };
-                                if let Err(existing) = cell.compare_exchange(
-                                    0,
-                                    meta_ptr,
-                                    Ordering::AcqRel,
-                                    Ordering::Acquire,
-                                ) {
-                                    drop(_complete_guard);
-                                    wait_metadata_complete(existing);
-                                    return MetadataResponse {
-                                        value: existing as *const c_void,
-                                        state: 0,
-                                    };
+                            let cell = (cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8)).then(|| unsafe { &*(cache_ptr as *const AtomicUsize) });
+                            let done = || cell.is_some_and(|c| c.load(Ordering::Acquire) != 0);
+                            loop {
+                                if unfinished::claim(meta_ptr) {
+                                    if !done() {
+                                        break;
+                                    }
+                                    unfinished::give_up(meta_ptr);
+                                }
+                                let state = unfinished::state(meta_ptr);
+                                if state != 0 || done() {
+                                    return MetadataResponse { value: meta_ptr as *const c_void, state };
                                 }
                             }
                             let comp_slot = base.wrapping_add(off + 8);
                             let comp_rel = unsafe { *(comp_slot as *const i32) };
-                            if comp_rel != 0 {
-                                let comp_fn =
-                                    (comp_slot as isize).wrapping_add(comp_rel as isize) as usize;
-                                let mut comp_ctx = [0usize; 4];
-                                let _ = invoke_generic_callback(
-                                    comp_fn,
-                                    meta_ptr,
-                                    comp_ctx.as_mut_ptr() as usize,
-                                    base,
-                                );
-                            }
-                            return MetadataResponse {
-                                value: meta_ptr as *const c_void,
-                                state: 0,
-                            };
+                            let comp_fn = if comp_rel != 0 { (comp_slot as isize).wrapping_add(comp_rel as isize) as usize } else { 0 };
+                            let mut context = [0usize; 4];
+                            let state = unfinished::finish(meta_ptr, Box::new(move || {
+                                if comp_fn != 0 {
+                                    if let Some(Step::Needs(other)) = invoke_generic_callback(comp_fn, meta_ptr, context.as_mut_ptr() as usize, base).map(step_of) {
+                                        return Step::Needs(other);
+                                    }
+                                }
+                                // The app's own code takes it from there without asking, so it is
+                                // put there only when it is finished.
+                                if let Some(c) = cell {
+                                    c.store(meta_ptr, Ordering::Release);
+                                }
+                                Step::Done
+                            }));
+                            return MetadataResponse { value: meta_ptr as *const c_void, state };
                         }
                     }
                 }
@@ -5221,7 +5204,7 @@ mod pointer_xi_tests {
 
     #[test]
     fn raw_pointer_and_optional_unsafe_continuation_use_null_extra_inhabitant() {
-        let mut syms = HashMap::new();
+        let mut syms = std::collections::HashMap::new();
         crate::stdlib::register_stdlib_symbols(&mut syms);
         crate::concurrency::register_symbols(&mut syms);
 

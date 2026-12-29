@@ -5,7 +5,7 @@
 use crate::macho_init::{canonical_non_swift_objc_class, canonical_objc_class};
 use crate::runtime::{class_getMethodImplementation, is_known_objc_class, object_getClass, ObjcClass};
 use std::cell::Cell;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -209,16 +209,16 @@ mod tests {
 
     static LOG: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     static ANSWER: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn began(c: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn began(c: *mut c_void, _: *const c_char) {
         // It can use itself meanwhile.
         ANSWER.store(objc_msgSend(objc_alloc(c as *const ObjcClass), intern_sel("one"), 0, 0, 0, 0) as usize, Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(30));
         LOG.lock().unwrap().push(c as usize);
     }
-    extern "C" fn one(_: *mut c_void, _: *const c_char) -> usize {
+    extern "C-unwind" fn one(_: *mut c_void, _: *const c_char) -> usize {
         1
     }
-    extern "C" fn two(_: *mut c_void, _: *const c_char) -> usize {
+    extern "C-unwind" fn two(_: *mut c_void, _: *const c_char) -> usize {
         2
     }
 

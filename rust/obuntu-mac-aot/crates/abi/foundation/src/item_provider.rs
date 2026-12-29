@@ -58,11 +58,11 @@ fn put(this: Id, kind: String, how: How) {
 
 // ---------------------------------------------------------------- What it has
 
-extern "C" fn init_object(this: Id, _: Sel, o: Id) -> Id {
+extern "C-unwind" fn init_object(this: Id, _: Sel, o: Id) -> Id {
     register_object(this, std::ptr::null(), o, 0);
     this
 }
-extern "C" fn register_object(this: Id, _: Sel, o: Id, _who: isize) {
+extern "C-unwind" fn register_object(this: Id, _: Sel, o: Id, _who: isize) {
     if o.is_null() {
         return;
     }
@@ -72,13 +72,13 @@ extern "C" fn register_object(this: Id, _: Sel, o: Id, _who: isize) {
         put(this, t, How::Writes(Held::new(o)));
     }
 }
-extern "C" fn init_item(this: Id, _: Sel, item: Id, kind: Id) -> Id {
+extern "C-unwind" fn init_item(this: Id, _: Sel, item: Id, kind: Id) -> Id {
     if let Some(k) = string(kind) {
         put(this, k, How::There(Held::new(item)));
     }
     this
 }
-extern "C" fn init_file(this: Id, _: Sel, url: Id) -> Id {
+extern "C-unwind" fn init_file(this: Id, _: Sel, url: Id) -> Id {
     let Some(p) = path_of(url).filter(|p| p.exists()) else { return NIL };
     if let Some(k) = uttypes::of_file(&p) {
         put(this, k, How::There(Held::new(url)));
@@ -90,22 +90,22 @@ extern "C" fn init_file(this: Id, _: Sel, url: Id) -> Id {
 fn kind_of(k: Id) -> Option<String> {
     uttypes::id_of(k).or_else(|| string(k))
 }
-extern "C" fn register_data(this: Id, _: Sel, kind: Id, _who: isize, block: Id) {
+extern "C-unwind" fn register_data(this: Id, _: Sel, kind: Id, _who: isize, block: Id) {
     if let Some(k) = kind_of(kind) {
         put(this, k, How::Data(keep_block(block)));
     }
 }
-extern "C" fn register_file(this: Id, _: Sel, kind: Id, _options: isize, _who: isize, block: Id) {
+extern "C-unwind" fn register_file(this: Id, _: Sel, kind: Id, _options: isize, _who: isize, block: Id) {
     if let Some(k) = kind_of(kind) {
         put(this, k, How::File(keep_block(block)));
     }
 }
-extern "C" fn register_file_kind(this: Id, _: Sel, kind: Id, _who: isize, _in_place: bool, block: Id) {
+extern "C-unwind" fn register_file_kind(this: Id, _: Sel, kind: Id, _who: isize, _in_place: bool, block: Id) {
     if let Some(k) = kind_of(kind) {
         put(this, k, How::File(keep_block(block)));
     }
 }
-extern "C" fn register_item(this: Id, _: Sel, kind: Id, block: Id) {
+extern "C-unwind" fn register_item(this: Id, _: Sel, kind: Id, block: Id) {
     if let Some(k) = kind_of(kind) {
         put(this, k, How::Item(keep_block(block)));
     }
@@ -113,13 +113,13 @@ extern "C" fn register_item(this: Id, _: Sel, kind: Id, block: Id) {
 fn kinds(this: Id) -> Vec<String> {
     with::<Provider, _>(this, |p| p.forms.iter().map(|f| f.0.clone()).collect())
 }
-extern "C" fn all_kinds(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn all_kinds(this: Id, _: Sel) -> Id {
     array(kinds(this).iter().map(|k| text(k)).collect())
 }
-extern "C" fn all_kinds_with(this: Id, s: Sel, _options: isize) -> Id {
+extern "C-unwind" fn all_kinds_with(this: Id, s: Sel, _options: isize) -> Id {
     all_kinds(this, s)
 }
-extern "C" fn all_types(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn all_types(this: Id, _: Sel) -> Id {
     array(kinds(this).iter().map(|k| uttypes::uttype(k)).filter(|t| !t.is_null()).collect())
 }
 /// The form for a kind: that kind itself, or else the first of a kind of it.
@@ -127,20 +127,20 @@ fn find(this: Id, kind: &str) -> Option<(String, How)> {
     let all = with::<Provider, _>(this, |p| p.forms.clone());
     all.iter().find(|f| f.0 == kind).or_else(|| all.iter().find(|f| uttypes::conforms(&f.0, kind))).cloned()
 }
-extern "C" fn has(this: Id, _: Sel, kind: Id) -> bool {
+extern "C-unwind" fn has(this: Id, _: Sel, kind: Id) -> bool {
     kind_of(kind).is_some_and(|k| find(this, &k).is_some())
 }
-extern "C" fn has_with(this: Id, s: Sel, kind: Id, _options: isize) -> bool {
+extern "C-unwind" fn has_with(this: Id, s: Sel, kind: Id, _options: isize) -> bool {
     has(this, s, kind)
 }
-extern "C" fn name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn name(this: Id, _: Sel) -> Id {
     with::<Provider, _>(this, |p| p.name.clone()).map_or(NIL, |n| text(&n))
 }
-extern "C" fn set_name(this: Id, _: Sel, n: Id) {
+extern "C-unwind" fn set_name(this: Id, _: Sel, n: Id) {
     let n = string(n);
     with::<Provider, _>(this, |p| p.name = n);
 }
-extern "C" fn copied(this: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn copied(this: Id, _: Sel, _: usize) -> Id {
     let (forms, name) = with::<Provider, _>(this, |p| (p.forms.clone(), p.name.clone()));
     objc_retain(make(class("NSItemProvider"), Provider { forms, name }))
 }
@@ -229,7 +229,7 @@ fn beside(f: impl FnOnce() + Send + 'static) {
 fn missing(kind: &str) -> Held {
     Held::new(error(NOT_AVAILABLE, &format!("Cannot load representation of type {kind}")))
 }
-extern "C" fn load_data(this: Id, _: Sel, kind: Id, block: Id) -> Id {
+extern "C-unwind" fn load_data(this: Id, _: Sel, kind: Id, block: Id) -> Id {
     let (p, block, this, kind) = (Held::new(progress()), keep_block(block), Held::new(this), kind_of(kind).unwrap_or_default());
     let own = p.clone();
     beside(move || {
@@ -302,13 +302,13 @@ fn load_a_file(this: Id, kind: Id, block: Id, in_place: bool) -> Id {
     });
     objc_autorelease(objc_retain(p.get()))
 }
-extern "C" fn load_file(this: Id, _: Sel, kind: Id, block: Id) -> Id {
+extern "C-unwind" fn load_file(this: Id, _: Sel, kind: Id, block: Id) -> Id {
     load_a_file(this, kind, block, false)
 }
-extern "C" fn load_in_place(this: Id, _: Sel, kind: Id, block: Id) -> Id {
+extern "C-unwind" fn load_in_place(this: Id, _: Sel, kind: Id, block: Id) -> Id {
     load_a_file(this, kind, block, true)
 }
-extern "C" fn load_file_kind(this: Id, _: Sel, kind: Id, in_place: bool, block: Id) -> Id {
+extern "C-unwind" fn load_file_kind(this: Id, _: Sel, kind: Id, in_place: bool, block: Id) -> Id {
     // Its block has all three either way.
     let _ = in_place;
     load_a_file(this, kind, block, true)
@@ -320,10 +320,10 @@ fn readable(this: Id, class: Id) -> Option<(String, How)> {
     }
     list(send(class, "readableTypeIdentifiersForItemProvider", &[])).into_iter().filter_map(string).find_map(|k| find(this, &k))
 }
-extern "C" fn can_load(this: Id, _: Sel, class: Id) -> bool {
+extern "C-unwind" fn can_load(this: Id, _: Sel, class: Id) -> bool {
     readable(this, class).is_some()
 }
-extern "C" fn load_object(this: Id, _: Sel, class: Id, block: Id) -> Id {
+extern "C-unwind" fn load_object(this: Id, _: Sel, class: Id, block: Id) -> Id {
     let (p, block, this, class) = (Held::new(progress()), keep_block(block), Held::new(this), class as usize);
     let own = p.clone();
     beside(move || {
@@ -344,7 +344,7 @@ extern "C" fn load_object(this: Id, _: Sel, class: Id, block: Id) -> Id {
     });
     objc_autorelease(objc_retain(p.get()))
 }
-extern "C" fn load_item(this: Id, _: Sel, kind: Id, _options: Id, block: Id) {
+extern "C-unwind" fn load_item(this: Id, _: Sel, kind: Id, _options: Id, block: Id) {
     let (block, this, kind) = (keep_block(block), Held::new(this), kind_of(kind).unwrap_or_default());
     beside(move || {
         let Some((k, how)) = find(this.get(), &kind) else {
@@ -373,34 +373,34 @@ extern "C" fn load_item(this: Id, _: Sel, kind: Id, _options: Id, block: Id) {
 const WORDS: &str = "public.utf8-plain-text";
 const LINK: &str = "public.url";
 const FILE: &str = "public.file-url";
-extern "C" fn text_kinds(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn text_kinds(_: Id, _: Sel) -> Id {
     array(vec![text(WORDS)])
 }
-extern "C" fn text_reads(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn text_reads(_: Id, _: Sel) -> Id {
     array(vec![text(WORDS), text("public.plain-text"), text("public.text")])
 }
-extern "C" fn text_write(this: Id, _: Sel, _kind: Id, block: Id) -> Id {
+extern "C-unwind" fn text_write(this: Id, _: Sel, _kind: Id, block: Id) -> Id {
     let d = data_of(string(this).unwrap_or_default().as_bytes());
     call(block, &[d as u64, 0]);
     NIL
 }
-extern "C" fn text_read(this: Id, _: Sel, d: Id, _kind: Id, _error: *mut Id) -> Id {
+extern "C-unwind" fn text_read(this: Id, _: Sel, d: Id, _kind: Id, _error: *mut Id) -> Id {
     let t = text(&String::from_utf8_lossy(&bytes_of(d)));
     // The class that was asked may be one of the app's.
     if this == class("NSString") { t } else { objc_autorelease(send(send(this, "alloc", &[]), "initWithString:", &[t as usize])) }
 }
-extern "C" fn url_kinds(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn url_kinds(_: Id, _: Sel) -> Id {
     array(vec![text(LINK), text(FILE)])
 }
-extern "C" fn url_own_kinds(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn url_own_kinds(this: Id, _: Sel) -> Id {
     array(if path_of(this).is_some() { vec![text(FILE), text(LINK)] } else { vec![text(LINK)] })
 }
-extern "C" fn url_write(this: Id, _: Sel, _kind: Id, block: Id) -> Id {
+extern "C-unwind" fn url_write(this: Id, _: Sel, _kind: Id, block: Id) -> Id {
     let d = data_of(string(send(this, "absoluteString", &[])).unwrap_or_default().as_bytes());
     call(block, &[d as u64, 0]);
     NIL
 }
-extern "C" fn url_read(this: Id, _: Sel, d: Id, _kind: Id, _error: *mut Id) -> Id {
+extern "C-unwind" fn url_read(this: Id, _: Sel, d: Id, _kind: Id, _error: *mut Id) -> Id {
     send(this, "URLWithString:", &[text(String::from_utf8_lossy(&bytes_of(d)).trim()) as usize])
 }
 

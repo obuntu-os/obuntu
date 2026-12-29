@@ -322,24 +322,6 @@ extern "C" fn body_error_nil_obj(f: &mut SwiftFrame) {
     f.ret1(0);
 }
 
-extern "C" fn body_error_localized_desc(f: &mut SwiftFrame) {
-    let obj = if is_objc_instance(f.self_ as *const c_void) {
-        f.self_ as *mut c_void
-    } else {
-        rd64(f.self_) as *mut c_void
-    };
-    if is_objc_instance(obj) {
-        let ns = objc_msgSend(obj, intern_sel("localizedDescription"), 0, 0, 0, 0);
-        if let Some(s) = nsstring_to_string(ns) {
-            let sw = SwiftString::from_bytes(s.as_bytes());
-            f.ret2(sw.count_and_flags, sw.object);
-            return;
-        }
-    }
-    let sw = SwiftString::from_bytes(b"The operation could not be completed.");
-    f.ret2(sw.count_and_flags, sw.object);
-}
-
 extern "C" fn body_localized_error_desc(f: &mut SwiftFrame) {
     let (ty, wt) = (f.arg(0), f.arg(1));
     #[cfg(target_arch = "x86_64")]
@@ -529,7 +511,6 @@ crate::swift_entry!(obuntu_aot_err_default_domain, body_error_default_domain);
 crate::swift_entry!(obuntu_aot_err_default_code, body_error_default_code);
 crate::swift_entry!(obuntu_aot_err_nil_obj, body_error_nil_obj);
 #[cfg(target_arch = "x86_64")]
-crate::swift_entry!(obuntu_aot_err_loc_desc, body_error_localized_desc);
 #[cfg(target_arch = "x86_64")]
 crate::swift_entry!(obuntu_aot_loc_err_desc_thunk, body_localized_error_desc);
 #[cfg(target_arch = "x86_64")]
@@ -761,9 +742,7 @@ pub fn register_protocol_thunk_symbols(syms: &mut HashMap<&'static str, usize>) 
         ("_$ss5ErrorP9_userInfoyXlSgvgTj", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),
         ("_$ss5ErrorP19_getEmbeddedNSErroryXlSgyFTj", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),
         ("_$ss5ErrorPsE19_getEmbeddedNSErroryXlSgyF", crate::swift_entry_addr!(obuntu_aot_err_nil_obj)),
-        ("_$ss5ErrorP10FoundationE20localizedDescriptionSSvg", crate::swift_entry_addr!(obuntu_aot_err_loc_desc)),
         ("_$s10Foundation14LocalizedErrorP16errorDescriptionSSSgvgTj", crate::swift_entry_addr!(obuntu_aot_loc_err_desc_thunk)),
-        ("_$s10Foundation14LocalizedErrorPAAE16errorDescriptionSSSgvg", crate::swift_entry_addr!(obuntu_aot_loc_err_desc_thunk)),
         // DefaultStringInterpolation & String(stringInterpolation:) & String(describing:)
         ("_$ss26DefaultStringInterpolationV15literalCapacity18interpolationCountABSi_SitcfC", crate::swift_entry_addr!(obuntu_aot_interp_init)),
         ("_$ss26DefaultStringInterpolationV13appendLiteralyySSF", crate::swift_entry_addr!(obuntu_aot_interp_append_str)),

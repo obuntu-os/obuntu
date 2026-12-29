@@ -1,11 +1,13 @@
 //! Notifications, what is playing and what apps tell each other, on the desktop's own services.
 
 pub mod bus;
+mod disks;
 mod login;
 pub mod news;
 mod playing;
 pub mod portal;
 mod posts;
+mod services;
 mod sharing;
 mod shortcuts;
 mod tray;
@@ -74,12 +76,14 @@ fn publish(syms: &mut HashMap<&'static str, usize>, classes: &[&'static str]) {
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     obuntu_abi_foundation::init_foundation_classes();
     login::register(syms);
+    disks::register(syms);
     news::register(syms);
     user_notifications::register(syms);
     old_notifications::register(syms);
     playing::register(syms);
     shortcuts::register(syms);
     sharing::register(syms);
+    services::register(syms);
     tray::register(syms);
 }
 

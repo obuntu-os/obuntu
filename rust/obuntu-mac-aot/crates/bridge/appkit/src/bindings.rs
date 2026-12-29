@@ -627,7 +627,7 @@ macro_rules! take_from {
 
 #[derive(Default)]
 struct Nothing;
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C-unwind" fn did_begin(o: Id, _: Sel, editor: Id) {

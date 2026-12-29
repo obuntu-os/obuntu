@@ -82,11 +82,11 @@ fn named(selector: &'static str, shape: Cursor) -> *mut c_void {
     }) as *mut c_void
 }
 
-extern "C" fn class_cursor<const N: usize>(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn class_cursor<const N: usize>(_: *mut c_void, _: *const c_char) -> *mut c_void {
     named(NAMED[N].0, NAMED[N].1)
 }
 
-extern "C" fn current(cls: *mut c_void, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn current(cls: *mut c_void, sel: *const c_char) -> *mut c_void {
     match with(|c| c.stack.last().copied()) {
         Some(o) => o as *mut c_void,
         None => class_cursor::<0>(cls, sel),
@@ -98,13 +98,13 @@ fn replace_top(c: &mut Cursors, cursor: usize) {
     c.stack.push(cursor);
 }
 
-extern "C" fn set(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn set(obj: *mut c_void, _: *const c_char) {
     with(|c| {
         c.from_rect = false;
         replace_top(c, obj as usize);
     });
 }
-extern "C" fn push(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn push(obj: *mut c_void, _: *const c_char) {
     with(|c| {
         if c.stack.is_empty() {
             c.stack.push(0);
@@ -113,31 +113,31 @@ extern "C" fn push(obj: *mut c_void, _: *const c_char) {
     });
 }
 /// `+pop` and `-pop`: back to the cursor before the last push.
-extern "C" fn pop(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn pop(_: *mut c_void, _: *const c_char) {
     with(|c| {
         if c.stack.len() > 1 {
             c.stack.pop();
         }
     });
 }
-extern "C" fn hide(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn hide(_: *mut c_void, _: *const c_char) {
     with(|c| c.hidden += 1);
 }
-extern "C" fn unhide(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn unhide(_: *mut c_void, _: *const c_char) {
     with(|c| c.hidden = c.hidden.saturating_sub(1));
 }
-extern "C" fn set_hidden_until_moved(_: *mut c_void, _: *const c_char, hidden: bool) {
+extern "C-unwind" fn set_hidden_until_moved(_: *mut c_void, _: *const c_char, hidden: bool) {
     with(|c| c.hidden_until_moved = hidden);
 }
 
 // --- Cursor rectangles ---
 
-extern "C" fn add_rect(view: *mut c_void, _: *const c_char, r: CGRect, cursor: *mut c_void) {
+extern "C-unwind" fn add_rect(view: *mut c_void, _: *const c_char, r: CGRect, cursor: *mut c_void) {
     if !cursor.is_null() {
         with(|c| c.rects.entry(view as usize).or_default().push((r, cursor as usize)));
     }
 }
-extern "C" fn remove_rect(view: *mut c_void, _: *const c_char, r: CGRect, cursor: *mut c_void) {
+extern "C-unwind" fn remove_rect(view: *mut c_void, _: *const c_char, r: CGRect, cursor: *mut c_void) {
     let same = |a: CGRect| (a.origin.x, a.origin.y, a.size.width, a.size.height) == (r.origin.x, r.origin.y, r.size.width, r.size.height);
     with(|c| {
         if let Some(v) = c.rects.get_mut(&(view as usize)) {
@@ -145,21 +145,21 @@ extern "C" fn remove_rect(view: *mut c_void, _: *const c_char, r: CGRect, cursor
         }
     });
 }
-extern "C" fn discard_rects(view: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn discard_rects(view: *mut c_void, _: *const c_char) {
     with(|c| c.rects.insert(view as usize, Vec::new()));
 }
 /// What views do on `resetCursorRects` unless they say otherwise: they have none.
-extern "C" fn reset_rects(_: *mut c_void, _: *const c_char) {}
+extern "C-unwind" fn reset_rects(_: *mut c_void, _: *const c_char) {}
 
 fn send(obj: usize, sel: &str) -> usize {
     objc_msgSend(obj as *mut c_void, intern_sel(sel), 0, 0, 0, 0) as usize
 }
 
 /// `-[NSWindow invalidateCursorRectsForView:]`: asked for again when next needed.
-extern "C" fn invalidate_for_view(_: *mut c_void, _: *const c_char, view: *mut c_void) {
+extern "C-unwind" fn invalidate_for_view(_: *mut c_void, _: *const c_char, view: *mut c_void) {
     with(|c| c.rects.remove(&(view as usize)));
 }
-extern "C" fn window_reset_rects(_: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn window_reset_rects(_: *mut c_void, _: *const c_char) {
     with(|c| c.rects.clear());
 }
 
@@ -216,7 +216,7 @@ pub fn register() {
     // The desktop's own shapes for what macOS keeps to itself or names otherwise.
     macro_rules! also {
         ($($n:literal $shape:ident)*) => { $({
-            extern "C" fn f(_: *mut c_void, _: *const c_char) -> *mut c_void {
+            extern "C-unwind" fn f(_: *mut c_void, _: *const c_char) -> *mut c_void {
                 named($n, Cursor::$shape)
             }
             add_class_method(cursor, $n, f as *const c_void);

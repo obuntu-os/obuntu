@@ -1,7 +1,8 @@
 //! Objective-C zeroing weak reference table (`objc_initWeak`, `objc_storeWeak`, `objc_loadWeakRetained`, `objc_destroyWeak`).
 
 use crate::runtime::{is_objc_deallocating, is_tagged_pointer, objc_autorelease, objc_try_retain};
-use std::collections::{BTreeMap, HashMap};
+use obuntu_abi_darwin::fast::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -36,7 +37,7 @@ fn weak_table() -> &'static Mutex<WeakTable> {
     WEAK_TABLE.get_or_init(|| {
         Mutex::new(WeakTable {
             slot_to_obj: BTreeMap::new(),
-            obj_to_slots: HashMap::new(),
+            obj_to_slots: HashMap::default(),
         })
     })
 }
@@ -201,11 +202,11 @@ mod teardown_tests {
     static WEAK_AT_DEALLOC: AtomicUsize = AtomicUsize::new(1);
     static CLEANED: AtomicUsize = AtomicUsize::new(0);
     static SLOT: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn dealloc(_: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn dealloc(_: *mut c_void, _: *const c_char) {
         WEAK_AT_DEALLOC.store(super::objc_loadWeakRetained(SLOT.load(Ordering::Acquire) as *mut *mut c_void) as usize, Ordering::Release);
     }
     /// What the compiler writes for a class with a weak variable.
-    extern "C" fn cxx_destruct(o: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn cxx_destruct(o: *mut c_void, _: *const c_char) {
         super::objc_destroyWeak(unsafe { (o as *mut *mut c_void).add(1) });
         CLEANED.fetch_add(1, Ordering::AcqRel);
     }

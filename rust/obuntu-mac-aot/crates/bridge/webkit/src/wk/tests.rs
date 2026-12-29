@@ -47,13 +47,13 @@ fn request_url(o: Id) -> String {
 fn decision(h: Id, policy: u64) {
     call_c(unsafe { (*(h as *const BlockLiteral)).invoke } as usize, &[h as u64, policy]);
 }
-extern "C" fn on_policy(_: Id, _: Sel, _v: Id, action: Id, h: Id) {
+extern "C-unwind" fn on_policy(_: Id, _: Sel, _v: Id, action: Id, h: Id) {
     let u = request_url(action);
     let target = if send(action, "targetFrame", &[]).is_null() { " new-window" } else { "" };
     log(format!("policy {} {u}{target}", send(action, "navigationType", &[]) as isize));
     decision(h, !u.contains("forbidden") as u64 & !u.starts_with("testapp:") as u64);
 }
-extern "C" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
+extern "C-unwind" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
     let resp = send(r, "response", &[]);
     let status = send(resp, "statusCode", &[]) as usize;
     log(format!("response {status} {} {}", text(send(resp, "MIMEType", &[])), send_bool(r, "canShowMIMEType", &[])));
@@ -61,7 +61,7 @@ extern "C" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
 }
 macro_rules! navigation_event {
     ($($f:ident $name:literal),*) => {$(
-        extern "C" fn $f(_: Id, _: Sel, _v: Id, nav: Id, e: Id) {
+        extern "C-unwind" fn $f(_: Id, _: Sel, _v: Id, nav: Id, e: Id) {
             assert!(is_kind(nav, "WKNavigation"));
             let error = if $name.starts_with("fail") { format!(" {} {}", text(send(e, "domain", &[])), send(e, "code", &[]) as isize) } else { String::new() };
             log(concat!($name).to_owned() + &error);
@@ -71,36 +71,36 @@ macro_rules! navigation_event {
 navigation_event!(on_start "start", on_commit "commit", on_finish "finish", on_fail "fail", on_fail_early "fail-provisional", on_redirect "redirect");
 
 static LAST_BODY: AtomicUsize = AtomicUsize::new(0);
-extern "C" fn on_message(_: Id, _: Sel, _u: Id, m: Id) {
+extern "C-unwind" fn on_message(_: Id, _: Sel, _u: Id, m: Id) {
     let body = objc_retain(send(m, "body", &[]));
     LAST_BODY.store(body as usize, Ordering::SeqCst);
     let frame = send(m, "frameInfo", &[]);
     let host = text(send(send(frame, "securityOrigin", &[]), "host", &[]));
     log(format!("message {} {host} {}", text(send(m, "name", &[])), send_bool(frame, "isMainFrame", &[])));
 }
-extern "C" fn on_ask(_: Id, _: Sel, _u: Id, m: Id, reply: Id) {
+extern "C-unwind" fn on_ask(_: Id, _: Sel, _u: Id, m: Id, reply: Id) {
     let q = text(send(m, "body", &[]));
     let (value, error) = if q == "bad" { (NIL, ns("refused")) } else { (auto(nsarray_from_vec(vec![ns(&q), auto(nsnumber_double(1.5))])), NIL) };
     call_c(unsafe { (*(reply as *const BlockLiteral)).invoke } as usize, &[reply as u64, value as u64, error as u64]);
 }
-extern "C" fn on_alert(_: Id, _: Sel, _v: Id, m: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_alert(_: Id, _: Sel, _v: Id, m: Id, _f: Id, done: Id) {
     log(format!("alert {}", text(m)));
     decision(done, 0);
 }
-extern "C" fn on_confirm(_: Id, _: Sel, _v: Id, _m: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_confirm(_: Id, _: Sel, _v: Id, _m: Id, _f: Id, done: Id) {
     decision(done, 1);
 }
-extern "C" fn on_prompt(_: Id, _: Sel, _v: Id, m: Id, default: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_prompt(_: Id, _: Sel, _v: Id, m: Id, default: Id, _f: Id, done: Id) {
     decision(done, ns(&format!("{}+{}", text(m), text(default))) as u64);
 }
 static CHILD: AtomicUsize = AtomicUsize::new(0);
-extern "C" fn on_create(_: Id, _: Sel, _v: Id, config: Id, action: Id, _features: Id) -> Id {
+extern "C-unwind" fn on_create(_: Id, _: Sel, _v: Id, config: Id, action: Id, _features: Id) -> Id {
     log(format!("create {}", request_url(action)));
     let v = new_view(config, 200.0, 100.0);
     CHILD.store(v as usize, Ordering::SeqCst);
     v
 }
-extern "C" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize) {
+extern "C-unwind" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize) {
     let value = match text(key).as_str() {
         "title" => text(send(o, "title", &[])),
         "loading" => send_bool(o, "isLoading", &[]).to_string(),
@@ -108,7 +108,7 @@ extern "C" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize)
     };
     log(format!("changed {} {value}", text(key)));
 }
-extern "C" fn on_close(_: Id, _: Sel, _v: Id) {
+extern "C-unwind" fn on_close(_: Id, _: Sel, _v: Id) {
     log("closed");
 }
 
@@ -142,7 +142,7 @@ fn delegate() -> Id {
 
 /// Compiled Intel code calling `initWithFrame:configuration:`: the rectangle is on the stack.
 fn new_view(config: Id, w: f64, h: f64) -> Id {
-    let call: extern "C" fn(Id, Sel, Id, obuntu_bridge_cg::CGRect) -> Id =
+    let call: extern "C-unwind" fn(Id, Sel, Id, obuntu_bridge_cg::CGRect) -> Id =
         unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
     let v = send(cls("WKWebView"), "alloc", &[]);
     call(v, intern_sel("initWithFrame:configuration:"), config, obuntu_bridge_cg::CGRect::new(0.0, 0.0, w, h))
@@ -232,6 +232,7 @@ fn serve(mut s: std::net::TcpStream, seen: &Mutex<Vec<String>>) {
         }
     };
     let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
+    let known = request.contains("now=1");
     seen.lock().unwrap().push(request);
     let (status, extra, body) = match path.split('?').next().unwrap() {
         "/redirect" => ("302 Found", "Location: /landed\r\n".to_owned(), String::new()),
@@ -241,6 +242,8 @@ fn serve(mut s: std::net::TcpStream, seen: &Mutex<Vec<String>>) {
             ("302 Found", format!("Location: http://127.0.0.1:{to}/back?code=z9\r\n"), String::new())
         }
         "/missing" => ("404 Not Found", String::new(), "nothing".into()),
+        "/for-now" => ("200 OK", "Set-Cookie: now=1; HttpOnly\r\n".to_owned(), "<title>for now</title>".into()),
+        "/told" => ("200 OK", String::new(), format!("<title>{}</title>", if known { "known" } else { "new" })),
         "/cookie" => ("200 OK", "Set-Cookie: seen=1; Max-Age=3600\r\n".to_owned(), "<title>cookie</title>".into()),
         "/script" => ("200 OK", String::new(), "<script>var ran = 1</script>served".into()),
         "/frame" => ("200 OK", String::new(), "<script>webkit.messageHandlers.bridge.postMessage('from frame')</script>".into()),
@@ -265,7 +268,7 @@ fn web_views_end_to_end() {
     let result = std::panic::catch_unwind(|| {
         let d = delegate();
         let server = Server::start();
-        let steps: [(&str, fn(Id, &Server)); 8] = [
+        let steps: [(&str, fn(Id, &Server)); 9] = [
             ("scripts and messages", scripts_and_messages),
             ("navigation", navigation),
             ("history", history),
@@ -274,6 +277,7 @@ fn web_views_end_to_end() {
             ("settings", settings),
             ("website data", website_data),
             ("sign-in", sign_in),
+            ("an idle browser", idle_browser),
         ];
         // `OBUNTU_WEB_TEST_STEP=history` runs one part alone.
         let only = std::env::var("OBUNTU_WEB_TEST_STEP").unwrap_or_default();
@@ -355,7 +359,7 @@ fn scripts_and_messages(d: Id, server: &Server) {
     assert_eq!(in_client("typeof mine"), "number");
 
     // Seven arguments, two of them on the stack.
-    let call: extern "C" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
+    let call: extern "C-unwind" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
     let args = values::dictionary(&[(ns("x"), auto(nsnumber_double(20.0))), (ns("words"), auto(nsarray_from_vec(vec![ns("a"), ns("b")])))]);
     let sel = intern_sel("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:");
     let r = finish_script(|b| call(v, sel, ns("await new Promise(r => setTimeout(r, 20)); return words.join('') + (x + 1)"), args, NIL, page, b));
@@ -552,7 +556,12 @@ fn settings(d: Id, server: &Server) {
     send(v, "setNavigationDelegate:", &[d as usize]);
     open(v, &server.url("/ua1"));
     finish(v);
-    assert!(eval(v, "navigator.userAgent").ends_with(" TestApp/2"));
+    let agent = eval(v, "navigator.userAgent");
+    assert!(agent.ends_with(" TestApp/2"));
+    // The same as is said when there is no page yet.
+    if let Some(own) = super::browser::own_user_agent() {
+        assert_eq!(agent, format!("{own} TestApp/2"));
+    }
     send(v, "setCustomUserAgent:", &[ns("Custom/1") as usize]);
     open(v, &server.url("/ua2"));
     finish(v);
@@ -619,6 +628,28 @@ fn website_data(d: Id, server: &Server) {
     objc_release(v);
     objc_release(config);
     objc_release(private);
+}
+
+/// A browser without pages is ended, and one that is started later knows what it knew.
+fn idle_browser(d: Id, server: &Server) {
+    let page_of = |v: Id| super::view::view_of(v).unwrap().state().page.clone().unwrap();
+    let title = |path: &str| {
+        let config = send(send(cls("WKWebViewConfiguration"), "alloc", &[]), "init", &[]);
+        let v = new_view(config, 100.0, 100.0);
+        send(v, "setNavigationDelegate:", &[d as usize]);
+        open(v, &server.url(path));
+        finish(v);
+        let title = eval(v, "document.title");
+        let session = page_of(v).session;
+        objc_release(v);
+        objc_release(config);
+        (title, session)
+    };
+    let (_, first) = title("/for-now");
+    assert_eq!(title("/told").0, "known");
+    assert!(browser::retire_now(&first) && !first.alive());
+    let (told, second) = title("/told");
+    assert!(told == "known" && !std::sync::Arc::ptr_eq(&first, &second));
 }
 
 fn sign_in(d: Id, server: &Server) {

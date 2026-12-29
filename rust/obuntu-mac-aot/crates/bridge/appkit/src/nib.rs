@@ -518,7 +518,7 @@ fn nib_sources() -> &'static Mutex<HashMap<usize, NibSource>> {
     NIB_SOURCES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-extern "C" fn nib_init_with_named_bundle(
+extern "C-unwind" fn nib_init_with_named_bundle(
     obj: *mut c_void,
     _: *const c_char,
     name: usize,
@@ -536,7 +536,7 @@ extern "C" fn nib_init_with_named_bundle(
     obj
 }
 
-extern "C" fn nib_init_with_data_bundle(
+extern "C-unwind" fn nib_init_with_data_bundle(
     obj: *mut c_void,
     _: *const c_char,
     data: usize,
@@ -549,7 +549,7 @@ extern "C" fn nib_init_with_data_bundle(
     obj
 }
 
-extern "C" fn nib_instantiate_with_owner_tlo(
+extern "C-unwind" fn nib_instantiate_with_owner_tlo(
     obj: *mut c_void,
     _: *const c_char,
     owner: usize,
@@ -599,7 +599,7 @@ fn give_top_level(out: usize, loaded: Loaded) {
     }
 }
 
-extern "C" fn bundle_load_nib_appkit(
+extern "C-unwind" fn bundle_load_nib_appkit(
     bundle: *mut c_void,
     _: *const c_char,
     nib_name: usize,
@@ -613,7 +613,7 @@ extern "C" fn bundle_load_nib_appkit(
     1usize as *mut c_void
 }
 /// The older way: it answers whether there was such a file.
-extern "C" fn bundle_load_nib_named(_: *mut c_void, _: *const c_char, name: usize, owner: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn bundle_load_nib_named(_: *mut c_void, _: *const c_char, name: usize, owner: usize, _: usize, _: usize) -> *mut c_void {
     let bundles = objc_getClass(c"NSBundle".as_ptr()) as *mut c_void;
     let class = object_getClass(owner as *const c_void);
     let own = if owner == 0 { std::ptr::null_mut() } else { objc_msgSend(bundles, intern_sel("bundleForClass:"), class as usize, 0, 0, 0) };
@@ -621,7 +621,7 @@ extern "C" fn bundle_load_nib_named(_: *mut c_void, _: *const c_char, name: usiz
     let file = [own, main].into_iter().filter(|b| !b.is_null()).find_map(|b| find_nib_in_bundle(b, &extract_string(name as *const c_void)));
     usize::from(file.is_some_and(|f| load_nib_from_path(&f, owner as *mut c_void).is_some())) as *mut c_void
 }
-extern "C" fn bundle_load_nib_file(_: *mut c_void, _: *const c_char, path: usize, table: usize, _zone: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn bundle_load_nib_file(_: *mut c_void, _: *const c_char, path: usize, table: usize, _zone: usize, _: usize) -> *mut c_void {
     let owner = objc_msgSend(table as *mut c_void, intern_sel("objectForKey:"), nsstring_from_str("NSOwner") as usize, 0, 0, 0);
     usize::from(load_nib_from_path(Path::new(&extract_string(path as *const c_void)), owner).is_some()) as *mut c_void
 }

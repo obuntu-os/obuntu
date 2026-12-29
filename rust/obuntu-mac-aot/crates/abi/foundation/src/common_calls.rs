@@ -86,7 +86,7 @@ extern "C-unwind" fn text_of_path(_: Id, _: Sel, bytes: *const u8, len: usize) -
     // SAFETY: the caller's bytes.
     text(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, len) }))
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 /// A bookmark as a file: here the file only holds the bookmark.
@@ -95,7 +95,39 @@ extern "C-unwind" fn bookmark_in(_: Id, _: Sel, url: Id, error: *mut Id) -> Id {
 }
 
 
+// ---------------------------------------------------------------- Languages and places
+
+fn texts(names: Vec<String>) -> Id {
+    array(names.iter().map(|n| text(n)).collect())
+}
+extern "C-unwind" fn language_codes(_: Id, _: Sel) -> Id {
+    texts(crate::icu::languages())
+}
+extern "C-unwind" fn country_codes(_: Id, _: Sel) -> Id {
+    texts(crate::icu::regions())
+}
+extern "C-unwind" fn canonical_language(_: Id, _: Sel, id: Id) -> Id {
+    string(id).map_or(NIL, |id| text(&crate::icu::canonical_language(&id)))
+}
+extern "C-unwind" fn canonical_locale(_: Id, _: Sel, id: Id) -> Id {
+    string(id).map_or(NIL, |id| text(&crate::icu::canonical_locale(&id)))
+}
+/// What says who is signed in to iCloud, and where its files are: no one is, and nowhere.
+extern "C-unwind" fn no_cloud(_: Id, _: Sel) -> Id {
+    NIL
+}
+extern "C-unwind" fn no_cloud_folder(_: Id, _: Sel, _: Id) -> Id {
+    NIL
+}
+
 pub fn register() {
+    class_methods(class("NSLocale"), &[
+        ("ISOLanguageCodes", language_codes as P),
+        ("ISOCountryCodes", country_codes as P),
+        ("canonicalLanguageIdentifierFromString:", canonical_language as P),
+        ("canonicalLocaleIdentifierFromString:", canonical_locale as P),
+    ]);
+    methods(class("NSFileManager"), &[("ubiquityIdentityToken", no_cloud as P), ("URLForUbiquityContainerIdentifier:", no_cloud_folder as P)]);
     let object = class("NSObject");
     methods(object, &[
         ("performSelector:", perform as P),
@@ -113,6 +145,23 @@ pub fn register() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_keep_their_sign_and_are_made_both_ways() {
+        crate::init_foundation_classes();
+        let n = class("NSNumber");
+        // As a caller leaves it: the high half of the register is not part of an `int`.
+        let minus = send(n, "numberWithInt:", &[0xffff_ffff]);
+        assert_eq!(string(send(minus, "stringValue", &[])).as_deref(), Some("-1"));
+        let small = send(n, "numberWithUnsignedChar:", &[0xab_cd01]);
+        assert_eq!(send(small, "integerValue", &[]) as usize, 1);
+        let own = send(send(n, "alloc", &[]), "initWithInteger:", &[42]);
+        assert!(asks(own, "isEqual:", &[send(n, "numberWithInteger:", &[42]) as usize]));
+        let codes = list(send(class("NSLocale"), "ISOLanguageCodes", &[]));
+        assert!(codes.iter().any(|&c| string(c).as_deref() == Some("en")) && codes.len() > 100);
+        let l = send(class("NSLocale"), "canonicalLanguageIdentifierFromString:", &[text("en_gb") as usize]);
+        assert_eq!(string(l).as_deref(), Some("en-GB"));
+    }
 
     #[test]
     fn a_character_is_what_a_reader_takes_for_one() {

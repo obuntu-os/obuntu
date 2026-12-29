@@ -113,6 +113,7 @@ dependencies = [
  "obuntu-abi-objc",
  "obuntu-bridge-appkit",
  "obuntu-bridge-cg",
+ "obuntu-bridge-hid",
 ]
 
 [[package]]
@@ -221,16 +222,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "obuntu-mac-builder"
+version = "0.1.0"
+
+[[package]]
 name = "obuntu-mac-cli"
 version = "0.1.0"
 dependencies = [
  "obuntu-abi-darwin",
  "obuntu-abi-objc",
  "obuntu-aot-arm64",
+ "obuntu-bridge-appkit",
  "obuntu-bridge-audio",
  "obuntu-bridge-gpu",
  "obuntu-bridge-security",
  "obuntu-bridge-wayland",
+ "obuntu-mac-builder",
  "obuntu-mac-pkg",
  "obuntu-mac-runtime",
  "obuntu-macho",

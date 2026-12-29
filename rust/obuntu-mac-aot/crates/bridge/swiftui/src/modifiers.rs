@@ -16,7 +16,7 @@ use crate::core_types::{
     OFFSET, OPACITY, OVERLAY, PADDING, POSITION, RECTANGLE, ROTATION, ROUNDED_RECTANGLE, SAFE_AREA_IGNORING, SCALE,
     SHADOW, TRAIT_WRITER, TRANSACTION_MODIFIER, VALUE_ACTION, Z_INDEX_KEY,
 };
-use crate::eval::{ModSpec, Takes};
+use crate::eval::{LabelParts, ModSpec, Takes};
 use crate::model::{ButtonStyle, Modifier, Paint};
 use crate::swift::{Closure, Value};
 use crate::types::{bool_t, generic, int_t, meta};
@@ -31,8 +31,31 @@ use std::rc::Rc;
 fn finish_with(f: &mut SwiftFrame, self_meta: usize, modifier_type: usize, spec: ModSpec) {
     let result = generic(MODIFIED, &[self_meta, modifier_type]);
     let offs = field_offsets(result);
+    if crate::trace() {
+        eprintln!("[swiftui] modifies {}", full_name(self_meta));
+    }
     obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
     unsafe { *((f.indirect as usize + offs[1]) as *mut usize) = new_box(spec) };
+}
+
+/// A type with the types it is made of, as far as they are SwiftUI's, and their sizes.
+fn full_name(meta: usize) -> String {
+    let name = crate::eval::type_name(meta);
+    let size = obuntu_abi_swift::rt::size_of(meta as u64);
+    const TUPLE: u64 = 0x301;
+    // SAFETY: a tuple's metadata: kind, count, labels, then type and offset of each.
+    let words = meta as *const u64;
+    if unsafe { *words } == TUPLE {
+        let n = unsafe { *words.add(1) } as usize;
+        return format!("({})", (0..n).map(|i| full_name(unsafe { *words.add(3 + 2 * i) } as usize)).collect::<Vec<_>>().join(", "));
+    }
+    let of: Vec<String> = (0..crate::types::generic_count(meta)).map(|i| full_name(crate::types::arg(meta, i))).collect();
+    let own = crate::reflect::struct_fields(meta);
+    if of.is_empty() && !own.is_empty() {
+        let own: Vec<String> = own.iter().map(|(at, t)| format!("{at}={}", crate::eval::type_name(*t))).collect();
+        return format!("{name}:{size}{{{}}}", own.join(", "));
+    }
+    if of.is_empty() { format!("{name}:{size}") } else { format!("{name}:{size}<{}>", of.join(", ")) }
 }
 
 /// The common case: `Self`'s metadata follows `n` argument words.
@@ -454,9 +477,11 @@ fn modified_with(f: &mut SwiftFrame, self_meta: usize, modifier: usize) -> usize
 }
 
 /// `environment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, _ value: V)`:
-/// key path, value (by address), `Self`, `V`.
+/// key path (`0`), value by address (`1`), `Self` (`2`), `Self: View` (`3`).
+/// `V` is carried by `WritableKeyPath`'s class metadata, so Swift omits `V.Type`.
 extern "C" fn environment_value(f: &mut SwiftFrame) {
-    let (kp, value, self_meta, value_type) = (f.arg(0) as usize, f.arg(1) as usize, f.arg(2) as usize, f.arg(3) as usize);
+    let (kp, value, self_meta) = (f.arg(0) as usize, f.arg(1) as usize, f.arg(2) as usize);
+    let value_type = obuntu_abi_swift::keypath::leaf_type(kp).unwrap_or_else(|| f.arg(3) as usize);
     let modifier = generic(crate::core_types::ENV_WRITER, &[value_type]);
     let m = modified_with(f, self_meta, modifier);
     let mo = field_offsets(modifier);
@@ -465,10 +490,12 @@ extern "C" fn environment_value(f: &mut SwiftFrame) {
     obuntu_abi_swift::metadata::value_copy(value_type as *const c_void, (m + mo[1]) as *mut u8, value as *const u8);
 }
 
-/// `transformEnvironment<V>(_ keyPath:, transform: (inout V) -> Void)`: key path,
-/// closure, `Self`, `V`.
+/// `transformEnvironment<V>(_ keyPath:, transform: (inout V) -> Void)`: key path (`0`),
+/// closure (`1..3`), `Self` (`3`), `Self: View` (`4`).
+/// `V` is carried by `WritableKeyPath`'s class metadata, so Swift omits `V.Type`.
 extern "C" fn transform_environment(f: &mut SwiftFrame) {
-    let (kp, func, ctx, self_meta, value_type) = (f.arg(0) as usize, f.arg(1), f.arg(2) as usize, f.arg(3) as usize, f.arg(4) as usize);
+    let (kp, func, ctx, self_meta) = (f.arg(0) as usize, f.arg(1), f.arg(2) as usize, f.arg(3) as usize);
+    let value_type = obuntu_abi_swift::keypath::leaf_type(kp).unwrap_or_else(|| f.arg(4) as usize);
     let modifier = generic(crate::core_types::ENV_TRANSFORM, &[value_type]);
     let m = modified_with(f, self_meta, modifier);
     let mo = field_offsets(modifier);
@@ -694,9 +721,29 @@ macro_rules! control_styles {
 control_styles! {
     text_field_style => Kind::TextField;
     toggle_style => Kind::Toggle;
-    label_style => Kind::Label;
     progress_style => Kind::Progress;
     labeled_style => Kind::Labeled;
+}
+
+/// `labelStyle<S>(_ style: S)`: as above, and which parts of a label SwiftUI's own ones show.
+extern "C" fn label_style(f: &mut SwiftFrame) {
+    if control_style(f, Kind::Label) {
+        return;
+    }
+    let parts = match crate::eval::type_name(f.arg(2) as usize).as_str() {
+        "IconOnlyLabelStyle" => LabelParts::Icon,
+        "TitleOnlyLabelStyle" => LabelParts::Title,
+        _ => LabelParts::Both,
+    };
+    finish(f, 1, ModSpec::LabelParts(parts));
+}
+
+/// `onModifierKeysChanged(mask: EventModifiers, initial: Bool, _: (EventModifiers, EventModifiers) -> Void)`.
+extern "C" fn on_modifier_keys(f: &mut SwiftFrame) {
+    match closure(f, 2) {
+        Some(action) => finish(f, 4, ModSpec::Keys { mask: f.arg(0), initial: f.arg(1) & 1 != 0, action }),
+        None => finish(f, 4, ModSpec::Inert),
+    }
 }
 
 /// `lineLimit(_: Int?)` -> `ModifiedContent<Self, _EnvironmentKeyWritingModifier<Int?>>`.
@@ -778,6 +825,12 @@ extern "C" fn accessibility_string(f: &mut SwiftFrame) {
 extern "C" fn accessibility_text(f: &mut SwiftFrame) {
     accessibility(f, 4);
 }
+extern "C" fn accessibility_text_bool(f: &mut SwiftFrame) {
+    accessibility(f, 5);
+}
+extern "C" fn accessibility_double(f: &mut SwiftFrame) {
+    accessibility(f, 0);
+}
 extern "C" fn accessibility_bool(f: &mut SwiftFrame) {
     accessibility(f, 1);
 }
@@ -823,6 +876,30 @@ extern "C" fn table_col_alignment(f: &mut SwiftFrame) {
     }
 }
 
+/// `TableRowContent.draggable(_:)`: pass-through copy of `self` to `indirect` (`Self.Type` at arg 2).
+extern "C" fn table_row_draggable(f: &mut SwiftFrame) {
+    let self_meta = f.arg(2) as usize;
+    if self_meta >= 0x1000 && f.indirect >= 0x1000 && f.self_ >= 0x1000 {
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+    }
+}
+
+/// `DynamicTableRowContent.dropDestination(for:action:)` -> `ModifiedContent<Self, OnInsertTableRowModifier>`.
+extern "C" fn table_row_drop_dest(f: &mut SwiftFrame) {
+    // arg0 = payload.Type, arg1 = action fn, arg2 = action ctx, arg3 = Self.Type
+    let self_meta = f.arg(3) as usize;
+    let mod_meta = meta("7SwiftUI24OnInsertTableRowModifierV");
+    if self_meta >= 0x1000 && mod_meta >= 0x1000 && f.indirect >= 0x1000 && f.self_ >= 0x1000 {
+        let result = generic(MODIFIED, &[self_meta, mod_meta]);
+        let offs = field_offsets(result);
+        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+        unsafe {
+            *((f.indirect as usize + offs[1]) as *mut usize) =
+                new_box(crate::eval::ViewSpec::Node(crate::model::Node::Empty));
+        }
+    }
+}
+
 /// Modifiers whose effect is metadata for systems that have no counterpart in this
 /// renderer (styles that fall back to the native look, identity, focus scopes); `n` is
 /// their argument word count.
@@ -842,34 +919,226 @@ extern "C" fn environment_observable(f: &mut SwiftFrame) {
     finish(f, 1, ModSpec::EnvObservable(ty, obj));
 }
 
-/// `.accessibilityAction(named:_)` returning `ModifiedContent<Self, AccessibilityAttachmentModifier>`:
-/// arg0..4 = Text (4 words), arg4..6 = closure (2 words), arg6 = Self.Type.
-extern "C" fn accessibility_action_named(f: &mut SwiftFrame) {
-    let self_meta = f.arg(6) as usize;
-    if self_meta >= 0x1000 {
-        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
-    }
+// --- Presentations: .sheet, .popover, .alert ---
+
+fn bool_binding(f: &SwiftFrame, off: usize) -> Value {
+    let words = [f.arg(off), f.arg(off + 1), f.arg(off + 2)];
+    let bm = generic(crate::state::BINDING, &[bool_t()]);
+    Value::copy_from(bm, words.as_ptr() as usize)
 }
 
-extern "C" fn modified_accessibility_copy_4(f: &mut SwiftFrame) {
-    let self_meta = f.arg(4) as usize;
-    if self_meta >= 0x1000 {
-        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
-    }
+fn opt_item_binding(f: &SwiftFrame, off: usize, item_ty: usize) -> Value {
+    let bm = generic(crate::state::BINDING, &[opt_meta(item_ty)]);
+    Value::copy_from(bm, f.arg(off) as usize)
 }
 
-extern "C" fn modified_accessibility_copy_6(f: &mut SwiftFrame) {
-    let self_meta = f.arg(6) as usize;
-    if self_meta >= 0x1000 {
-        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
+/// Evaluates a `@noescape () -> V` view builder synchronously without retaining its context.
+fn eval_noescape(f: &SwiftFrame, off: usize, ty: usize) -> Option<Value> {
+    let fn_ptr = f.arg(off) as usize;
+    let ctx = f.arg(off + 1) as usize;
+    if fn_ptr < 0x1000 || ty < 0x1000 {
+        return None;
     }
+    Some(Value::init_with(ty, |buf| {
+        crate::swift::call(fn_ptr, ctx, buf, &[]);
+    }))
 }
 
-extern "C" fn modified_accessibility_copy_3(f: &mut SwiftFrame) {
-    let self_meta = f.arg(3) as usize;
-    if self_meta >= 0x1000 {
-        obuntu_abi_swift::metadata::value_copy(self_meta as *const c_void, f.indirect as *mut u8, f.self_ as *const u8);
-    }
+/// `.sheet(isPresented:onDismiss:content:)`:
+/// arg0..3 = Binding<Bool>, arg3..5 = onDismiss?, arg5..7 = content, arg7 = Self.Type, arg8 = Content.Type.
+extern "C" fn sheet_is_presented(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 0);
+    let on_dismiss = closure(f, 3);
+    let content = closure(f, 5);
+    let content_ty = f.arg(8) as usize;
+    let spec = match content {
+        Some(content) => ModSpec::Present(Rc::new(crate::present::PresentationSpec::SheetBool {
+            is_presented,
+            on_dismiss,
+            content,
+            content_ty,
+        })),
+        None => ModSpec::Inert,
+    };
+    finish(f, 7, spec);
+}
+
+/// `.sheet(item:onDismiss:content:)`:
+/// arg0 = &Binding<Item?>, arg1..3 = onDismiss?, arg3..5 = content, arg5 = Self.Type, arg6 = Item.Type, arg7 = Content.Type.
+extern "C" fn sheet_item(f: &mut SwiftFrame) {
+    let item_ty = f.arg(6) as usize;
+    let content_ty = f.arg(7) as usize;
+    let on_dismiss = closure(f, 1);
+    let content = closure(f, 3);
+    let spec = if item_ty >= 0x1000 && f.arg(0) >= 0x1000 {
+        match content {
+            Some(content) => ModSpec::Present(Rc::new(crate::present::PresentationSpec::SheetItem {
+                item: opt_item_binding(f, 0, item_ty),
+                item_ty,
+                on_dismiss,
+                content,
+                content_ty,
+            })),
+            None => ModSpec::Inert,
+        }
+    } else {
+        ModSpec::Inert
+    };
+    finish(f, 5, spec);
+}
+
+/// `.popover(isPresented:attachmentAnchor:arrowEdge:content:)`:
+/// arg0..3 = Binding<Bool>, arg3 = &anchor, arg4 = edge, arg5..7 = content, arg7 = Self.Type, arg8 = Content.Type.
+extern "C" fn popover_is_presented(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 0);
+    let arrow_edge = f.arg(4) as u8;
+    let content = closure(f, 5);
+    let content_ty = f.arg(8) as usize;
+    let spec = match content {
+        Some(content) => ModSpec::Present(Rc::new(crate::present::PresentationSpec::PopoverBool {
+            is_presented,
+            arrow_edge,
+            content,
+            content_ty,
+        })),
+        None => ModSpec::Inert,
+    };
+    finish(f, 7, spec);
+}
+
+/// `.popover(item:attachmentAnchor:arrowEdge:content:)`:
+/// arg0 = &Binding<Item?>, arg1 = &anchor, arg2 = edge, arg3..5 = content, arg5 = Self.Type, arg6 = Item.Type, arg7 = Content.Type.
+extern "C" fn popover_item(f: &mut SwiftFrame) {
+    let item_ty = f.arg(6) as usize;
+    let content_ty = f.arg(7) as usize;
+    let arrow_edge = f.arg(2) as u8;
+    let content = closure(f, 3);
+    let spec = if item_ty >= 0x1000 && f.arg(0) >= 0x1000 {
+        match content {
+            Some(content) => ModSpec::Present(Rc::new(crate::present::PresentationSpec::PopoverItem {
+                item: opt_item_binding(f, 0, item_ty),
+                item_ty,
+                arrow_edge,
+                content,
+                content_ty,
+            })),
+            None => ModSpec::Inert,
+        }
+    } else {
+        ModSpec::Inert
+    };
+    finish(f, 5, spec);
+}
+
+fn read_text_arg(f: &SwiftFrame, off: usize) -> String {
+    let words = [f.arg(off), f.arg(off + 1), f.arg(off + 2), f.arg(off + 3)];
+    crate::values::read_text(words.as_ptr() as usize)
+        .into_iter()
+        .map(|r| r.text)
+        .collect()
+}
+
+/// `.alert(_ title: S, isPresented:actions:)`:
+/// arg0 = &title, arg1..4 = Binding<Bool>, arg4..6 = actions (@noescape), arg6 = Self.Type, arg7 = S.Type, arg8 = A.Type.
+extern "C" fn alert_str_actions(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 1);
+    let active = crate::present::read_bool_value(&is_presented);
+    let (title, actions) = if active {
+        (
+            crate::values::read_string_protocol(f.arg(0) as usize, f.arg(7) as usize),
+            eval_noescape(f, 4, f.arg(8) as usize),
+        )
+    } else {
+        (String::new(), None)
+    };
+    finish(
+        f,
+        6,
+        ModSpec::Present(Rc::new(crate::present::PresentationSpec::Alert {
+            active,
+            title,
+            message: None,
+            actions,
+            is_presented,
+        })),
+    );
+}
+
+/// `.alert(_ title: S, isPresented:actions:message:)`:
+/// arg0 = &title, arg1..4 = Binding<Bool>, arg4..6 = actions, arg6..8 = message, arg8 = Self.Type, arg9 = S.Type, arg10 = A.Type, arg11 = M.Type.
+extern "C" fn alert_str_actions_msg(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 1);
+    let active = crate::present::read_bool_value(&is_presented);
+    let (title, actions, message) = if active {
+        (
+            crate::values::read_string_protocol(f.arg(0) as usize, f.arg(9) as usize),
+            eval_noescape(f, 4, f.arg(10) as usize),
+            eval_noescape(f, 6, f.arg(11) as usize),
+        )
+    } else {
+        (String::new(), None, None)
+    };
+    finish(
+        f,
+        8,
+        ModSpec::Present(Rc::new(crate::present::PresentationSpec::Alert {
+            active,
+            title,
+            message,
+            actions,
+            is_presented,
+        })),
+    );
+}
+
+/// `.alert(_ title: Text, isPresented:actions:)`:
+/// arg0..4 = Text, arg4..7 = Binding<Bool>, arg7..9 = actions (@noescape), arg9 = Self.Type, arg10 = A.Type.
+extern "C" fn alert_text_actions(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 4);
+    let active = crate::present::read_bool_value(&is_presented);
+    let (title, actions) = if active {
+        (read_text_arg(f, 0), eval_noescape(f, 7, f.arg(10) as usize))
+    } else {
+        (String::new(), None)
+    };
+    finish(
+        f,
+        9,
+        ModSpec::Present(Rc::new(crate::present::PresentationSpec::Alert {
+            active,
+            title,
+            message: None,
+            actions,
+            is_presented,
+        })),
+    );
+}
+
+/// `.alert(_ title: Text, isPresented:actions:message:)`:
+/// arg0..4 = Text, arg4..7 = Binding<Bool>, arg7..9 = actions, arg9..11 = message, arg11 = Self.Type, arg12 = A.Type, arg13 = M.Type.
+extern "C" fn alert_text_actions_msg(f: &mut SwiftFrame) {
+    let is_presented = bool_binding(f, 4);
+    let active = crate::present::read_bool_value(&is_presented);
+    let (title, actions, message) = if active {
+        (
+            read_text_arg(f, 0),
+            eval_noescape(f, 7, f.arg(12) as usize),
+            eval_noescape(f, 9, f.arg(13) as usize),
+        )
+    } else {
+        (String::new(), None, None)
+    };
+    finish(
+        f,
+        11,
+        ModSpec::Present(Rc::new(crate::present::PresentationSpec::Alert {
+            active,
+            title,
+            message,
+            actions,
+            is_presented,
+        })),
+    );
 }
 
 inert! {
@@ -961,6 +1230,9 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE19accessibilityHiddenyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSbF" => obuntu_sui_m_ax_hidden: accessibility_bool,
     "_$s7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd__SyRd__lF" => obuntu_sui_m_ax_label: accessibility_generic,
     "_$s7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextVF" => obuntu_sui_m_ax_label_text: accessibility_text,
+    "_$s7SwiftUI4ViewPAAE18accessibilityLabel_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextV_SbtF" => obuntu_sui_m_ax_label_text_en: accessibility_text_bool,
+    "_$s7SwiftUI4ViewPAAE25accessibilitySortPriorityyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSdF" => obuntu_sui_m_ax_sort_priority: accessibility_double,
+    "_$s7SwiftUI4ViewPAAE24accessibilityLabeledPair4role2id2inQrAA013AccessibilityeF4RoleO_qd__AA9NamespaceV2IDVtSHRd__lF" => obuntu_sui_m_ax_labeled_pair: inert3,
     "_$s7SwiftUI4ViewPAAE17accessibilityHintyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd__SyRd__lF" => obuntu_sui_m_ax_hint: accessibility_generic,
     "_$s7SwiftUI4ViewPAAE18accessibilityValueyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd__SyRd__lF" => obuntu_sui_m_ax_val: accessibility_generic,
     "_$s7SwiftUI4ViewPAAE18accessibilityValueyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextVF" => obuntu_sui_m_ax_value_text: accessibility_text,
@@ -971,6 +1243,8 @@ crate::swift_fns! {
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE17accessibilityHintyACyxAEGAA4TextVF" => obuntu_sui_mc_ax_hint_text: ax_chain4,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE17accessibilityHintyACyxAEGqd__SyRd__lF" => obuntu_sui_mc_ax_hint_str: ax_chain1,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityLabelyACyxAEGqd__SyRd__lF" => obuntu_sui_mc_ax_label_str: ax_chain1,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityLabelyACyxAEGAA4TextVF" => obuntu_sui_mc_ax_label_text: ax_chain4,
+    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE20accessibilityHeadingyACyxAEGAA0eI5LevelOF" => obuntu_sui_mc_ax_heading: ax_chain1,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityValueyACyxAEGAA4TextVF" => obuntu_sui_mc_ax_val_text: ax_chain4,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityValueyACyxAEGqd__SyRd__lF" => obuntu_sui_mc_ax_val_str: ax_chain1,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE22accessibilityAddTraitsyACyxAEGAA0eJ0VF" => obuntu_sui_m_mod_ax_add_traits: modified_accessibility_copy,
@@ -986,24 +1260,28 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGys6ResultOy10Foundation3URLVs5Error_pGctF" => obuntu_sui_m_file_importer: inert6,
     "_$s7SwiftUI4ViewPAAE26fileDialogDefaultDirectoryyQr10Foundation3URLVSgF" => obuntu_sui_m_file_dialog_dir: inert1,
     "_$s7SwiftUI4ViewPAAE9onCommand_7performQr10ObjectiveC8SelectorV_yycSgtF" => obuntu_sui_m_on_command: inert3,
+    "_$s7SwiftUI4ViewPAAE8copyableyQrSayqd__GyXA16CoreTransferable0F0Rd__lF" => obuntu_sui_m_copyable: inert2,
     "_$s7SwiftUI4ViewPAAE10tableStyleyQrqd__AA05TableE0Rd__lF" => obuntu_sui_m_table_style: inert1,
     "_$s7SwiftUI4ViewPAAE9menuStyleyQrqd__AA04MenuE0Rd__lF" => obuntu_sui_m_menu_style: inert1,
     "_$s7SwiftUI18TableColumnContentPAAE9alignmentyQrAA0cD9AlignmentVF" => obuntu_sui_m_table_col_align: table_col_alignment,
+    "_$s7SwiftUI15TableRowContentPAAE9draggableyQrqd__yXA16CoreTransferable0H0Rd__lF" => obuntu_sui_m_table_row_drag: table_row_draggable,
+    "_$s7SwiftUI22DynamicTableRowContentPAAE15dropDestination3for6actionAA08ModifiedF0VyxAA08OnInsertdE8ModifierVGqd__m_ySi_Sayqd__Gtct16CoreTransferable0P0Rd__lF" => obuntu_sui_m_table_row_drop: table_row_drop_dest,
     "_$s7SwiftUI4ViewPAAE21containerCornerOffset_9sizeToFitQrAA4EdgeO3SetV_SbtF" => obuntu_sui_m_corner_offset: inert2,
     "_$s7SwiftUI4ViewP010_StoreKit_aB0E22subscriptionStatusTask3for8priority6actionQrSS_ScPyAD011EntitlementH5StateOySay0dE07ProductV16SubscriptionInfoV0G0VGGYactF" => obuntu_sui_m_sub_status_task: inert5,
     "_$s7SwiftUI4ViewPAAE12labelsHiddenQryF" => obuntu_sui_m_labels_hidden: inert0,
     "_$s7SwiftUI4ViewPAAE10unredactedQryF" => obuntu_sui_m_unredacted: inert0,
     "_$s7SwiftUI4ViewPAAE8redacted6reasonQrAA16RedactionReasonsV_tF" => obuntu_sui_m_redacted: inert1,
-    "_$s7SwiftUI4ViewPAAE7popover4item16attachmentAnchor9arrowEdge7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentG0OAA0I0Oqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_popover_item: inert5,
-    "_$s7SwiftUI4ViewPAAE7popover11isPresented16attachmentAnchor9arrowEdge7contentQrAA7BindingVySbG_AA017PopoverAttachmentH0OAA0J0Oqd__yctAaBRd__lF" => obuntu_sui_m_popover_pres: inert7,
+    "_$s7SwiftUI4ViewPAAE7popover4item16attachmentAnchor9arrowEdge7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentG0OAA0I0Oqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_popover_item: popover_item,
+    "_$s7SwiftUI4ViewPAAE7popover11isPresented16attachmentAnchor9arrowEdge7contentQrAA7BindingVySbG_AA017PopoverAttachmentH0OAA0J0Oqd__yctAaBRd__lF" => obuntu_sui_m_popover_pres: popover_is_presented,
     "_$s7SwiftUI4ViewPAAE11popoverCore4item16attachmentAnchor10arrowEdges7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentH0OAA4EdgeO3SetVSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_popover_core_item: inert5,
     "_$s7SwiftUI4ViewPAAE11popoverCore11isPresented16attachmentAnchor10arrowEdges0F10Detachable7contentQrAA7BindingVySbG_AA017PopoverAttachmentI0OAA4EdgeO3SetVSgSbqd__yctAaBRd__lF" => obuntu_sui_m_popover_core_pres: inert8,
     "_$s7SwiftUI4ViewPAAE5alert_11isPresented10presenting7actions7messageQrqd___AA7BindingVySbGqd_2_Sgqd_0_qd_2_XEqd_1_qd_2_XEtSyRd__AaBRd_0_AaBRd_1_r2_lF" => obuntu_sui_m_alert_presenting_msg: inert9,
     "_$s7SwiftUI4ViewPAAE5alert_11isPresented10presenting7actions7messageQrAA4TextV_AA7BindingVySbGqd_1_Sgqd__qd_1_XEqd_0_qd_1_XEtAaBRd__AaBRd_0_r1_lF" => obuntu_sui_m_alert_text_pres_msg: inert12,
     "_$s7SwiftUI4ViewPAAE5alert_11isPresented10presenting7actionsQrqd___AA7BindingVySbGqd_1_Sgqd_0_qd_1_XEtSyRd__AaBRd_0_r1_lF" => obuntu_sui_m_alert_pres: inert7,
-    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actions7messageQrqd___AA7BindingVySbGqd_0_yXEqd_1_yXEtSyRd__AaBRd_0_AaBRd_1_r1_lF" => obuntu_sui_m_alert_msg: inert8,
-    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actionsQrAA4TextV_AA7BindingVySbGqd__yXEtAaBRd__lF" => obuntu_sui_m_alert_text: inert9,
-    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actionsQrqd___AA7BindingVySbGqd_0_yXEtSyRd__AaBRd_0_r0_lF" => obuntu_sui_m_alert_str: inert6,
+    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actions7messageQrqd___AA7BindingVySbGqd_0_yXEqd_1_yXEtSyRd__AaBRd_0_AaBRd_1_r1_lF" => obuntu_sui_m_alert_msg: alert_str_actions_msg,
+    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actionsQrAA4TextV_AA7BindingVySbGqd__yXEtAaBRd__lF" => obuntu_sui_m_alert_text: alert_text_actions,
+    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actions7messageQrAA4TextV_AA7BindingVySbGqd__yXEqd_0_yXEtAaBRd__AaBRd_0_r0_lF" => obuntu_sui_m_alert_text_msg: alert_text_actions_msg,
+    "_$s7SwiftUI4ViewPAAE5alert_11isPresented7actionsQrqd___AA7BindingVySbGqd_0_yXEtSyRd__AaBRd_0_r0_lF" => obuntu_sui_m_alert_str: alert_str_actions,
     "_$s7SwiftUI4ViewPAAE5alert11isPresented5error7actions7messageQrAA7BindingVySbG_qd__Sgqd_0_qd__XEqd_1_qd__XEt10Foundation14LocalizedErrorRd__AaBRd_0_AaBRd_1_r1_lF" => obuntu_sui_m_alert_err_msg: inert8,
     "_$s7SwiftUI4ViewPAAE5alert11isPresented5error7actionsQrAA7BindingVySbG_qd__Sgqd_0_yXEt10Foundation14LocalizedErrorRd__AaBRd_0_r0_lF" => obuntu_sui_m_alert_err: inert6,
     "_$s7SwiftUI4ViewPAAE5alert11isPresented7contentQrAA7BindingVySbG_AA5AlertVyXEtF" => obuntu_sui_m_alert_legacy_pres: inert5,
@@ -1038,6 +1316,7 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE11pickerStyleyQrqd__AA06PickerE0Rd__lF" => obuntu_sui_m_picker_style: inert1,
     "_$s7SwiftUI4ViewPAAE9listStyleyQrqd__AA04ListE0Rd__lF" => obuntu_sui_m_list_style: inert1,
     "_$s7SwiftUI4ViewPAAE9formStyleyQrqd__AA04FormE0Rd__lF" => obuntu_sui_m_form_style: inert1,
+    "_$s7SwiftUI4ViewPAAE21onModifierKeysChanged4mask7initial_QrAA14EventModifiersV_SbyAH_AHtctF" => obuntu_sui_m_on_modifier_keys: on_modifier_keys,
     "_$s7SwiftUI4ViewPAAE10labelStyleyQrqd__AA05LabelE0Rd__lF" => obuntu_sui_m_label_style: label_style,
     "_$s7SwiftUI4ViewPAAE11toggleStyleyQrqd__AA06ToggleE0Rd__lF" => obuntu_sui_m_toggle_style: toggle_style,
     "_$s7SwiftUI4ViewPAAE08progressC5StyleyQrqd__AA08ProgresscE0Rd__lF" => obuntu_sui_m_progress_style: progress_style,
@@ -1054,29 +1333,22 @@ crate::swift_fns! {
     "_$s7SwiftUI4ViewPAAE10background_2in9fillStyleQrqd___qd_0_AA04FillG0VtAA05ShapeG0Rd__AA0I0Rd_0_r0_lF" => obuntu_sui_m_bg_in_shape: inert3,
     "_$s7SwiftUI4ViewPAAE10onKeyPress6phases6actionQrAA0eF0V6PhasesV_AH6ResultOAHctF" => obuntu_sui_m_on_keypress: inert3,
     "_$s7SwiftUI4ViewPAAE10transitionyQrAA13AnyTransitionVF" => obuntu_sui_m_transition: inert1,
-    "_$s7SwiftUI4ViewPAAE11scaleEffect_6anchorQr12CoreGraphics7CGFloatV_AA9UnitPointVtF" => obuntu_sui_m_scale_effect: inert0,
     "_$s7SwiftUI4ViewPAAE12drawingGroup6opaque9colorModeQrSb_AA014ColorRenderingH0OtF" => obuntu_sui_m_drawing_group: inert2,
     "_$s7SwiftUI4ViewPAAE13onExitCommand7performQryycSg_tF" => obuntu_sui_m_on_exit_cmd: inert2,
     "_$s7SwiftUI4ViewPAAE15onDeleteCommand7performQryycSg_tF" => obuntu_sui_m_on_del_cmd: inert2,
     "_$s7SwiftUI4ViewPAAE14alignmentGuide_12computeValueQrAA19HorizontalAlignmentV_12CoreGraphics7CGFloatVAA0C10DimensionsVctF" => obuntu_sui_m_align_guide: inert3,
     "_$s7SwiftUI4ViewPAAE14contentMargins__3forQrAA4EdgeO3SetV_12CoreGraphics7CGFloatVSgAA22ContentMarginPlacementVtF" => obuntu_sui_m_content_margins: inert4,
-    "_$s7SwiftUI4ViewPAAE14truncationModeyQrAA4TextV010TruncationE0OF" => obuntu_sui_m_truncation: inert1,
-    "_$s7SwiftUI4ViewPAAE16allowsHitTestingyQrSbF" => obuntu_sui_m_hit_test: inert1,
     "_$s7SwiftUI4ViewPAAE17dragConfigurationyQrAA04DragE0VF" => obuntu_sui_m_drag_cfg: inert1,
     "_$s7SwiftUI4ViewPAAE18confirmationDialog_11isPresented15titleVisibility7actionsQrAA18LocalizedStringKeyV_AA7BindingVySbGAA0I0Oqd__yXEtAaBRd__lF" => obuntu_sui_m_confirm_dlg: inert10,
-    "_$s7SwiftUI4ViewPAAE19accessibilityAction5named_AA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextV_yyctF" => obuntu_sui_m_ax_act_named: accessibility_action_named,
-    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE18accessibilityValueyACyxAEGAA4TextVF" => obuntu_sui_m_mod_ax_val: modified_accessibility_copy_4,
-    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityAction5named_ACyxAEGAA4TextV_yyctF" => obuntu_sui_m_mod_ax_act_named: modified_accessibility_copy_6,
-    "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityActionyACyxAEGAA0eI4KindV_yyctF" => obuntu_sui_m_mod_ax_act_kind: modified_accessibility_copy_3,
     "_$s7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE19accessibilityHiddenyACyxAEGSbF" => obuntu_sui_m_mod_ax_hidden: modified_accessibility_copy,
     "_$s7SwiftUI4ViewPAAE20onDragSessionUpdatedyQryAA0eF0VcF" => obuntu_sui_m_on_drag_sess: inert2,
     "_$s7SwiftUI4ViewPAAE20onDropSessionUpdatedyQryAA0eF0VcF" => obuntu_sui_m_on_drop_sess: inert2,
     "_$s7SwiftUI4ViewPAAE23dialogSuppressionToggle12isSuppressedQrAA7BindingVySbG_tF" => obuntu_sui_m_dlg_suppress: inert3,
-    "_$s7SwiftUI4ViewPAAE5sheet4item9onDismiss7contentQrAA7BindingVyqd__SgG_yycSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_sheet_item: inert7,
+    "_$s7SwiftUI4ViewPAAE5sheet11isPresented9onDismiss7contentQrAA7BindingVySbG_yycSgqd__yctAaBRd__lF" => obuntu_sui_m_sheet_pres: sheet_is_presented,
+    "_$s7SwiftUI4ViewPAAE5sheet4item9onDismiss7contentQrAA7BindingVyqd__SgG_yycSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF" => obuntu_sui_m_sheet_item: sheet_item,
     "_$s7SwiftUI4ViewPAAE6onDrag_7previewQrSo14NSItemProviderCyc_qd__yXEtAaBRd__lF" => obuntu_sui_m_on_drag_prev: inert4,
     "_$s7SwiftUI4ViewPAAE6onDrop2of10isTargeted7performQrSay22UniformTypeIdentifiers6UTTypeVG_AA7BindingVySbGSgSbSaySo14NSItemProviderCGctF" => obuntu_sui_m_on_drop_perf: inert6,
     "_$s7SwiftUI4ViewPAAE6onDrop2of8delegateQrSay22UniformTypeIdentifiers6UTTypeVG_AA0E8Delegate_ptF" => obuntu_sui_m_on_drop_del: inert2,
-    "_$s7SwiftUI4ViewPAAE7clipped11antialiasedQrSb_tF" => obuntu_sui_m_clipped_aa: inert1,
     "_$s7SwiftUI4ViewPAAE7gesture_9includingQrqd___AA11GestureMaskVtAA0F0Rd__lF" => obuntu_sui_m_gesture: inert2,
     "_$s7SwiftUI4ViewPAAE7tabItemyQrqd__yXEAaBRd__lF" => obuntu_sui_m_tab_item: inert2,
     "_$s7SwiftUI4ViewPAAE8onSubmit2of_QrAA0E8TriggersV_yyctF" => obuntu_sui_m_on_submit: inert3,
@@ -1203,6 +1475,16 @@ fn special_opaque(sym: &str) -> Option<(usize, fn(usize, &[usize], usize) -> Opt
         "_$s7SwiftUI4ViewPAAE4mask9alignment_QrAA9AlignmentV_qd__yXEtAaBRd__lF" => gmod!(4, MASK_ALIGNMENT),
         "_$s7SwiftUI4ViewPAAE9animation_5valueQrAA9AnimationVSg_qd__tSQRd__lF" => gmod!(4, ANIMATION_MODIFIER),
         "_$s7SwiftUI4ViewPAAE8onChange2of7performQrqd___yqd__ctSQRd__lF" => gmod!(4, VALUE_ACTION),
+        "_$s7SwiftUI18TableColumnContentPAAE9alignmentyQrAA0cD9AlignmentVF" => Some((2, |_d, a, i| match i {
+            0 => a.first().copied(),
+            1 => a.get(1).copied(),
+            _ => None,
+        })),
+        "_$s7SwiftUI15TableRowContentPAAE9draggableyQrqd__yXA16CoreTransferable0H0Rd__lF" => Some((4, |_d, a, i| match i {
+            0 => a.first().copied(),
+            1 => a.get(2).copied(),
+            _ => None,
+        })),
         _ => None,
     }
 }
@@ -1314,7 +1596,8 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
                         env_transform_desc,
                     ) as usize
                 }
-                "_$s7SwiftUI18TableColumnContentPAAE9alignmentyQrAA0cD9AlignmentVF" => {
+                "_$s7SwiftUI18TableColumnContentPAAE9alignmentyQrAA0cD9AlignmentVF"
+                | "_$s7SwiftUI15TableRowContentPAAE9draggableyQrqd__yXA16CoreTransferable0H0Rd__lF" => {
                     obuntu_abi_swift::gtype::opaque_descriptor(params, b"x\0") as usize
                 }
                 _ if mod_desc >= 0x1000 && ob_mod_desc >= 0x1000 && params >= 1 => {

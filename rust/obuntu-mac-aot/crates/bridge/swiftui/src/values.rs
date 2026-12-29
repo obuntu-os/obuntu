@@ -123,9 +123,10 @@ extern "C" fn nscolor_from_swiftui(f: &mut SwiftFrame) {
     let [r, g, b, a] = crate::render::resolve(&paint);
     let cls = obuntu_abi_objc::runtime::objc_getClass(c"NSColor".as_ptr()) as *mut c_void;
     let sel = obuntu_abi_objc::selector::intern_sel("colorWithSRGBRed:green:blue:alpha:");
-    let f_send: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) -> *mut c_void =
-        unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
-    let ns = f_send(cls, sel, r as f64, g as f64, b as f64, a as f64);
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(cls), sel);
+    let parts = [r, g, b, a].map(|v| (v as f64).to_le_bytes().to_vec());
+    let made = obuntu_abi_foundation::invocation::call_typed(cls, sel, imp, b"@@:dddd", &parts);
+    let ns = made.first_chunk().map_or(0, |b| usize::from_le_bytes(*b)) as *mut c_void;
     if !ns.is_null() {
         obuntu_abi_objc::runtime::objc_retain(ns);
     }
@@ -602,6 +603,9 @@ extern "C" fn text_baseline_offset(f: &mut SwiftFrame) {
 extern "C" fn text_accessibility_label(f: &mut SwiftFrame) {
     text_modified(f, 1, None);
 }
+extern "C" fn text_accessibility_label_2(f: &mut SwiftFrame) {
+    text_modified(f, 2, None);
+}
 extern "C" fn text_accessibility_label_4(f: &mut SwiftFrame) {
     text_modified(f, 4, None);
 }
@@ -718,6 +722,14 @@ extern "C" fn interp_append_text(f: &mut SwiftFrame) {
 
 extern "C" fn interp_append_resource(f: &mut SwiftFrame) {
     let text = read_localized_resource(f.arg(0) as usize);
+    if let Some(i) = interp(f) {
+        i.format.borrow_mut().push_str("%@");
+        i.args.borrow_mut().push(text);
+    }
+}
+
+extern "C" fn interp_append_attributed(f: &mut SwiftFrame) {
+    let text = obuntu_abi_swift::swiftdata::attributed_string_text(f.arg(0));
     if let Some(i) = interp(f) {
         i.format.borrow_mut().push_str("%@");
         i.args.borrow_mut().push(text);
@@ -898,9 +910,15 @@ crate::swift_fns! {
     "_$s7SwiftUI4TextV13strikethrough_5colorACSb_AA5ColorVSgtF" => obuntu_sui_text_strikethrough: text_strikethrough,
     "_$s7SwiftUI4TextV9underline_5colorACSb_AA5ColorVSgtF" => obuntu_sui_text_underline: text_underline,
     "_$s7SwiftUI4TextV14baselineOffsetyAC12CoreGraphics7CGFloatVF" => obuntu_sui_text_baseline: text_baseline_offset,
+    "_$s7SwiftUI4TextV7kerningyAC12CoreGraphics7CGFloatVF" => obuntu_sui_text_kerning: text_baseline_offset,
     "_$s7SwiftUI4TextV18accessibilityLabelyACxSyRzlF" => obuntu_sui_text_ax_label: text_accessibility_label,
     "_$s7SwiftUI4TextV18accessibilityLabelyA2CF" => obuntu_sui_text_ax_label_text: text_accessibility_label_4,
     "_$s7SwiftUI4TextV18accessibilityLabelyAcA18LocalizedStringKeyVF" => obuntu_sui_text_ax_label_key: text_accessibility_label_4,
+    "_$s7SwiftUI4TextV20accessibilityHeadingyAcA013AccessibilityE5LevelOF" => obuntu_sui_text_ax_heading: text_accessibility_label,
+    "_$s7SwiftUI4TextV013accessibilityC11ContentTypeyAcA013AccessibilityceF0VF" => obuntu_sui_text_ax_content_type: text_accessibility_label,
+    "_$s7SwiftUI4TextV25speechSpellsOutCharactersyACSbF" => obuntu_sui_text_speech_spells: text_accessibility_label,
+    "_$s7SwiftUI4TextV31speechAlwaysIncludesPunctuationyACSbF" => obuntu_sui_text_speech_punct: text_accessibility_label,
+    "_$s7SwiftUI4TextV9textScale_9isEnabledA2C0E0V_SbtF" => obuntu_sui_text_scale: text_accessibility_label_2,
     "_$s7SwiftUI4TextV_6formatAC11FormatInputQz_xtc10Foundation0E5StyleRzSQAFRQSS0E6OutputRtzlufC" => obuntu_sui_text_format: text_format,
     "_$s7SwiftUI4TextV_5styleAC10Foundation4DateV_AC0F5StyleVtcfC" => obuntu_sui_text_date_style: text_date_style,
     "_$s7SwiftUI4TextV9DateStyleV4dateAEvgZ" => obuntu_sui_text_date_style_date: text_date_style_date,
@@ -916,6 +934,7 @@ crate::swift_fns! {
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yySSF" => obuntu_sui_interp_str: interp_append_string,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yyAA4TextVF" => obuntu_sui_interp_text: interp_append_text,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yy10Foundation0cD8ResourceVF" => obuntu_sui_interp_res: interp_append_resource,
+    "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0yy10Foundation010AttributedD0VF" => obuntu_sui_interp_attr: interp_append_attributed,
     "_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV06appendF0_9specifieryx_SStAA18_FormatSpecifiableRzlF" => obuntu_sui_interp_spec: interp_append_specifier,
     "_$s7SwiftUI18LocalizedStringKeyV19stringInterpolationA2C0dG0V_tcfC" => obuntu_sui_key_interp: key_from_interpolation,
     "_$s7SwiftUI5ImageV_6bundleACSS_So8NSBundleCSgtcfC" => obuntu_sui_image_named: image_named,

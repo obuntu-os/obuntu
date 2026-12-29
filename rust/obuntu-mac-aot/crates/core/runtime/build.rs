@@ -29,12 +29,13 @@ fn kind(t: &str) -> Option<&'static str> {
         "CGPoint" | "CGSize" | "NSPoint" | "NSSize" | "Two" | "Size" | "SinCos" => "2",
         "CGRect" | "NSRect" | "GuestRect" | "NSEdgeInsets" | "Insets" | "Rect" | "Four" | "Quad" => "4",
         "NSRange" | "CfRange" | "SwiftString" | "MetadataResponse" | "SwiftData" | "SwiftUUID" | "CfUuidBytes" | "ExecutorWords" | "TaskAndContext" | "Yield" | "BoxPair" | "ErrorPair"
-        | "SwiftArrayAllocResult" | "MethodDescription" | "StreamError" | "CVTime" | "JSValue" | "SizeAndAlign" => "Q",
+        | "SwiftArrayAllocResult" | "MethodDescription" | "StreamError" | "CVTime" | "JSValue" | "SizeAndAlign" | "HashEntry" => "Q",
         "SinCosF" => "T",
         "CAFrameRateRange" => "U",
+        "NSDecimal" => "L020",
         "MtlSize" | "MtlSizeRet" | "MtlOrigin" | "CMTime" | "NSOperatingSystemVersion" => "L024",
         "AuditToken" | "MtlScissorRect" => "L032",
-        "CGAffineTransform" | "MtlRegion" | "MtlViewport" => "L048",
+        "CGAffineTransform" | "MtlRegion" | "MtlViewport" | "CMTimeRange" => "L048",
         "MStats" => "L040",
         "CATransform3D" => "L128",
         "DarwinFpos" | "MacPlace" => "L136",
@@ -166,7 +167,7 @@ fn settle(name: &str, shapes: &BTreeSet<String>) -> String {
     }
     // A method with a structure has no more arguments than its selector has colons; one that has
     // others in between would have them read from the wrong places.
-    let whole = |s: &str| s.replace("L024", "L").replace("L032", "L").replace("L048", "L").replace("L128", "L");
+    let whole = |s: &str| s.replace("L024", "L").replace("L032", "L").replace("L048", "L").replace("L128", "L").replace("L020", "L");
     let colons = name.matches(':').count();
     if best.contains('L') && colons > 0 && !name.starts_with(['_', '$']) {
         assert!(whole(&best).len() - 3 <= colons, "{name} takes {colons} arguments and is declared as {best}");

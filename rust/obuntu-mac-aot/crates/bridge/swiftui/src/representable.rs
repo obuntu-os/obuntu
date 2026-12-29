@@ -32,8 +32,8 @@ struct Instance {
     made: usize,
 }
 
-fn instances() -> &'static Mutex<HashMap<(u64, Vec<u32>), Instance>> {
-    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>), Instance>>> = OnceLock::new();
+fn instances() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize), Instance>> {
+    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize), Instance>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -76,7 +76,7 @@ pub fn eval_representable(host: u64, path: &[u32], ptr: usize, meta: usize) -> O
             continue;
         }
         let witness = |sym: &str| p.slot(sym).map(|s| unsafe { *((wt as *const usize).add(s)) }).unwrap_or(0);
-        let key = (host, path.to_vec());
+        let key = (host, path.to_vec(), meta);
         let existing = instances().lock().unwrap().get(&key).map(|i| (i.context, i.made));
         let (context, made) = match existing {
             Some(e) => e,

@@ -1052,11 +1052,32 @@ fn compute_managed_buffer_layout(
     (header_off, elem_off, elem_stride, hdr_am, elem_am)
 }
 
+/// What the header and the elements of a managed buffer are. A class of an app's own that is one
+/// has arguments of its own; those that are meant are with `ManagedBuffer` above it.
+fn managed_buffer_args(class: u64) -> (*const c_void, *const c_void) {
+    const ABOVE: u64 = 8;
+    const DESCRIPTOR: u64 = 0x40;
+    const ARGUMENTS: u64 = 0x50;
+    const DEEPEST: usize = 32;
+    let own = collection_types().t_managed_buffer.desc as u64;
+    let mut c = class;
+    for _ in 0..DEEPEST {
+        if !valid_ptr(c) || obuntu_abi_objc::runtime::is_known_objc_class(c as usize) || rd64(c + 0x20) & 3 == 0 {
+            break;
+        }
+        if rd64(c + DESCRIPTOR) == own {
+            return (rd64(c + ARGUMENTS) as *const c_void, rd64(c + ARGUMENTS + 8) as *const c_void);
+        }
+        c = rd64(c + ABOVE);
+    }
+    extract_storage_type_args(class, 0, false)
+}
+
 fn lookup_managed_buffer_info(buf: u64) -> ManagedBufferInfo {
     if let Some(&info) = managed_buffers().lock().unwrap().get(&(buf as usize)) {
         return info;
     }
-    let (hdr_meta, elem_meta) = extract_storage_type_args(0, buf, false);
+    let (hdr_meta, elem_meta) = managed_buffer_args(rd64(buf));
     let (header_off, elem_off, _, _, _) = compute_managed_buffer_layout(hdr_meta, elem_meta);
     ManagedBufferInfo {
         header_off,
@@ -1072,7 +1093,10 @@ extern "C" fn body_managed_buffer_create(f: &mut SwiftFrame) {
     let min_cap = (f.arg(0) as usize).min(16_000_000);
     let fn_ptr = f.arg(1);
     let ctx_ptr = f.arg(2);
-    let (hdr_meta, elem_meta) = extract_storage_type_args(f.self_, 0, false);
+    let (hdr_meta, elem_meta) = managed_buffer_args(f.self_);
+    if elem_meta.is_null() {
+        crate::rt::fatal(&format!("a managed buffer of a type that does not say what is in it: {}", crate::rt::type_name(f.self_)));
+    }
     let (header_off, elem_off, elem_stride, hdr_am, elem_am) =
         compute_managed_buffer_layout(hdr_meta, elem_meta);
     let alloc_elems = min_cap.max(1);
@@ -2551,5 +2575,23 @@ mod tests {
         let any_err = crate::combine::core::error_existential() as *const c_void;
         let wt = crate::metadata::swift_conformsToProtocol(any_err, p_err);
         assert!(!wt.is_null(), "any Error must self-conform to Swift.Error");
+    }
+
+    /// As `Deque` has it: its class has one argument of its own, and the buffer's two are above it.
+    #[test]
+    fn a_class_of_an_apps_own_has_room_for_what_is_in_it() {
+        let mut syms = HashMap::new();
+        crate::register_symbols(&mut syms);
+        let int = crate::metadata::swift_int_metadata();
+        let large = crate::tuple_meta::labelled_tuple_metadata(&[int as usize; 15], "");
+        let above = ma_managed_buffer(0, int, large).value as u64;
+        // A class of its own, in the way that one is in memory.
+        let own = Box::leak(vec![0u64; 24].into_boxed_slice()).as_mut_ptr() as u64 + 16;
+        for (at, v) in [(0, KIND_CLASS as u64), (8, above), (0x20, 2), (0x50, large as u64)] {
+            unsafe { *((own + at) as *mut u64) = v };
+        }
+        assert_eq!(managed_buffer_args(own), (int, large));
+        let (b, _, _) = call_swift_thunk(syms["_$ss13ManagedBufferC6create15minimumCapacity16makingHeaderWithAByxq_GSi_xAFKXEtKFZ"] as u64, own, 0, 3, 0, 0, 0);
+        assert!(obuntu_abi_darwin::mach_sys::darwin_malloc_size(b as *const c_void) >= 16 + 8 + 3 * 120);
     }
 }

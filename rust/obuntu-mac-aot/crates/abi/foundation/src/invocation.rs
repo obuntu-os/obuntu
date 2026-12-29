@@ -296,6 +296,11 @@ fn result_to_frame(l: &Layout, bytes: &[u8], frame: &mut CallFrame) {
     }
 }
 
+/// The types of a signature: what a method gives, then the object, the selector and the rest.
+pub(crate) fn result_and_arguments(signature_object: *mut c_void) -> Vec<Vec<u8>> {
+    let Some(s) = signature(signature_object) else { return Vec::new() };
+    std::iter::once(&s.result).chain(&s.args).map(|t| t.encoding.to_bytes().to_vec()).collect()
+}
 /// The type of one argument of a method, by its types; the third is the first a sender gives.
 pub(crate) fn argument_type(types: &[u8], n: usize) -> Vec<u8> {
     read_method_types(types).get(n + 1).map_or(b"@".to_vec(), |t| t.encoding.to_bytes().to_vec())
@@ -393,7 +398,7 @@ fn new_signature(cls: *const ObjcClass, types: &[u8], typed: bool) -> *mut c_voi
     alloc_with_payload(cls, Signature { result, args: all.collect(), typed })
 }
 
-extern "C" fn sig_with_types(cls: *const ObjcClass, _: *const c_char, types: *const c_char) -> *mut c_void {
+extern "C-unwind" fn sig_with_types(cls: *const ObjcClass, _: *const c_char, types: *const c_char) -> *mut c_void {
     if types.is_null() {
         return std::ptr::null_mut();
     }
@@ -410,22 +415,22 @@ fn signature<'a>(obj: *const c_void) -> Option<&'a Signature> {
     unsafe { payload_ref::<Signature>(obj) }
 }
 
-extern "C" fn sig_num_args(obj: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn sig_num_args(obj: *const c_void, _: *const c_char) -> usize {
     signature(obj).map_or(0, |s| s.args.len())
 }
-extern "C" fn sig_ret_len(obj: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn sig_ret_len(obj: *const c_void, _: *const c_char) -> usize {
     signature(obj).map_or(0, |s| s.result.layout.size)
 }
-extern "C" fn sig_ret_type(obj: *const c_void, _: *const c_char) -> *const c_char {
+extern "C-unwind" fn sig_ret_type(obj: *const c_void, _: *const c_char) -> *const c_char {
     signature(obj).map_or(std::ptr::null(), |s| s.result.encoding.as_ptr())
 }
-extern "C" fn sig_arg_type(obj: *const c_void, _: *const c_char, idx: usize) -> *const c_char {
+extern "C-unwind" fn sig_arg_type(obj: *const c_void, _: *const c_char, idx: usize) -> *const c_char {
     signature(obj).and_then(|s| s.args.get(idx)).map_or(std::ptr::null(), |a| a.encoding.as_ptr())
 }
-extern "C" fn sig_frame_len(obj: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn sig_frame_len(obj: *const c_void, _: *const c_char) -> usize {
     signature(obj).map_or(0, |s| s.args.iter().map(|a| a.layout.size.next_multiple_of(8)).sum())
 }
-extern "C" fn sig_is_oneway(obj: *const c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn sig_is_oneway(obj: *const c_void, _: *const c_char) -> bool {
     signature(obj).is_some_and(|s| s.result.encoding.to_bytes().contains(&b'V'))
 }
 
@@ -473,10 +478,10 @@ fn new_invocation(cls: *const ObjcClass, sig: *mut c_void) -> *mut c_void {
     alloc_with_payload(cls, Mutex::new(inv))
 }
 
-extern "C" fn inv_with_sig(cls: *const ObjcClass, _: *const c_char, sig: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn inv_with_sig(cls: *const ObjcClass, _: *const c_char, sig: *mut c_void) -> *mut c_void {
     new_invocation(cls, sig)
 }
-extern "C" fn inv_sig(obj: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn inv_sig(obj: *const c_void, _: *const c_char) -> *mut c_void {
     invocation(obj).map_or(0, |m| m.lock().unwrap().signature) as *mut c_void
 }
 
@@ -513,35 +518,35 @@ impl Invocation {
     }
 }
 
-extern "C" fn inv_get_sel(obj: *const c_void, _: *const c_char) -> *const c_char {
+extern "C-unwind" fn inv_get_sel(obj: *const c_void, _: *const c_char) -> *const c_char {
     word_argument(obj, 1) as *const c_char
 }
-extern "C" fn inv_set_sel(obj: *mut c_void, _: *const c_char, sel: *const c_char) {
+extern "C-unwind" fn inv_set_sel(obj: *mut c_void, _: *const c_char, sel: *const c_char) {
     set_argument(obj, 1, &sel as *const _ as *const c_void);
 }
-extern "C" fn inv_get_target(obj: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn inv_get_target(obj: *const c_void, _: *const c_char) -> *mut c_void {
     word_argument(obj, 0) as *mut c_void
 }
-extern "C" fn inv_set_target(obj: *mut c_void, _: *const c_char, target: *mut c_void) {
+extern "C-unwind" fn inv_set_target(obj: *mut c_void, _: *const c_char, target: *mut c_void) {
     set_argument(obj, 0, &target as *const _ as *const c_void);
 }
-extern "C" fn inv_set_arg(obj: *mut c_void, _: *const c_char, from: *const c_void, idx: usize) {
+extern "C-unwind" fn inv_set_arg(obj: *mut c_void, _: *const c_char, from: *const c_void, idx: usize) {
     if !from.is_null() {
         set_argument(obj, idx, from);
     }
 }
-extern "C" fn inv_get_arg(obj: *const c_void, _: *const c_char, to: *mut c_void, idx: usize) {
+extern "C-unwind" fn inv_get_arg(obj: *const c_void, _: *const c_char, to: *mut c_void, idx: usize) {
     let Some(m) = invocation(obj).filter(|_| !to.is_null()) else { return };
     if let Some(a) = m.lock().unwrap().args.get(idx) {
         unsafe { std::ptr::copy_nonoverlapping(a.as_ptr(), to as *mut u8, a.len()) };
     }
 }
-extern "C" fn inv_get_ret(obj: *const c_void, _: *const c_char, to: *mut c_void) {
+extern "C-unwind" fn inv_get_ret(obj: *const c_void, _: *const c_char, to: *mut c_void) {
     let Some(m) = invocation(obj).filter(|_| !to.is_null()) else { return };
     let g = m.lock().unwrap();
     unsafe { std::ptr::copy_nonoverlapping(g.result.as_ptr(), to as *mut u8, g.result.len()) };
 }
-extern "C" fn inv_set_ret(obj: *mut c_void, _: *const c_char, from: *const c_void) {
+extern "C-unwind" fn inv_set_ret(obj: *mut c_void, _: *const c_char, from: *const c_void) {
     let Some(m) = invocation(obj).filter(|_| !from.is_null()) else { return };
     let mut g = m.lock().unwrap();
     let n = g.result.len();
@@ -555,7 +560,7 @@ extern "C" fn inv_set_ret(obj: *mut c_void, _: *const c_char, from: *const c_voi
         a.frame.int_result[0] = first;
     }
 }
-extern "C" fn inv_retain_args(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn inv_retain_args(obj: *mut c_void, _: *const c_char) {
     let Some(m) = invocation(obj) else { return };
     let mut g = m.lock().unwrap();
     if !std::mem::replace(&mut g.keeps_arguments, true) {
@@ -564,14 +569,15 @@ extern "C" fn inv_retain_args(obj: *mut c_void, _: *const c_char) {
         }
     }
 }
-extern "C" fn inv_args_retained(obj: *const c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn inv_args_retained(obj: *const c_void, _: *const c_char) -> bool {
     invocation(obj).is_some_and(|m| m.lock().unwrap().keeps_arguments)
 }
 
-/// Sends the frame's message, storing what comes back in it.
-fn send_frame(frame: &mut CallFrame, stret: bool) {
+/// Sends the frame's message, storing what comes back in it. `passed_on`: its receiver has no
+/// method for it, so that it is one of ours that takes it further.
+fn send_frame(frame: &mut CallFrame, stret: bool, passed_on: bool) {
     #[cfg(target_arch = "x86_64")]
-    if !guest_imps_are_hooked() {
+    if passed_on || !guest_imps_are_hooked() {
         let send = if stret {
             obuntu_abi_objc::dispatch::objc_msgSend_stret_x64_trampoline as *const c_void
         } else {
@@ -594,7 +600,7 @@ fn send_frame(frame: &mut CallFrame, stret: bool) {
 
 fn invoke(obj: *mut c_void) {
     let Some(m) = invocation(obj) else { return };
-    let g = m.lock().unwrap();
+    let mut g = m.lock().unwrap();
     let Some(sig) = signature(g.signature as *const c_void) else { return };
     let (mut frame, mut stack, stret) = match (&g.arrived, sig.typed) {
         // Our methods without types: the registers as they came, with the receiver changed.
@@ -622,11 +628,20 @@ fn invoke(obj: *mut c_void) {
         }
     };
     let typed = sig.typed;
-    if typed && guest_imps_are_hooked() {
+    let own_way = typed && guest_imps_are_hooked();
+    let to = if own_way {
         let (target, sel) = (word_of(&g.args[0]) as *mut c_void, word_of(&g.args[1]) as *const c_char);
         let args = g.args.clone();
         drop(g);
-        let Some(to) = obuntu_abi_objc::dispatch::destination(target, sel).filter(|d| !d.imp.is_null()) else { return send_frame(&mut frame, stret) };
+        let to = obuntu_abi_objc::dispatch::destination(target, sel).filter(|d| !d.imp.is_null()).map(|to| (to, sel, args));
+        g = m.lock().unwrap();
+        to
+    } else {
+        None
+    };
+    let passed_on = own_way && to.is_none();
+    if let Some((to, sel, args)) = to {
+        drop(g);
         let types: Vec<u8> = std::iter::once(&sig.result).chain(&sig.args).flat_map(|t| t.encoding.to_bytes().to_vec()).collect();
         let r = call_typed(to.receiver, sel, to.imp, &types, &args[2..]);
         m.lock().unwrap().result = r;
@@ -641,7 +656,7 @@ fn invoke(obj: *mut c_void) {
     (frame.stack, frame.stack_words) = (stack.as_mut_ptr(), stack.len());
     // The method may use this invocation.
     drop(g);
-    send_frame(&mut frame, stret);
+    send_frame(&mut frame, stret, passed_on);
     let mut g = m.lock().unwrap();
     g.result = if stret && typed {
         memory.iter().flat_map(|w| w.to_le_bytes()).take(result.size).collect()
@@ -741,13 +756,13 @@ fn register_proxy() {
     objc_registerClassPair(proxy);
 }
 
-extern "C" fn yes(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn yes(_: *mut c_void, _: *const c_char) -> bool {
     true
 }
-extern "C" fn no(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn no(_: *mut c_void, _: *const c_char) -> bool {
     false
 }
-extern "C" fn one(_: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn one(_: *mut c_void, _: *const c_char) -> usize {
     1
 }
 
@@ -794,20 +809,20 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Debug)]
     struct Mixed(f64, i64);
 
-    extern "C" fn real_scale(_: *mut c_void, _: *const c_char, r: Rect, by: f64, up: f32, n: i32) -> Rect {
+    extern "C-unwind" fn real_scale(_: *mut c_void, _: *const c_char, r: Rect, by: f64, up: f32, n: i32) -> Rect {
         Rect(r.0 * by, r.1 + up as f64, r.2, n as f64)
     }
-    extern "C" fn real_mixed(_: *mut c_void, _: *const c_char, m: Mixed, d: f64) -> Mixed {
+    extern "C-unwind" fn real_mixed(_: *mut c_void, _: *const c_char, m: Mixed, d: f64) -> Mixed {
         Mixed(m.0 + d, m.1 * 2)
     }
-    extern "C" fn real_half(_: *mut c_void, _: *const c_char, d: f64) -> f64 {
+    extern "C-unwind" fn real_half(_: *mut c_void, _: *const c_char, d: f64) -> f64 {
         d / 2.0
     }
-    extern "C" fn proxy_signature(obj: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
+    extern "C-unwind" fn proxy_signature(obj: *mut c_void, _: *const c_char, sel: *const c_char) -> *mut c_void {
         let cls = object_getClass(behind(obj));
         crate::foundation_ext::signature_for(cls as *const c_void, sel, true)
     }
-    extern "C" fn proxy_forward(obj: *mut c_void, _: *const c_char, inv: *mut c_void) {
+    extern "C-unwind" fn proxy_forward(obj: *mut c_void, _: *const c_char, inv: *mut c_void) {
         objc_msgSend(inv, intern_sel("invokeWithTarget:"), behind(obj) as usize, 0, 0, 0);
     }
 
@@ -856,12 +871,12 @@ mod tests {
         scale(&mut out, p, intern_sel("scale:by:up:n:"), Rect(1.5, 2.0, 3.0, 4.0), 2.0, 0.5, -7);
         assert_eq!(out, Rect(3.0, 2.5, 3.0, -7.0));
 
-        type Mix = extern "C" fn(*mut c_void, *const c_char, Mixed, f64) -> Mixed;
+        type Mix = extern "C-unwind" fn(*mut c_void, *const c_char, Mixed, f64) -> Mixed;
         let m = unsafe { std::mem::transmute::<_, Mix>(send) }(p, intern_sel("mixed:d:"), Mixed(1.0, 21), 0.25);
         assert_eq!(m, Mixed(1.25, 42));
 
         // A method with no recorded types still gets its registers and gives back its result.
-        type Half = extern "C" fn(*mut c_void, *const c_char, f64) -> f64;
+        type Half = extern "C-unwind" fn(*mut c_void, *const c_char, f64) -> f64;
         assert_eq!(unsafe { std::mem::transmute::<_, Half>(send) }(p, intern_sel("half:"), 5.0), 2.5);
 
         // Questions about the proxy are answered by the object behind it.

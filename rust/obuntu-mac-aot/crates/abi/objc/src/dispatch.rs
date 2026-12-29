@@ -177,7 +177,7 @@ pub(crate) fn dispatch_imp(
             return ret;
         }
     }
-    let func: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void =
+    let func: extern "C-unwind" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void =
         unsafe { std::mem::transmute(imp) };
     func(target, sel, a0, a1, a2, a3)
 }
@@ -265,7 +265,7 @@ pub fn recent_objc_sends(max: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub extern "C" fn objc_msgSend(
+pub extern "C-unwind" fn objc_msgSend(
     target: *mut c_void,
     sel: *const c_char,
     a0: usize,
@@ -290,12 +290,16 @@ pub extern "C" fn objc_msgSend(
     // The handler reads its arguments by who sent the message; restore that for a handler
     // that is itself in the middle of an app's message.
     let app = MSG_APP_PENDING.with(|c| c.replace(false));
-    let outer = MSG_FROM_APP.with(|c| c.replace(app));
-    let outer_stack = MSG_STACK_ARGS.with(|c| c.replace(false));
-    let ret = dispatch_imp(imp, target, sel, a0, a1, a2, a3);
-    MSG_FROM_APP.with(|c| c.set(outer));
-    MSG_STACK_ARGS.with(|c| c.set(outer_stack));
-    ret
+    // Also when it ends by throwing.
+    struct Before(bool, bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            MSG_FROM_APP.with(|c| c.set(self.0));
+            MSG_STACK_ARGS.with(|c| c.set(self.1));
+        }
+    }
+    let _before = Before(MSG_FROM_APP.with(|c| c.replace(app)), MSG_STACK_ARGS.with(|c| c.replace(false)));
+    dispatch_imp(imp, target, sel, a0, a1, a2, a3)
 }
 
 /// Capture x86_64 caller `xmm0..xmm3` and stack `[rsp+8..+40]` into TLS for legacy host IMPs
@@ -336,7 +340,7 @@ fn capture_x64_fp_and_rect(stack_args: *const u64, fp_args: *const [u64; 2]) {
 /// `objc_msgSend_stret_x64_trampoline` to canonicalize target, capture floating-point & stack-rect
 /// args into TLS, record diagnostics, and return the resolved IMP for direct tail-call (`jmp rax`).
 #[cfg(target_arch = "x86_64")]
-extern "C" fn resolve_objc_imp_x64_tagged(
+extern "C-unwind" fn resolve_objc_imp_x64_tagged(
     target_slot: *mut *mut c_void,
     sel: *const c_char,
     stack_args: *const u64,
@@ -382,7 +386,7 @@ extern "C" fn resolve_objc_imp_x64_tagged(
 /// Helper called by `objc_msgSendSuper*_x64_trampoline` to resolve `ObjcSuper`, overwrite
 /// `*sup_slot` with `super->receiver`, capture FP/stack-rect args, and return the superclass IMP.
 #[cfg(target_arch = "x86_64")]
-extern "C" fn resolve_objc_super_imp_x64(
+extern "C-unwind" fn resolve_objc_super_imp_x64(
     sup_slot: *mut *mut c_void,
     sel: *const c_char,
     stack_args: *const u64,
@@ -432,7 +436,7 @@ extern "C" fn resolve_objc_super_imp_x64(
 /// and tail-jumps directly into `IMP` so return registers (`rax`, `rdx`, `xmm0`, `xmm1`) are never clobbered!
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSend_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSend_x64_trampoline() {
     std::arch::naked_asm!(
         "test rdi, rdi",
         "jz 2f",
@@ -490,7 +494,7 @@ pub unsafe extern "C" fn objc_msgSend_x64_trampoline() {
 /// except nil/missing IMP returns `0.0` in `xmm0`, `xmm1`, AND x87 `st(0)` (`fldz`).
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSend_fpret_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSend_fpret_x64_trampoline() {
     std::arch::naked_asm!(
         "test rdi, rdi",
         "jz 2f",
@@ -550,7 +554,7 @@ pub unsafe extern "C" fn objc_msgSend_fpret_x64_trampoline() {
 /// Zeroes 32 bytes at `[rdi]` and returns `rax = rdi` on nil target or missing IMP.
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSend_stret_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSend_stret_x64_trampoline() {
     std::arch::naked_asm!(
         "test rsi, rsi",
         "jz 2f",
@@ -611,7 +615,7 @@ pub unsafe extern "C" fn objc_msgSend_stret_x64_trampoline() {
 /// Spec-accurate x86_64 `objc_msgSendSuper` tail-call trampoline (`rdi = *const ObjcSuper`, `rsi = sel`).
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSendSuper_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSendSuper_x64_trampoline() {
     std::arch::naked_asm!(
         "test rdi, rdi",
         "jz 2f",
@@ -669,7 +673,7 @@ pub unsafe extern "C" fn objc_msgSendSuper_x64_trampoline() {
 /// Spec-accurate x86_64 `objc_msgSendSuper2` tail-call trampoline (`rdi = *const ObjcSuper`, `rsi = sel`).
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSendSuper2_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSendSuper2_x64_trampoline() {
     std::arch::naked_asm!(
         "test rdi, rdi",
         "jz 2f",
@@ -728,7 +732,7 @@ pub unsafe extern "C" fn objc_msgSendSuper2_x64_trampoline() {
 /// (`rdi = sret`, `rsi = *const ObjcSuper`, `rdx = sel`, stack args preserved intact).
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSendSuper_stret_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSendSuper_stret_x64_trampoline() {
     std::arch::naked_asm!(
         "test rsi, rsi",
         "jz 2f",
@@ -791,7 +795,7 @@ pub unsafe extern "C" fn objc_msgSendSuper_stret_x64_trampoline() {
 /// (`rdi = sret`, `rsi = *const ObjcSuper`, `rdx = sel`, stack args preserved intact).
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn objc_msgSendSuper2_stret_x64_trampoline() {
+pub unsafe extern "C-unwind" fn objc_msgSendSuper2_stret_x64_trampoline() {
     std::arch::naked_asm!(
         "test rsi, rsi",
         "jz 2f",
@@ -853,7 +857,7 @@ pub unsafe extern "C" fn objc_msgSendSuper2_stret_x64_trampoline() {
 /// Full ABI `objc_msgSend` entry point for compiled x86_64/arm64 Mach-O callers.
 /// Captures `xmm0..xmm3` (CGFloat/CGPoint/CGSize/RGBA) AND stack slots `[rsp+8..+40]`
 /// (32-byte `CGRect`/`NSRect` passed by value in x86_64 SysV ABI) before dispatching.
-pub extern "C" fn objc_msgSend_abi(
+pub extern "C-unwind" fn objc_msgSend_abi(
     target: *mut c_void,
     sel: *const c_char,
     a0: usize,
@@ -879,7 +883,7 @@ pub extern "C" fn objc_msgSend_abi(
 }
 
 /// x86_64 struct-return `objc_msgSend_stret(out_sret, target, sel, a0, a1, a2)`.
-pub extern "C" fn objc_msgSend_stret(
+pub extern "C-unwind" fn objc_msgSend_stret(
     sret: *mut c_void,
     target: *mut c_void,
     sel: *const c_char,
@@ -897,7 +901,7 @@ pub extern "C" fn objc_msgSend_stret(
             eprintln!("[objc-stret] [{cname} {sname}] imp={imp:p}");
         }
         if !imp.is_null() {
-            let f: extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
+            let f: extern "C-unwind" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
                 unsafe { std::mem::transmute(imp) };
             return f(sret, target, sel, a0, a1, a2);
         }
@@ -1034,7 +1038,7 @@ fn walk_raw_super_to_canonical(mut raw: usize) -> *const ObjcClass {
     std::ptr::null()
 }
 
-pub extern "C" fn objc_msgSendSuper(
+pub extern "C-unwind" fn objc_msgSendSuper(
     sup: *const ObjcSuper,
     sel: *const c_char,
     a0: usize,
@@ -1063,7 +1067,7 @@ pub extern "C" fn objc_msgSendSuper(
 
 /// Apple ObjC 2.0 `objc_msgSendSuper2`: `sup.super_class` holds the *current* class,
 /// so lookup begins at `sup.super_class->superclass`.
-pub extern "C" fn objc_msgSendSuper2(
+pub extern "C-unwind" fn objc_msgSendSuper2(
     sup: *const ObjcSuper,
     sel: *const c_char,
     a0: usize,
@@ -1114,7 +1118,7 @@ fn dispatch_super_stret(
             );
             if !imp.is_null() {
                 if let Some(_guard) = try_enter_super_send(receiver, start_cls, sel, imp) {
-                    let f: extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
+                    let f: extern "C-unwind" fn(*mut c_void, *mut c_void, *const c_char, usize, usize, usize) -> *mut c_void =
                         unsafe { std::mem::transmute(imp) };
                     return f(sret, receiver, sel, a0, a1, a2);
                 }
@@ -1127,7 +1131,7 @@ fn dispatch_super_stret(
     sret
 }
 
-pub extern "C" fn objc_msgSendSuper_stret(
+pub extern "C-unwind" fn objc_msgSendSuper_stret(
     sret: *mut c_void,
     sup: *const ObjcSuper,
     sel: *const c_char,
@@ -1138,7 +1142,7 @@ pub extern "C" fn objc_msgSendSuper_stret(
     dispatch_super_stret(sret, sup, sel, a0, a1, a2, false)
 }
 
-pub extern "C" fn objc_msgSendSuper2_stret(
+pub extern "C-unwind" fn objc_msgSendSuper2_stret(
     sret: *mut c_void,
     sup: *const ObjcSuper,
     sel: *const c_char,
@@ -1244,7 +1248,7 @@ fn custom_release_imp(obj: *const c_void) -> Option<*const c_void> {
     )
 }
 
-pub(crate) extern "C" fn nsobject_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+pub(crate) extern "C-unwind" fn nsobject_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     if crate::blocks::block_kind(obj).is_some() {
         return crate::blocks::block_retain(obj);
     }
@@ -1311,7 +1315,7 @@ pub fn objc_try_retain(obj: *mut c_void) -> *mut c_void {
     }
 }
 
-pub(crate) extern "C" fn nsobject_release(obj: *mut c_void, _sel: *const c_char) {
+pub(crate) extern "C-unwind" fn nsobject_release(obj: *mut c_void, _sel: *const c_char) {
     if crate::blocks::block_kind(obj).is_some() {
         crate::blocks::block_release(obj);
         return;
@@ -1349,8 +1353,7 @@ pub(crate) extern "C" fn nsobject_release(obj: *mut c_void, _sel: *const c_char)
             unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
             std::sync::atomic::fence(Ordering::Release);
             if (flags & crate::runtime::FLAG_ALLOCATED) != 0 && (flags & crate::runtime::FLAG_IMMORTAL) == 0 {
-                extern "C" { fn free(ptr: *mut c_void); }
-                unsafe { free(obj); }
+                obuntu_abi_darwin::marks::free(obj as usize);
             }
         }
     } else {
@@ -1485,7 +1488,7 @@ pub extern "C" fn objc_opt_isKindOfClass(obj: *const c_void, target_cls: *const 
     false
 }
 
-pub extern "C" fn objc_opt_respondsToSelector(obj: *const c_void, sel: *const c_char) -> bool {
+pub extern "C-unwind" fn objc_opt_respondsToSelector(obj: *const c_void, sel: *const c_char) -> bool {
     if obj.is_null() {
         return false;
     }
@@ -1528,7 +1531,7 @@ mod release_tests {
 
     static DESTROYED: AtomicUsize = AtomicUsize::new(0);
     /// As compilers write it: lets go of a weak variable, 16 bytes in.
-    extern "C" fn destroy(o: *mut c_void, _: *const c_char) {
+    extern "C-unwind" fn destroy(o: *mut c_void, _: *const c_char) {
         DESTROYED.fetch_add(1, Ordering::SeqCst);
         crate::weak::objc_destroyWeak(unsafe { (o as *mut *mut c_void).add(2) });
     }

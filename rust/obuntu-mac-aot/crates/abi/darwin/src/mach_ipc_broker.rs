@@ -5,7 +5,8 @@
 //! never colliding with `obuntu-mac-native`'s `bootstrapd`) with atomic `flock` leader election
 //! so parent and child processes automatically share the same in-process background broker.
 
-use std::collections::{HashMap, VecDeque};
+use crate::fast::HashMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -637,9 +638,40 @@ impl Drop for BrokerPortSet {
     }
 }
 
+/// The names of a task, found by name or by the port they stand for: a task has one name for a port.
+#[derive(Default)]
+struct Names {
+    all: HashMap<u32, TaskEntry>,
+    of_port: HashMap<u64, u32>,
+}
+impl Names {
+    fn insert(&mut self, name: u32, e: TaskEntry) {
+        self.of_port.insert(e.port_id, name);
+        self.all.insert(name, e);
+    }
+    fn remove(&mut self, name: &u32) -> Option<TaskEntry> {
+        let e = self.all.remove(name)?;
+        self.of_port.remove(&e.port_id);
+        Some(e)
+    }
+    fn get_mut(&mut self, name: &u32) -> Option<&mut TaskEntry> {
+        self.all.get_mut(name)
+    }
+    fn for_port(&self, port: u64) -> Option<(u32, &TaskEntry)> {
+        let name = *self.of_port.get(&port)?;
+        Some((name, self.all.get(&name)?))
+    }
+}
+impl std::ops::Deref for Names {
+    type Target = HashMap<u32, TaskEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
 struct BrokerTask {
     next_name: u32,
-    names: HashMap<u32, TaskEntry>,
+    names: Names,
     port_sets: HashMap<u32, BrokerPortSet>,
     pid: u32,
     uid: u32,
@@ -650,8 +682,8 @@ impl BrokerTask {
     fn new(pid: u32, uid: u32, gid: u32) -> Self {
         Self {
             next_name: IPC_NAME_BASE,
-            names: HashMap::new(),
-            port_sets: HashMap::new(),
+            names: Names::default(),
+            port_sets: HashMap::default(),
             pid,
             uid,
             gid,
@@ -670,12 +702,8 @@ impl BrokerTask {
         n
     }
 
-    fn find_by_port_id(&self, port_id: u64) -> Option<u32> {
-        self.names.iter().find_map(|(&name, e)| (e.port_id == port_id).then_some(name))
-    }
-
     fn grant(&mut self, port_id: u64, kind: RightKind) -> u32 {
-        if let Some(existing) = self.find_by_port_id(port_id) {
+        if let Some((existing, _)) = self.names.for_port(port_id) {
             if let Some(e) = self.names.get_mut(&existing) {
                 match kind {
                     RightKind::Recv => e.recv = true,
@@ -712,9 +740,9 @@ impl BrokerState {
         Self {
             next_port_id: 1,
             next_task_id: 1,
-            ports: HashMap::new(),
-            tasks: HashMap::new(),
-            services: HashMap::new(),
+            ports: HashMap::default(),
+            tasks: HashMap::default(),
+            services: HashMap::default(),
         }
     }
 
@@ -752,7 +780,7 @@ impl BrokerState {
             return true;
         }
         for task in self.tasks.values() {
-            if task.names.values().any(|e| e.port_id == port_id) {
+            if task.names.for_port(port_id).is_some() {
                 return true;
             }
         }
@@ -820,59 +848,66 @@ impl BrokerState {
         }
         port.queue.push_back(msg);
         notify_poke(port.notify_fd);
-        for task in self.tasks.values() {
-            if let Some((&local_name, _)) = task.names.iter().find(|(_, e)| e.port_id == dest && e.recv) {
-                for pset in task.port_sets.values() {
-                    if pset.members.contains(&local_name) {
-                        notify_poke(pset.notify_fd);
-                    }
-                }
-            }
-        }
+        self.wake_sets_of(dest);
         true
     }
 
+    /// Wakes the port sets the receiver of a port keeps it in.
+    fn wake_sets_of(&self, port: u64) {
+        for task in self.tasks.values() {
+            let Some((name, _)) = task.names.for_port(port).filter(|(_, e)| e.recv) else { continue };
+            for pset in task.port_sets.values().filter(|p| p.members.contains(&name)) {
+                notify_poke(pset.notify_fd);
+            }
+        }
+    }
+
+    /// The send rights in queued messages, and whether the receive right is in one, for each port.
+    fn on_the_way(&self) -> HashMap<u64, (u64, bool)> {
+        let mut all: HashMap<u64, (u64, bool)> = HashMap::default();
+        for m in self.ports.values().flat_map(|p| p.queue.iter()) {
+            let holds = m.local_reply.iter().chain(m.port_descs.iter().map(|(_, h)| h)).chain(m.ool_port_descs.iter().flat_map(|(_, hs)| hs.iter()));
+            for h in holds {
+                let of = all.entry(h.port_id).or_default();
+                match h.kind {
+                    RightKind::Send => of.0 += 1,
+                    RightKind::Recv => of.1 = true,
+                    RightKind::SendOnce => {}
+                }
+            }
+        }
+        all
+    }
+
+    /// A right that is moved by sending to it is the sender's no more.
+    fn use_up(&mut self, task_id: u32, name: u32, how: u32) {
+        let Some(t) = self.tasks.get_mut(&task_id) else { return };
+        let Some(e) = t.names.get_mut(&name) else { return };
+        match how {
+            MACH_MSG_TYPE_MOVE_SEND => e.send_refs = e.send_refs.saturating_sub(1),
+            MACH_MSG_TYPE_MOVE_SEND_ONCE => e.send_once_refs = e.send_once_refs.saturating_sub(1),
+            _ => return,
+        }
+        if !e.recv && e.send_refs == 0 && e.send_once_refs == 0 {
+            let port = e.port_id;
+            t.names.remove(&name);
+            self.gc_port(port);
+        }
+    }
+
     /// Holders of the receive right: a task, or a message carrying it.
-    fn has_receiver(&self, port_id: u64) -> bool {
+    fn has_receiver(&self, port_id: u64, on_the_way: &HashMap<u64, (u64, bool)>) -> bool {
         // Kernel objects (memory entries, fileports) have no receive right and never die.
-        if self.ports.get(&port_id).is_some_and(|p| p.mem_entry.is_some() || p.file_fd.is_some()) {
-            return true;
-        }
-        if self.services.values().any(|&p| p == port_id) {
-            return true;
-        }
-        if self.tasks.values().any(|t| t.names.values().any(|e| e.port_id == port_id && e.recv)) {
-            return true;
-        }
-        self.ports.values().any(|p| {
-            p.queue.iter().any(|m| {
-                m.local_reply.is_some_and(|h| h.port_id == port_id && h.kind == RightKind::Recv)
-                    || m.port_descs.iter().any(|(_, h)| h.port_id == port_id && h.kind == RightKind::Recv)
-            })
-        })
+        self.ports.get(&port_id).is_some_and(|p| p.mem_entry.is_some() || p.file_fd.is_some())
+            || self.tasks.values().any(|t| t.names.for_port(port_id).is_some_and(|(_, e)| e.recv))
+            || on_the_way.get(&port_id).is_some_and(|w| w.1)
+            || self.services.values().any(|&p| p == port_id)
     }
 
     /// Send rights to `port_id` held by tasks or carried by queued messages.
-    fn sender_count(&self, port_id: u64) -> u64 {
-        let held: u64 = self
-            .tasks
-            .values()
-            .flat_map(|t| t.names.values())
-            .filter(|e| e.port_id == port_id)
-            .map(|e| e.send_refs as u64)
-            .sum();
-        let in_flight: u64 = self
-            .ports
-            .values()
-            .flat_map(|p| p.queue.iter())
-            .map(|m| {
-                let one = |h: &PortHold| u64::from(h.port_id == port_id && h.kind == RightKind::Send);
-                m.local_reply.as_ref().map_or(0, one)
-                    + m.port_descs.iter().map(|(_, h)| one(h)).sum::<u64>()
-                    + m.ool_port_descs.iter().flat_map(|(_, hs)| hs.iter()).map(one).sum::<u64>()
-            })
-            .sum();
-        held + in_flight
+    fn sender_count(&self, port_id: u64, on_the_way: &HashMap<u64, (u64, bool)>) -> u64 {
+        let held: u64 = self.tasks.values().filter_map(|t| t.names.for_port(port_id)).map(|(_, e)| u64::from(e.send_refs)).sum();
+        held + on_the_way.get(&port_id).map_or(0, |w| w.0)
     }
 
     /// A kernel notification message (`mach_msg_header_t` + `NDR_record_t` + one 32-bit
@@ -917,7 +952,7 @@ impl BrokerState {
     }
 
     fn notify_send_once_dropped(&mut self, port_id: u64, count: u32) {
-        if count == 0 || !self.has_receiver(port_id) {
+        if count == 0 || !self.has_receiver(port_id, &self.on_the_way()) {
             return;
         }
         for _ in 0..count {
@@ -940,8 +975,10 @@ impl BrokerState {
                 .filter(|(_, p)| !p.dead && (p.no_senders.is_some() || !p.dead_name_reqs.is_empty() || (full && !p.queue.is_empty())))
                 .map(|(&id, _)| id)
                 .collect();
+            // Rights only go away below, and then all is looked at again.
+            let on_the_way = if ids.is_empty() { HashMap::default() } else { self.on_the_way() };
             for id in ids {
-                if !self.has_receiver(id) {
+                if !self.has_receiver(id, &on_the_way) {
                     changed = true;
                     let (reqs, queue) = {
                         let p = self.ports.get_mut(&id).unwrap();
@@ -982,7 +1019,7 @@ impl BrokerState {
                 }
                 if let Some((notify, sync)) = self.ports.get(&id).and_then(|p| p.no_senders) {
                     let mscount = self.ports.get(&id).map_or(0, |p| p.mscount);
-                    if self.sender_count(id) == 0 && mscount >= sync {
+                    if self.sender_count(id, &on_the_way) == 0 && mscount >= sync {
                         if let Some(p) = self.ports.get_mut(&id) {
                             p.no_senders = None;
                         }
@@ -1070,7 +1107,18 @@ impl BrokerState {
     fn handle_rpc(&mut self, task_id: u32, req: &[u8], in_fds: Vec<c_int>) -> (Vec<u8>, Vec<c_int>) {
         let op = req.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let out = self.handle_rpc_op(task_id, req, in_fds);
-        self.process_notifications(matches!(op, OP_MOD_REFS | OP_DESTROY | OP_DESTRUCT | OP_DEALLOC));
+        // Only what can take a right away is followed by a look at who waits for that.
+        let status = rd_u32(&out.0, 0).unwrap_or(0) as i32;
+        let look = match op {
+            OP_SEND => status != MACH_MSG_SUCCESS || req.get(10..14).is_some_and(|b| u32::from(b[0] & 0x1f) == MACH_MSG_TYPE_MOVE_SEND),
+            OP_RECV => status == MACH_RCV_TOO_LARGE,
+            OP_ALLOC | OP_CONSTRUCT | OP_SET_QLIMIT | OP_INSERT_MEMBER | OP_EXTRACT_MEMBER | OP_MOVE_MEMBER | OP_INSERT_RIGHT | OP_GET_REFS | OP_PORT_TYPE | OP_PEEK
+            | OP_PEEK_READY | OP_REGISTER | OP_CHECK_IN | OP_LOOK_UP | OP_MAKE_MEMORY_ENTRY | OP_GET_MEMORY_ENTRY | OP_MAKE_FILEPORT | OP_GET_FILEPORT => false,
+            _ => true,
+        };
+        if look {
+            self.process_notifications(matches!(op, OP_MOD_REFS | OP_DESTROY | OP_DESTRUCT | OP_DEALLOC));
+        }
         out
     }
 
@@ -1708,20 +1756,8 @@ impl BrokerState {
                             sender_gid,
                         });
                         notify_poke(port.notify_fd);
-                        // Also wake every port set in any receiver task that contains this port!
-                        for task in self.tasks.values() {
-                            if let Some((&local_name, _)) = task
-                                .names
-                                .iter()
-                                .find(|(_, e)| e.port_id == dest_pid && e.recv)
-                            {
-                                for pset in task.port_sets.values() {
-                                    if pset.members.contains(&local_name) {
-                                        notify_poke(pset.notify_fd);
-                                    }
-                                }
-                            }
-                        }
+                        self.wake_sets_of(dest_pid);
+                        self.use_up(task_id, remote_name, bits & 0x1f);
                         resp.extend_from_slice(&MACH_MSG_SUCCESS.to_le_bytes());
                     }
                 } else {
@@ -2304,6 +2340,11 @@ fn spawn_broker_listener(listen_fd: c_int) {
     });
 }
 
+/// The folder where the programs of this person find each other.
+pub fn meeting_place() -> PathBuf {
+    default_runtime_dir()
+}
+
 pub(crate) fn default_runtime_dir() -> PathBuf {
     if let Ok(d) = std::env::var("OBUNTU_MAC_IPC_RUNTIME_DIR") {
         if !d.is_empty() {
@@ -2394,8 +2435,30 @@ fn report_broker_failure(why: &str) {
     }
 }
 
-/// The thread currently inside a broker RPC (for `OBUNTU_MAC_TRACE_BROKER_WAIT`).
-static RPC_HOLDER: Mutex<String> = Mutex::new(String::new());
+/// `OBUNTU_MAC_TRACE_BROKER`: which thread asked the broker for what, every five seconds.
+fn tally(req: &[u8]) {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("OBUNTU_MAC_TRACE_BROKER").is_some());
+    if !*ON {
+        return;
+    }
+    static SEEN: Mutex<(Option<Instant>, BTreeMap<(String, u16), u32>)> = Mutex::new((None, BTreeMap::new()));
+    let op = req.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    let mut name = [0u8; 16];
+    extern "C" {
+        fn prctl(option: c_int, value: u64, a3: u64, a4: u64, a5: u64) -> c_int;
+    }
+    unsafe { prctl(16, name.as_mut_ptr() as u64, 0, 0, 0) };
+    let name = String::from_utf8_lossy(&name).trim_end_matches('\0').to_owned();
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *seen.1.entry((name, op)).or_default() += 1;
+    if seen.0.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) {
+        let mut all: Vec<_> = std::mem::take(&mut seen.1).into_iter().collect();
+        all.sort_by_key(|e| std::cmp::Reverse(e.1));
+        let text: Vec<_> = all.iter().take(8).map(|((n, op), c)| format!("{n}:{op}={c}")).collect();
+        eprintln!("[broker {}] {}", std::process::id(), text.join(" "));
+        seen.0 = None;
+    }
+}
 
 // --- Client Handle ---
 
@@ -2431,39 +2494,14 @@ impl BrokerClient {
                 pid: std::process::id(),
                 sock: FrameSock::new(fd),
             }),
-            evfds: Mutex::new(HashMap::new()),
+            evfds: Mutex::new(HashMap::default()),
         })
     }
 
     fn rpc(&self, req: &[u8], fds: &[c_int]) -> Option<(Vec<u8>, Vec<c_int>)> {
-        let mut c = match self.conn.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let started = Instant::now();
-                let mut reported = false;
-                loop {
-                    match self.conn.try_lock() {
-                        Ok(g) => break g,
-                        Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-                        Err(std::sync::TryLockError::WouldBlock) => {
-                            if !reported && started.elapsed() > Duration::from_secs(5) && std::env::var_os("OBUNTU_MAC_TRACE_BROKER_WAIT").is_some() {
-                                reported = true;
-                                let holder = RPC_HOLDER.lock().map(|h| h.clone()).unwrap_or_default();
-                                eprintln!("[mach-broker] {} waiting >5s for the broker connection held by {holder}", std::thread::current().name().unwrap_or("?"));
-                            }
-                            std::thread::sleep(Duration::from_micros(200));
-                        }
-                    }
-                }
-            }
-        };
-        if std::env::var_os("OBUNTU_MAC_TRACE_BROKER_WAIT").is_some() {
-            if let Ok(mut h) = RPC_HOLDER.lock() {
-                let op = req.get(0..2).map(|b| u16::from_le_bytes([b[0], b[1]])).unwrap_or(0);
-                *h = format!("thread {:?} op {op}", std::thread::current().name());
-            }
-        }
+        tally(req);
+        // Waiting sleeps in the kernel until the connection is free.
+        let mut c = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cur_pid = std::process::id();
         if c.pid != cur_pid {
             // Process was forked: never interleave RPCs on the parent's broker socket!
@@ -2913,9 +2951,11 @@ impl BrokerClient {
         let mut ool_fds: Vec<c_int> = Vec::new();
         let mut ool_deallocs: Vec<(u64, u32)> = Vec::new();
         let mut ool_ports: Vec<(usize, u8, Vec<u32>)> = Vec::new();
+        let mut given_away: Vec<u32> = Vec::new();
 
         for d in descs {
             match d {
+                RawDesc::Port { name, disp, .. } if disp == MACH_MSG_TYPE_MOVE_RECEIVE => given_away.push(name),
                 RawDesc::Port { .. } => {}
                 RawDesc::Ool { at, addr, size, dealloc } => {
                     match copy_to_memfd(addr, size) {
@@ -2973,6 +3013,11 @@ impl BrokerClient {
         } else {
             MACH_SEND_INVALID_DEST
         };
+        // What comes for a port that is given away is told to its new owner.
+        let signs: Vec<(u32, c_int)> = {
+            let mut all = self.evfds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            given_away.into_iter().filter_map(|n| Some((n, all.remove(&n)?))).collect()
+        };
         let rc = self
             .rpc(&req, &ool_fds)
             .and_then(|(resp, _)| WireR::new(&resp).i32())
@@ -2980,6 +3025,13 @@ impl BrokerClient {
         for fd in ool_fds {
             if fd >= 0 {
                 unsafe { close(fd); }
+            }
+        }
+        for (name, fd) in signs {
+            if rc == MACH_MSG_SUCCESS {
+                unsafe { close(fd); }
+            } else {
+                self.store_evfd(name, fd);
             }
         }
         if rc == MACH_MSG_SUCCESS {
@@ -3006,6 +3058,17 @@ impl BrokerClient {
         req.push(rcv_large);
 
         loop {
+            // The port's own sign tells whether something waits; only then the broker is asked for it.
+            if let Some(fd) = self.port_evfd(rcv_name) {
+                let left = deadline.map_or(-1, |d| {
+                    let left = d.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000);
+                    left.min(i32::MAX as u128) as c_int
+                });
+                let mut one = PollFd { fd, events: POLLIN, revents: 0 };
+                if unsafe { poll(&mut one, 1, left) } == 0 {
+                    return MACH_RCV_TIMED_OUT;
+                }
+            }
             let Some((resp, in_fds)) = self.rpc(&req, &[]) else {
                 // Broker socket closed/EOF (e.g., parent shutting down): treat timed receive as
                 // timed out rather than MACH_RCV_INVALID_NAME so Chromium WaitableEvent doesn't CHECK-abort.
@@ -3017,25 +3080,10 @@ impl BrokerClient {
                 for fd in in_fds {
                     if fd >= 0 { unsafe { close(fd); } }
                 }
-                let wait_ms: c_int = if let Some(dl) = deadline {
-                    let now = Instant::now();
-                    if now >= dl {
-                        return MACH_RCV_TIMED_OUT;
-                    }
-                    ((dl - now).as_millis().max(1)).min(i32::MAX as u128) as c_int
-                } else {
-                    -1
-                };
-                if wait_ms == 0 {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
                     return MACH_RCV_TIMED_OUT;
                 }
-                if let Some(evfd) = self.port_evfd(rcv_name) {
-                    let mut pfd = PollFd { fd: evfd, events: POLLIN, revents: 0 };
-                    let pr = unsafe { poll(&mut pfd, 1, wait_ms) };
-                    if pr == 0 {
-                        return MACH_RCV_TIMED_OUT;
-                    }
-                } else {
+                if self.port_evfd(rcv_name).is_none() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 continue;
@@ -3179,6 +3227,12 @@ impl BrokerClient {
     /// consuming it. Returns the ready local port name (`rcv_name` or member name), or `0`
     /// if empty (clearing stale eventfd state on the broker).
     pub fn peek_ready_port(&self, rcv_name: u32) -> u32 {
+        if let Some(fd) = self.port_evfd(rcv_name) {
+            let mut one = PollFd { fd, events: POLLIN, revents: 0 };
+            if unsafe { poll(&mut one, 1, 0) } == 0 {
+                return 0;
+            }
+        }
         let mut req = Vec::with_capacity(6);
         req.extend_from_slice(&OP_PEEK_READY.to_le_bytes());
         req.extend_from_slice(&rcv_name.to_le_bytes());
@@ -3271,6 +3325,31 @@ mod notification_tests {
         req.extend_from_slice(&0u32.to_le_bytes());
         let (resp, _) = st.handle_rpc(a, &req, Vec::new());
         assert_eq!(WireR::new(&resp).i32().unwrap(), MACH_SEND_INVALID_DEST);
+    }
+
+    #[test]
+    fn a_right_that_is_moved_by_sending_is_used_up() {
+        let mut st = BrokerState::new();
+        let (waiter, holder) = (st.create_task(20, 0, 0), st.create_task(21, 0, 0));
+        let (port, _) = st.create_port();
+        st.tasks.get_mut(&waiter).unwrap().grant(port, RightKind::Recv);
+        let once = st.tasks.get_mut(&holder).unwrap().grant(port, RightKind::SendOnce);
+        let mut msg = vec![0u8; 24];
+        wr_u32(&mut msg, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
+        wr_u32(&mut msg, 4, 24);
+        wr_u32(&mut msg, 8, once);
+        let mut req = Vec::new();
+        req.extend_from_slice(&OP_SEND.to_le_bytes());
+        req.extend_from_slice(&0u32.to_le_bytes());
+        req.extend_from_slice(&24u32.to_le_bytes());
+        req.extend_from_slice(&msg);
+        req.extend_from_slice(&[0; 8]);
+        let send = |st: &mut BrokerState| WireR::new(&st.handle_rpc(holder, &req, Vec::new()).0).i32().unwrap();
+        assert_eq!(send(&mut st), MACH_MSG_SUCCESS);
+        assert!(st.tasks[&holder].names.is_empty() && st.tasks[&holder].names.of_port.is_empty());
+        assert_eq!(send(&mut st), MACH_SEND_INVALID_DEST, "it can answer only once");
+        st.remove_task(holder);
+        assert_eq!(st.ports[&port].queue.len(), 1, "a used right is not told of as dropped");
     }
 
     #[test]

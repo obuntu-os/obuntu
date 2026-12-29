@@ -256,9 +256,10 @@ fn call(c: &mut Arm64Context, f: usize, shape: Option<&str>, swift: bool) {
                 }
                 b'Q' => to.wholes(&from.wholes::<2>()),
                 b'L' => {
-                    let words = large(&mut letters) / 8;
-                    let at = from.whole(8) as *const u64;
-                    to.stack.extend((0..words).map(|i| unsafe { at.add(i).read() }));
+                    let size = large(&mut letters);
+                    let mut words = vec![0u64; size.div_ceil(8)];
+                    unsafe { std::ptr::copy_nonoverlapping(from.whole(8) as *const u8, words.as_mut_ptr().cast(), size) };
+                    to.stack.extend(words);
                 }
                 _ => to.wholes(&[from.whole(8)]),
             }
@@ -450,6 +451,7 @@ mod tests {
         assert_eq!(shape_of("setFrame:"), Some("vpp4"));
         assert_eq!(shape_of("_CGContextFillRect"), Some("vp4"));
         assert_eq!(shape_of("_CATransform3DConcat"), Some("L128L128L128"));
+        assert_eq!(shape_of("decimalNumberWithDecimal:"), Some("pppL020"));
         assert_eq!(shape_of("setTitle:"), None);
     }
 }

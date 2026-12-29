@@ -412,6 +412,9 @@ fn press(n: u32, right: bool, at: (f64, f64)) {
         let mask = load_or(item, "mask", 1 << LEFT_UP | 1 << 1);
         let action = get(b, "action");
         if action.is_null() || mask & (1 << kind | 1 << (kind - 1)) == 0 {
+            if std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some() {
+                eprintln!("[input] the item on the bar has no use for a press: action {action:p}, kinds {mask:#x}, title {:?}", string(get(b, "title")));
+            }
             return;
         }
         send(send(class("NSApplication"), "sharedApplication", &[]), "sendAction:to:from:", &[action as usize, get(b, "target") as usize, b as usize]);
@@ -533,7 +536,7 @@ fn offer(n: u32) {
 
 // ---------------------------------------------------------------- What apps call
 
-extern "C" fn new_item(bar: Id, _: Sel, length: f64) -> Id {
+extern "C-unwind" fn new_item(bar: Id, _: Sel, length: f64) -> Id {
     static LAST: AtomicU32 = AtomicU32::new(0);
     let n = LAST.fetch_add(1, Ordering::Relaxed) + 1;
     let item = objc_autorelease(get(class("NSStatusItem"), "new"));
@@ -568,24 +571,24 @@ fn end(item: Id) {
         o.bus.iter().for_each(|b| b.end());
     }
 }
-extern "C" fn remove(_: Id, _: Sel, item: Id) {
+extern "C-unwind" fn remove(_: Id, _: Sel, item: Id) {
     if is_a(item, "NSStatusItem") {
         end(item);
     }
 }
-extern "C" fn gone(this: Id, _: Sel) {
+extern "C-unwind" fn gone(this: Id, _: Sel) {
     end(this);
 }
-extern "C" fn thickness(_: Id, _: Sel) -> f64 {
+extern "C-unwind" fn thickness(_: Id, _: Sel) -> f64 {
     HEIGHT
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 /// Each setter does as it did, and has the bar told.
 macro_rules! tells {
     ($name:ident, $key:literal, $kind:expr) => {
-        extern "C" fn $name(this: Id, _: Sel, v: u64) {
+        extern "C-unwind" fn $name(this: Id, _: Sel, v: u64) {
             store(this, $key, $kind, v);
             changed(this);
         }
@@ -593,36 +596,36 @@ macro_rules! tells {
 }
 tells!(set_menu, "menu", Kind::Strong);
 tells!(set_view, "view", Kind::Strong);
-extern "C" fn set_visible(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn set_visible(this: Id, _: Sel, yes: bool) {
     store(this, "visible", Kind::Int, yes as u64);
     changed(this);
 }
-extern "C" fn is_visible(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_visible(this: Id, _: Sel) -> bool {
     load_or(this, "visible", 1) != 0
 }
-extern "C" fn set_length(this: Id, _: Sel, l: f64) {
+extern "C-unwind" fn set_length(this: Id, _: Sel, l: f64) {
     store(this, "length", Kind::Real, l.to_bits());
     changed(this);
 }
-extern "C" fn length(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn length(this: Id, _: Sel) -> f64 {
     f64::from_bits(load(this, "length"))
 }
-extern "C" fn pop_up(this: Id, _: Sel, menu: Id) {
+extern "C-unwind" fn pop_up(this: Id, _: Sel, menu: Id) {
     // The bar opens the menus of its items, so this one is its own from here on.
     set_menu(this, std::ptr::null(), menu as u64);
 }
-extern "C" fn send_on(this: Id, _: Sel, mask: usize) -> usize {
+extern "C-unwind" fn send_on(this: Id, _: Sel, mask: usize) -> usize {
     store(this, "mask", Kind::Int, mask as u64 & 0xffff_ffff);
     0
 }
 /// The older ways, which are the button's.
 macro_rules! buttons {
     ($($name:ident $get:ident $key:literal $set:literal)*) => {
-        $(extern "C" fn $name(this: Id, _: Sel, v: usize) {
+        $(extern "C-unwind" fn $name(this: Id, _: Sel, v: usize) {
             send(button(this), $set, &[v]);
             changed(this);
         }
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             get(button(this), $key)
         })*
     };
@@ -636,15 +639,15 @@ buttons! {
     set_target target "target" "setTarget:"
     set_action action "action" "setAction:"
 }
-extern "C" fn set_enabled(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn set_enabled(this: Id, _: Sel, yes: bool) {
     send(button(this), "setEnabled:", &[yes as usize]);
     changed(this);
 }
-extern "C" fn is_enabled(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_enabled(this: Id, _: Sel) -> bool {
     self::yes(button(this), "isEnabled")
 }
 /// Does what every button does, and then has the bar told.
-extern "C" fn button_changed(this: Id, sel: Sel, v: u64) {
+extern "C-unwind" fn button_changed(this: Id, sel: Sel, v: u64) {
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(class("NSButton") as _, sel) as usize;
     obuntu_abi_darwin::guest_call::call_c(f, &[this as u64, sel as u64, v]);
     let item = load(this, "statusItem") as Id;
@@ -653,7 +656,7 @@ extern "C" fn button_changed(this: Id, sel: Sel, v: u64) {
     }
 }
 /// The older function that asks which mouse buttons mean something.
-extern "C" fn button_send_on(this: Id, _: Sel, mask: usize) -> isize {
+extern "C-unwind" fn button_send_on(this: Id, _: Sel, mask: usize) -> isize {
     const USUAL: u64 = 1 << 2 | 1 << 1;
     let item = load(this, "statusItem") as Id;
     if item.is_null() {
@@ -681,6 +684,17 @@ fn mark(words: &str) {
 pub fn register(syms: &mut HashMap<&'static str, usize>) {
     obuntu_bridge_appkit::init_appkit_classes();
     obuntu_bridge_appkit::effects::set_marker(mark);
+    obuntu_bridge_appkit::input::set_press_item(|| {
+        let mut known: Vec<(u32, Held)> = all().iter().filter(|o| o.1.shown.visible).map(|(&n, o)| (n, o.item.held())).collect();
+        known.sort_unstable_by_key(|k| k.0);
+        // An app may have one that it does not use.
+        let used = |i: Id| !i.is_null() && (!get(button(i), "action").is_null() || load(i, "menu") != 0);
+        eprintln!("[input] {} items on the bar, {} in use", known.len(), known.iter().filter(|k| used(k.1.get())).count());
+        match known.iter().find(|k| used(k.1.get())).map(|k| k.0) {
+            Some(n) => press(n, false, (1000.0, 12.0)),
+            None => eprintln!("[input] the app has nothing on the bar"),
+        }
+    });
     let bar = class("NSStatusBar") as *mut _;
     for (s, f) in [("statusItemWithLength:", new_item as P), ("removeStatusItem:", remove as P), ("thickness", thickness as P), ("isVertical", no as P)] {
         override_method(bar, s, f);

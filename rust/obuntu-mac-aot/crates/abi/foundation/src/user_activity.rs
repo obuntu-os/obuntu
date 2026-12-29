@@ -20,13 +20,13 @@ fn send(obj: *mut c_void, sel: &str, a: usize) -> *mut c_void {
     objc_msgSend(obj, intern_sel(sel), a, 0, 0, 0) as *mut c_void
 }
 
-extern "C" fn ua_init_with_type(obj: *mut c_void, _: *const c_char, ty: usize) -> *mut c_void {
+extern "C-unwind" fn ua_init_with_type(obj: *mut c_void, _: *const c_char, ty: usize) -> *mut c_void {
     store(obj, "activityType", Kind::Copy, ty as u64);
     obj
 }
 
 /// `-init` takes the first type the app declares in `NSUserActivityTypes`.
-extern "C" fn ua_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ua_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     let bundle_cls = get_class("NSBundle");
     if !bundle_cls.is_null() {
         let main = send(bundle_cls as *mut c_void, "mainBundle", 0);
@@ -43,7 +43,7 @@ extern "C" fn ua_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     obj
 }
 
-extern "C" fn ua_add_user_info(obj: *mut c_void, _: *const c_char, dict: usize) {
+extern "C-unwind" fn ua_add_user_info(obj: *mut c_void, _: *const c_char, dict: usize) {
     if dict == 0 {
         return;
     }
@@ -58,7 +58,7 @@ extern "C" fn ua_add_user_info(obj: *mut c_void, _: *const c_char, dict: usize) 
     objc_release(merged);
 }
 
-extern "C" fn ua_become_current(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn ua_become_current(obj: *mut c_void, _: *const c_char) {
     if load(obj, "invalidated") != 0 {
         return;
     }
@@ -69,13 +69,13 @@ extern "C" fn ua_become_current(obj: *mut c_void, _: *const c_char) {
     }
 }
 
-extern "C" fn ua_resign_current(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn ua_resign_current(obj: *mut c_void, _: *const c_char) {
     if CURRENT.compare_exchange(obj as usize, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         objc_release(obj);
     }
 }
 
-extern "C" fn ua_invalidate(obj: *mut c_void, sel: *const c_char) {
+extern "C-unwind" fn ua_invalidate(obj: *mut c_void, sel: *const c_char) {
     ua_resign_current(obj, sel);
     store(obj, "invalidated", Kind::Int, 1);
 }

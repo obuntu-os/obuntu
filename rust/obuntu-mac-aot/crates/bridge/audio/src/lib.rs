@@ -19,6 +19,7 @@ pub mod pod;
 pub mod pw;
 pub mod queue;
 pub mod services;
+pub mod taps;
 pub mod types;
 pub mod unit;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     file::register_symbols(syms);
     queue::register_symbols(syms);
     services::register_symbols(syms);
+    taps::register_symbols(syms);
     midi::register_symbols(syms);
     syms.insert("_AudioGetCurrentHostTime", obuntu_abi_darwin::mach_ipc::mach_absolute_time as *const () as usize);
     syms.insert("_AudioConvertHostTimeToNanos", host_time_to_nanos as *const () as usize);

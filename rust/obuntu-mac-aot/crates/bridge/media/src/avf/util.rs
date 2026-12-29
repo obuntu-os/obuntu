@@ -26,7 +26,7 @@ pub type Imp = *const ();
 /// Drops the state every [`States`] table keeps for an object.
 static CLEANERS: Mutex<Vec<fn(u64)>> = Mutex::new(Vec::new());
 
-extern "C" fn dealloc(this: u64, sel: *const c_char) {
+extern "C-unwind" fn dealloc(this: u64, sel: *const c_char) {
     let cleaners = lock(&CLEANERS).clone();
     for clean in cleaners {
         clean(this);

@@ -23,16 +23,16 @@ pub fn define_types() {
     obuntu_abi_swift::combine::set_published_change_observer(crate::host::invalidate_all);
 }
 
-fn objects() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize), usize>> {
-    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize), usize>>> = OnceLock::new();
+fn objects() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize, usize), usize>> {
+    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize, usize), usize>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Gives the `StateObject` at `ptr` its persistent object for this view position.
-pub fn link_state_object(host: u64, path: &[u32], offset: usize, ptr: usize) {
+pub fn link_state_object(host: u64, path: &[u32], owner_meta: usize, offset: usize, ptr: usize) {
     let words = ptr as *mut u64;
     let tag = unsafe { *(ptr as *const u8).add(16) };
-    let key = (host, path.to_vec(), offset);
+    let key = (host, path.to_vec(), owner_meta, offset);
     let existing = objects().lock().unwrap().get(&key).copied();
     let obj = match existing {
         Some(o) => o,

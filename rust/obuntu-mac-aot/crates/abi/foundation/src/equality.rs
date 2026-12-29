@@ -30,7 +30,7 @@ fn text_of(object: *const c_void, selector: &str) -> String {
 /// `isEqual:` of a class that has a method to compare with its own kind.
 macro_rules! equal_by {
     ($name:ident, $class:literal, $selector:literal) => {
-        extern "C" fn $name(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
+        extern "C-unwind" fn $name(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
             this == other || is_a(other, $class) && send(this, $selector, other) as usize & 0xff != 0
         }
     };
@@ -40,11 +40,11 @@ equal_by!(dictionary_equal, "NSDictionary", "isEqualToDictionary:");
 equal_by!(set_equal, "NSSet", "isEqualToSet:");
 equal_by!(date_equal, "NSDate", "isEqualToDate:");
 
-extern "C" fn set_equal_set(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn set_equal_set(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
     let (a, b) = (members(this), members(other));
     a.len() == b.len() && a.iter().all(|&m| crate::support::asks(other as *mut c_void, "containsObject:", &[m as usize]))
 }
-extern "C" fn url_equal(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn url_equal(this: *const c_void, _: *const c_char, other: *const c_void) -> bool {
     this == other || is_a(other, "NSURL") && text_of(this, "absoluteString") == text_of(other, "absoluteString")
 }
 fn members(set: *const c_void) -> Vec<*mut c_void> {
@@ -53,26 +53,26 @@ fn members(set: *const c_void) -> Vec<*mut c_void> {
 
 /// Collections that are equal have as many members; those of members that change must not
 /// matter, so nothing else goes in.
-extern "C" fn collection_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn collection_hash(this: *const c_void, _: *const c_char) -> usize {
     send(this, "count", std::ptr::null()) as usize
 }
-extern "C" fn url_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn url_hash(this: *const c_void, _: *const c_char) -> usize {
     hash_of(text_of(this, "absoluteString"))
 }
-extern "C" fn date_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn date_hash(this: *const c_void, _: *const c_char) -> usize {
     let seconds = crate::url_date::nsdate_time_interval_since_ref(this).unwrap_or_default();
     // 0 and -0 are the same time.
     hash_of((seconds + 0.0).to_bits())
 }
-extern "C" fn uuid_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn uuid_hash(this: *const c_void, _: *const c_char) -> usize {
     hash_of(text_of(this, "UUIDString"))
 }
-extern "C" fn data_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn data_hash(this: *const c_void, _: *const c_char) -> usize {
     let bytes = nsdata_to_vec(this).unwrap_or_default();
     hash_of(&bytes[..bytes.len().min(80)])
 }
 /// Numbers that are equal hash alike whatever type they were made from.
-extern "C" fn number_hash(this: *const c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn number_hash(this: *const c_void, _: *const c_char) -> usize {
     match nsnumber_to_val(this) {
         Some(NumberVal::Int(v)) => hash_of(v as i128),
         Some(NumberVal::UInt(v)) => hash_of(v as i128),
@@ -133,16 +133,16 @@ fn collection(object: *const c_void, depth: usize) -> Option<String> {
     Some(format!("{{\n{}{outer}}}", lines.concat()))
 }
 
-extern "C" fn collection_description(this: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn collection_description(this: *const c_void, _: *const c_char) -> *mut c_void {
     new_text(&collection(this, 0).unwrap_or_default())
 }
-extern "C" fn url_description(this: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn url_description(this: *const c_void, _: *const c_char) -> *mut c_void {
     new_text(&text_of(this, "absoluteString"))
 }
-extern "C" fn uuid_description(this: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uuid_description(this: *const c_void, _: *const c_char) -> *mut c_void {
     new_text(&text_of(this, "UUIDString"))
 }
-extern "C" fn data_description(this: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn data_description(this: *const c_void, _: *const c_char) -> *mut c_void {
     let bytes = nsdata_to_vec(this).unwrap_or_default();
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let text = match bytes.len() {
@@ -152,7 +152,7 @@ extern "C" fn data_description(this: *const c_void, _: *const c_char) -> *mut c_
     new_text(&format!("{{length = {}, bytes = 0x{text}}}", bytes.len()))
 }
 /// The time in UTC: `2026-12-22 09:30:00 +0000`.
-extern "C" fn date_description(this: *const c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn date_description(this: *const c_void, _: *const c_char) -> *mut c_void {
     let seconds = crate::url_date::nsdate_to_unix_secs(this).unwrap_or_default().floor() as i64;
     let (days, time) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
     // Days since 1 March of year 0, in 400-year eras (Howard Hinnant's algorithm).

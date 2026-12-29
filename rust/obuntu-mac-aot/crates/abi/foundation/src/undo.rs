@@ -84,10 +84,16 @@ struct Manager {
     disabled: usize,
     levels: usize,
     not_by_event: bool,
+    /// How many steps were made by work, not by undoing or redoing.
+    made: usize,
     modes: Held,
 }
 fn state<R>(this: Id, f: impl FnOnce(&mut Manager) -> R) -> R {
     with::<Manager, _>(this, f)
+}
+/// How many steps of work an undo manager has taken in.
+pub fn steps_made(this: Id) -> usize {
+    state(this, |m| m.made)
 }
 fn note(this: Id, what: &str) {
     notify(&format!("NSUndoManager{what}Notification"), this, NIL);
@@ -112,6 +118,7 @@ fn close(this: Id) {
             outer.actions.push(Action::Group(g));
             return Vec::new();
         }
+        m.made += (m.doing == Doing::Work) as usize;
         let list = if m.doing == Doing::Undo { &mut m.redo } else { &mut m.undo };
         list.push(g);
         let extra = if m.levels == 0 { 0 } else { list.len().saturating_sub(m.levels) };
@@ -119,7 +126,7 @@ fn close(this: Id) {
     });
     note(this, "DidCloseUndoGroup");
 }
-extern "C" fn u_open(this: Id, _: Sel) {
+extern "C-unwind" fn u_open(this: Id, _: Sel) {
     open(this);
 }
 extern "C-unwind" fn u_close(this: Id, _: Sel) {
@@ -130,7 +137,7 @@ extern "C-unwind" fn u_close(this: Id, _: Sel) {
     close(this);
 }
 /// Ends the group that was opened for this turn of the run loop.
-extern "C" fn u_close_event(this: Id, _: Sel) {
+extern "C-unwind" fn u_close_event(this: Id, _: Sel) {
     if state(this, |m| m.open.len() == 1 && m.doing == Doing::Work) {
         close(this);
     }
@@ -172,10 +179,10 @@ pub fn register_undo(manager: *mut c_void, target: *mut c_void, run: Arc<dyn Fn(
 /// Takes messages in place of an object, for the manager to send it later.
 #[derive(Default)]
 struct Recorder(Held, Held);
-extern "C" fn u_prepare(this: Id, _: Sel, target: Id) -> Id {
+extern "C-unwind" fn u_prepare(this: Id, _: Sel, target: Id) -> Id {
     make(class("NSUndoManagerProxy"), Recorder(Held::new(this), Held::new(target)))
 }
-extern "C" fn r_signature(this: Id, _: Sel, selector: Sel) -> Id {
+extern "C-unwind" fn r_signature(this: Id, _: Sel, selector: Sel) -> Id {
     let target = with::<Recorder, _>(this, |r| r.1.clone());
     send(target.get(), "methodSignatureForSelector:", &[selector as usize])
 }
@@ -238,23 +245,23 @@ extern "C-unwind" fn u_undo(this: Id, _: Sel) {
 extern "C-unwind" fn u_redo(this: Id, _: Sel) {
     go(this, Doing::Redo);
 }
-extern "C" fn u_can_undo(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_can_undo(this: Id, _: Sel) -> bool {
     state(this, |m| !m.undo.is_empty() || m.open.iter().any(|g| !g.actions.is_empty()))
 }
-extern "C" fn u_can_redo(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_can_redo(this: Id, _: Sel) -> bool {
     note(this, "Checkpoint");
     state(this, |m| !m.redo.is_empty())
 }
-extern "C" fn u_undoing(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_undoing(this: Id, _: Sel) -> bool {
     state(this, |m| m.doing == Doing::Undo)
 }
-extern "C" fn u_redoing(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_redoing(this: Id, _: Sel) -> bool {
     state(this, |m| m.doing == Doing::Redo)
 }
-extern "C" fn u_level(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn u_level(this: Id, _: Sel) -> isize {
     state(this, |m| m.open.len() as isize)
 }
-extern "C" fn u_disable(this: Id, _: Sel) {
+extern "C-unwind" fn u_disable(this: Id, _: Sel) {
     state(this, |m| m.disabled += 1);
 }
 extern "C-unwind" fn u_enable(this: Id, _: Sel) {
@@ -262,19 +269,19 @@ extern "C-unwind" fn u_enable(this: Id, _: Sel) {
         crate::extras::raise("NSInternalInconsistencyException", "enableUndoRegistration without a matching disable");
     }
 }
-extern "C" fn u_enabled(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_enabled(this: Id, _: Sel) -> bool {
     state(this, |m| m.disabled == 0)
 }
-extern "C" fn u_by_event(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_by_event(this: Id, _: Sel) -> bool {
     state(this, |m| !m.not_by_event)
 }
-extern "C" fn u_set_by_event(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn u_set_by_event(this: Id, _: Sel, on: bool) {
     state(this, |m| m.not_by_event = !on);
 }
-extern "C" fn u_levels(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn u_levels(this: Id, _: Sel) -> usize {
     state(this, |m| m.levels)
 }
-extern "C" fn u_set_levels(this: Id, _: Sel, n: usize) {
+extern "C-unwind" fn u_set_levels(this: Id, _: Sel, n: usize) {
     let _old: Vec<Group> = state(this, |m| {
         m.levels = n;
         let mut old = Vec::new();
@@ -285,21 +292,21 @@ extern "C" fn u_set_levels(this: Id, _: Sel, n: usize) {
         old
     });
 }
-extern "C" fn u_modes(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_modes(this: Id, _: Sel) -> Id {
     let m = state(this, |m| m.modes.clone()).get();
     if m.is_null() { array(vec![text("kCFRunLoopDefaultMode")]) } else { m }
 }
-extern "C" fn u_set_modes(this: Id, _: Sel, modes: Id) {
+extern "C-unwind" fn u_set_modes(this: Id, _: Sel, modes: Id) {
     let modes = Held::new(modes);
     let _old = state(this, |m| std::mem::replace(&mut m.modes, modes));
 }
-extern "C" fn u_clear(this: Id, _: Sel) {
+extern "C-unwind" fn u_clear(this: Id, _: Sel) {
     let _old = state(this, |m| {
         m.disabled = 0;
         (std::mem::take(&mut m.open), std::mem::take(&mut m.undo), std::mem::take(&mut m.redo))
     });
 }
-extern "C" fn u_clear_target(this: Id, _: Sel, target: Id) {
+extern "C-unwind" fn u_clear_target(this: Id, _: Sel, target: Id) {
     // Worked on outside the lock, as letting go of actions can run anything.
     let (mut open, mut undo, mut redo) = state(this, |m| (std::mem::take(&mut m.open), std::mem::take(&mut m.undo), std::mem::take(&mut m.redo)));
     for g in open.iter_mut().chain(&mut undo).chain(&mut redo) {
@@ -314,7 +321,7 @@ extern "C" fn u_clear_target(this: Id, _: Sel, target: Id) {
 fn latest(m: &mut Manager) -> Option<&mut Group> {
     if m.open.is_empty() { m.undo.last_mut() } else { m.open.first_mut() }
 }
-extern "C" fn u_set_name(this: Id, _: Sel, name: Id) {
+extern "C-unwind" fn u_set_name(this: Id, _: Sel, name: Id) {
     let name = string(name).unwrap_or_default();
     state(this, |m| {
         if let Some(g) = latest(m) {
@@ -322,42 +329,42 @@ extern "C" fn u_set_name(this: Id, _: Sel, name: Id) {
         }
     });
 }
-extern "C" fn u_set_discardable(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn u_set_discardable(this: Id, _: Sel, on: bool) {
     state(this, |m| {
         if let Some(g) = latest(m) {
             g.discardable = on;
         }
     });
 }
-extern "C" fn u_undo_discardable(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_undo_discardable(this: Id, _: Sel) -> bool {
     state(this, |m| m.undo.last().is_some_and(|g| g.discardable))
 }
-extern "C" fn u_redo_discardable(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_redo_discardable(this: Id, _: Sel) -> bool {
     state(this, |m| m.redo.last().is_some_and(|g| g.discardable))
 }
-extern "C" fn u_undo_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_undo_name(this: Id, _: Sel) -> Id {
     text(&state(this, |m| {
         let open = m.open.first().filter(|g| m.doing == Doing::Work && !g.actions.is_empty());
         open.or(m.undo.last()).map_or(String::new(), |g| g.name.clone())
     }))
 }
-extern "C" fn u_redo_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_redo_name(this: Id, _: Sel) -> Id {
     text(&state(this, |m| m.redo.last().map_or(String::new(), |g| g.name.clone())))
 }
 fn title(verb: &str, name: Id) -> Id {
     let name = string(name).unwrap_or_default();
     text(format!("{verb} {name}").trim_end())
 }
-extern "C" fn u_undo_title_for(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn u_undo_title_for(_: Id, _: Sel, name: Id) -> Id {
     title("Undo", name)
 }
-extern "C" fn u_redo_title_for(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn u_redo_title_for(_: Id, _: Sel, name: Id) -> Id {
     title("Redo", name)
 }
-extern "C" fn u_undo_title(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn u_undo_title(this: Id, s: Sel) -> Id {
     send(this, "undoMenuTitleForUndoActionName:", &[u_undo_name(this, s) as usize])
 }
-extern "C" fn u_redo_title(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn u_redo_title(this: Id, s: Sel) -> Id {
     send(this, "redoMenuTitleForUndoActionName:", &[u_redo_name(this, s) as usize])
 }
 

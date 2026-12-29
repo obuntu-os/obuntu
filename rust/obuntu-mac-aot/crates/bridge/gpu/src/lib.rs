@@ -75,6 +75,24 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn a_large_buffer_takes_memory_once_it_is_used() {
+        let device = default_metal_device();
+        let own = || std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<usize>().unwrap() >> 8;
+        const MANY: usize = 20;
+        const SIZE: usize = 32 << 20;
+        let before = own();
+        let mut all: Vec<_> = (0..MANY).map(|_| device.new_buffer(SIZE)).collect();
+        assert!(own() < before + 200, "{} MB more for buffers nobody used", own() - before);
+        let b = &mut all[3];
+        let at = b.contents();
+        unsafe { *at.add(SIZE - 1) = 7 };
+        if device.vulkan.is_some() {
+            assert!(b.is_vulkan_backed() && b.vk_buffer() != 0);
+            assert_eq!((b.vk_buffer(), b.mapped_ptr()), (b.vk_buffer(), at as usize));
+        }
+        assert_eq!(unsafe { (*b.contents().add(SIZE - 1), *b.contents()) }, (7, 0));
+    }
+    #[test]
     fn vulkan_logical_device_metal_objects_spirv_cache_and_video_decoders_work() {
         let caps = probe_gpu_capabilities();
         assert!(!caps.vulkan_devices.is_empty(), "Host must expose at least one Vulkan GPU");
@@ -373,8 +391,8 @@ mod tests {
         );
         let buf_b = objc_msgSend(dev, intern_sel("newBufferWithLength:options:"), seed.len(), 0, 0, 0);
         let buf_c = objc_msgSend(dev, intern_sel("newBufferWithLength:options:"), 64, 0, 0, 0);
-        let copy_buf: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
-            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        let copy_buf: unsafe extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char, usize, usize, usize, usize, usize) =
+            unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
         unsafe {
             copy_buf(
                 blit,
@@ -2083,7 +2101,7 @@ mod tests {
         let sel_b2t = intern_sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:");
         let imp_b2t = class_getMethodImplementation(object_getClass(benc), sel_b2t);
         assert!(!imp_b2t.is_null());
-        let fn_b2t: extern "C" fn(
+        let fn_b2t: extern "C-unwind" fn(
             *mut c_void, *const c_char,
             usize, usize, usize, usize,
             MtlSize, usize, usize, usize, MtlOrigin,
@@ -2102,7 +2120,7 @@ mod tests {
         // Read back the uploaded 4x2 sub-region using true x86_64 SysV ABI getBytes:bytesPerRow:fromRegion:mipmapLevel:
         let sel_gb = intern_sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:");
         let imp_gb = class_getMethodImplementation(object_getClass(r8_tex), sel_gb);
-        let fn_gb: extern "C" fn(
+        let fn_gb: extern "C-unwind" fn(
             *mut c_void, *const c_char,
             *mut u8, usize, MtlRegion, usize,
         ) -> *mut c_void = unsafe { std::mem::transmute(imp_gb) };
@@ -2118,7 +2136,7 @@ mod tests {
         // 2. Test true x86_64 SysV ABI replaceRegion:mipmapLevel:withBytes:bytesPerRow:
         let sel_rr = intern_sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:");
         let imp_rr = class_getMethodImplementation(object_getClass(r8_tex), sel_rr);
-        let fn_rr: extern "C" fn(
+        let fn_rr: extern "C-unwind" fn(
             *mut c_void, *const c_char,
             MtlRegion, usize, *const u8, usize,
         ) -> *mut c_void = unsafe { std::mem::transmute(imp_rr) };
@@ -2499,13 +2517,13 @@ mod tests {
 
         // f32 lodMinClamp / lodMaxClamp round-trip via real x86_64 SysV ABI (xmm0)
         let cls = object_getClass(sd);
-        let set_min_fn: extern "C" fn(*mut c_void, *const c_char, f32) -> *mut c_void =
+        let set_min_fn: extern "C-unwind" fn(*mut c_void, *const c_char, f32) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("setLodMinClamp:"))) };
-        let get_min_fn: extern "C" fn(*mut c_void, *const c_char) -> f32 =
+        let get_min_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f32 =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("lodMinClamp"))) };
-        let set_max_fn: extern "C" fn(*mut c_void, *const c_char, f32) -> *mut c_void =
+        let set_max_fn: extern "C-unwind" fn(*mut c_void, *const c_char, f32) -> *mut c_void =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("setLodMaxClamp:"))) };
-        let get_max_fn: extern "C" fn(*mut c_void, *const c_char) -> f32 =
+        let get_max_fn: extern "C-unwind" fn(*mut c_void, *const c_char) -> f32 =
             unsafe { std::mem::transmute(class_getMethodImplementation(cls, intern_sel("lodMaxClamp"))) };
 
         set_min_fn(sd, intern_sel("setLodMinClamp:"), 1.25f32);

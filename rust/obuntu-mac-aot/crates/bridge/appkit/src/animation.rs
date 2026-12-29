@@ -92,6 +92,9 @@ fn go(o: Id, what: What, to: [f64; 4]) {
     let m = Move { target: Held::new(o), what, from: now(o, what), to, start: CACurrentMediaTime(), long, curve, _done: CATransaction::done() };
     MOVES.lock().unwrap().push(m);
 }
+pub(crate) fn is_moving() -> bool {
+    !MOVES.lock().unwrap().is_empty() || !OBJECTS.lock().unwrap().is_empty()
+}
 /// Takes everything a step further; called with each round of the event loop.
 pub(crate) fn tick() {
     let t = CACurrentMediaTime();
@@ -131,10 +134,10 @@ fn shared() -> Id {
     static SHARED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SHARED.get_or_init(|| send(send(class("NSAnimationContext"), "alloc", &[]), "init", &[]) as usize) as Id
 }
-extern "C" fn cx_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn cx_current(_: Id, _: Sel) -> Id {
     shared()
 }
-extern "C" fn cx_begin(_: Id, _: Sel) {
+extern "C-unwind" fn cx_begin(_: Id, _: Sel) {
     let (long, curve) = (CATransaction::animation_duration(), CATransaction::animation_timing_function());
     send(class("CATransaction"), "begin", &[]);
     // One within another begins as it is.
@@ -157,13 +160,13 @@ extern "C-unwind" fn cx_run(c: Id, s: Sel, changes: Id, done: Id) {
 extern "C-unwind" fn cx_run_only(c: Id, s: Sel, changes: Id) {
     cx_run(c, s, changes, NIL);
 }
-extern "C" fn cx_duration(_: Id, _: Sel) -> f64 {
+extern "C-unwind" fn cx_duration(_: Id, _: Sel) -> f64 {
     CATransaction::animation_duration()
 }
-extern "C" fn cx_set_duration(_: Id, _: Sel, d: f64) {
+extern "C-unwind" fn cx_set_duration(_: Id, _: Sel, d: f64) {
     CATransaction::set_animation_duration(d);
 }
-extern "C" fn cx_curve(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn cx_curve(_: Id, _: Sel) -> Id {
     props::load(shared(), "timingFunction") as Id
 }
 extern "C-unwind" fn cx_set_curve(_: Id, _: Sel, f: Id) {
@@ -176,10 +179,10 @@ extern "C-unwind" fn cx_done(_: Id, _: Sel) -> Id {
 extern "C-unwind" fn cx_set_done(_: Id, _: Sel, b: Id) {
     send(class("CATransaction"), "setCompletionBlock:", &[b as usize]);
 }
-extern "C" fn cx_implicit(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn cx_implicit(_: Id, _: Sel) -> bool {
     IMPLICIT.with(|i| !i.borrow().is_empty())
 }
-extern "C" fn cx_set_implicit(_: Id, _: Sel, on: bool) {
+extern "C-unwind" fn cx_set_implicit(_: Id, _: Sel, on: bool) {
     let depth = CATransaction::depth();
     IMPLICIT.with(|i| {
         let mut i = i.borrow_mut();
@@ -211,7 +214,7 @@ fn target(p: Id) -> Id {
     props::load(p, "target") as Id
 }
 /// Stands for an object, and has what is done to it be seen on its way.
-extern "C" fn animator(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn animator(o: Id, _: Sel) -> Id {
     let known = props::load(o, "animatorProxy") as Id;
     if !known.is_null() {
         return known;
@@ -221,7 +224,7 @@ extern "C" fn animator(o: Id, _: Sel) -> Id {
     props::store(o, "animatorProxy", Kind::Strong, p as u64);
     p
 }
-extern "C" fn px_target(p: Id, _: Sel, _: Sel) -> Id {
+extern "C-unwind" fn px_target(p: Id, _: Sel, _: Sel) -> Id {
     target(p)
 }
 extern "C-unwind" fn px_is<const M: usize>(p: Id, _: Sel, x: Id) -> bool {
@@ -264,12 +267,12 @@ const NUMBERS: [&str; 6] = ["setAlphaValue:", "setConstant:", "setDoubleValue:",
 extern "C-unwind" fn px_number<const M: usize>(p: Id, _: Sel, v: f64) {
     go(target(p), What::Number(NUMBERS[M]), [v, 0.0, 0.0, 0.0]);
 }
-extern "C" fn no_animation(o: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn no_animation(o: Id, _: Sel, key: Id) -> Id {
     let own = props::load(o, "animations") as Id;
     let a = if own.is_null() { NIL } else { send(own, "objectForKey:", &[key as usize]) };
     if a.is_null() { send(object_getClass(o) as Id, "defaultAnimationForKey:", &[key as usize]) } else { a }
 }
-extern "C" fn no_default(_: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn no_default(_: Id, _: Sel, _: Id) -> Id {
     NIL
 }
 
@@ -325,10 +328,10 @@ fn stop(a: Id, message: &str) {
 extern "C-unwind" fn na_stop(a: Id, _: Sel) {
     stop(a, "animationDidStop:");
 }
-extern "C" fn na_going(a: Id, _: Sel) -> bool {
+extern "C-unwind" fn na_going(a: Id, _: Sel) -> bool {
     is_going(a)
 }
-extern "C" fn na_progress(a: Id, _: Sel) -> f32 {
+extern "C-unwind" fn na_progress(a: Id, _: Sel) -> f32 {
     real(a, "currentProgress", 0.0) as f32
 }
 fn progressed(a: Id, p: f64) {

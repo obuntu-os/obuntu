@@ -10,6 +10,8 @@ mod cf_message_port;
 mod cf_more;
 mod cf_region;
 mod cf_strings;
+mod connections;
+mod text_converter;
 mod login_items;
 mod collections_more;
 mod common_calls;
@@ -19,7 +21,7 @@ mod archiver;
 mod entries;
 mod transformers;
 pub mod defaults;
-mod strings_more;
+pub mod strings_more;
 pub mod kvc;
 mod cf_socket;
 mod encodings;
@@ -31,6 +33,9 @@ mod progress;
 pub mod proxies;
 mod reach;
 pub mod undo;
+pub mod file_wrapper;
+pub mod plurals;
+pub mod apple_descriptor;
 mod url_cache;
 pub mod extras;
 pub mod invocation;
@@ -65,6 +70,16 @@ pub mod url_components;
 pub mod url;
 pub mod files;
 mod folders;
+pub mod volumes;
+pub mod cookies;
+pub mod decimal;
+pub mod data_detector;
+pub mod file_coordinator;
+pub mod host;
+pub mod notification_queue;
+pub mod orthography;
+pub mod xml;
+pub mod credentials;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
@@ -116,6 +131,7 @@ pub fn init_foundation_classes() {
         login_items::register();
         run_loops::register();
         ports::register();
+        connections::register();
         url_cache::register();
         locks::register_lock_classes();
         url_components::register_url_components_classes();
@@ -126,6 +142,8 @@ pub fn init_foundation_classes() {
         nsobject_ext::register();
         user_activity::register();
         foundation_ext::register();
+        cookies::register();
+        credentials::register();
         url_session::register();
         containers::register();
         variadics::register();
@@ -135,6 +153,17 @@ pub fn init_foundation_classes() {
         files::register();
         common_calls::register();
         folders::register();
+        volumes::register();
+        decimal::register();
+        data_detector::register();
+        file_coordinator::register();
+        host::register();
+        notification_queue::register();
+        orthography::register();
+        xml::parser::register();
+        xml::document::register();
+        file_wrapper::register();
+        apple_descriptor::register();
         archiver::register();
         strings_more::register();
         collections_more::register();
@@ -201,6 +230,8 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSMethodSignature", "_OBJC_CLASS_$_NSMethodSignature", "_OBJC_METACLASS_$_NSMethodSignature"),
     ("NSProxy", "_OBJC_CLASS_$_NSProxy", "_OBJC_METACLASS_$_NSProxy"),
     ("NSInvocation", "_OBJC_CLASS_$_NSInvocation", "_OBJC_METACLASS_$_NSInvocation"),
+    ("NSAppleEventDescriptor", "_OBJC_CLASS_$_NSAppleEventDescriptor", "_OBJC_METACLASS_$_NSAppleEventDescriptor"),
+    ("NSFileWrapper", "_OBJC_CLASS_$_NSFileWrapper", "_OBJC_METACLASS_$_NSFileWrapper"),
     ("NSAppleEventManager", "_OBJC_CLASS_$_NSAppleEventManager", "_OBJC_METACLASS_$_NSAppleEventManager"),
     ("NSURLRequest", "_OBJC_CLASS_$_NSURLRequest", "_OBJC_METACLASS_$_NSURLRequest"),
     ("NSMutableURLRequest", "_OBJC_CLASS_$_NSMutableURLRequest", "_OBJC_METACLASS_$_NSMutableURLRequest"),
@@ -221,6 +252,11 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSUnit", "_OBJC_CLASS_$_NSUnit", "_OBJC_METACLASS_$_NSUnit"),
     ("NSDimension", "_OBJC_CLASS_$_NSDimension", "_OBJC_METACLASS_$_NSDimension"),
     ("NSUnitTemperature", "_OBJC_CLASS_$_NSUnitTemperature", "_OBJC_METACLASS_$_NSUnitTemperature"),
+    ("NSUnitDuration", "_OBJC_CLASS_$_NSUnitDuration", "_OBJC_METACLASS_$_NSUnitDuration"),
+    ("NSUnitInformationStorage", "_OBJC_CLASS_$_NSUnitInformationStorage", "_OBJC_METACLASS_$_NSUnitInformationStorage"),
+    ("NSDataDetector", "_OBJC_CLASS_$_NSDataDetector", "_OBJC_METACLASS_$_NSDataDetector"),
+    ("NSHost", "_OBJC_CLASS_$_NSHost", "_OBJC_METACLASS_$_NSHost"),
+    ("NSNotificationQueue", "_OBJC_CLASS_$_NSNotificationQueue", "_OBJC_METACLASS_$_NSNotificationQueue"),
     ("NSNumberFormatter", "_OBJC_CLASS_$_NSNumberFormatter", "_OBJC_METACLASS_$_NSNumberFormatter"),
     ("NSPipe", "_OBJC_CLASS_$_NSPipe", "_OBJC_METACLASS_$_NSPipe"),
     ("NSFileHandle", "_OBJC_CLASS_$_NSFileHandle", "_OBJC_METACLASS_$_NSFileHandle"),
@@ -434,7 +470,10 @@ pub extern "C" fn ns_get_size_and_alignment(
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     init_foundation_classes();
     cf_api::register(syms);
+    text_converter::register(syms);
     cf_more::register(syms);
+    volumes::register_symbols(syms);
+    decimal::register_symbols(syms);
     cf_strings::symbols(syms);
     login_items::symbols(syms);
     defaults::symbols(syms);
@@ -494,7 +533,7 @@ mod tests {
     static NOTIF_HITS: AtomicUsize = AtomicUsize::new(0);
     static TIMER_HITS: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C" fn on_notif(_obj: *mut c_void, _sel: *const c_char, notif: *mut c_void) {
+    extern "C-unwind" fn on_notif(_obj: *mut c_void, _sel: *const c_char, notif: *mut c_void) {
         let n = objc_msgSend(notif, intern_sel("name"), 0, 0, 0, 0);
         if strings::nsstring_to_string(n).as_deref() == Some("ObuntuDidBoot") {
             NOTIF_HITS.fetch_add(1, Ordering::SeqCst);
@@ -502,7 +541,7 @@ mod tests {
         objc_release(n);
     }
 
-    extern "C" fn on_timer(_obj: *mut c_void, _sel: *const c_char, _timer: *mut c_void) {
+    extern "C-unwind" fn on_timer(_obj: *mut c_void, _sel: *const c_char, _timer: *mut c_void) {
         TIMER_HITS.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -646,7 +685,7 @@ mod tests {
         }
     }
 
-    extern "C" fn inv_target_mul(_obj: *mut c_void, _sel: *const c_char, x: usize, y: usize) -> *mut c_void {
+    extern "C-unwind" fn inv_target_mul(_obj: *mut c_void, _sel: *const c_char, x: usize, y: usize) -> *mut c_void {
         (x * y) as *mut c_void
     }
 
@@ -2176,7 +2215,7 @@ mod tests {
             intern_sel("replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:"),
         );
         assert!(!imp.is_null());
-        let replace_fn: extern "C" fn(
+        let replace_fn: extern "C-unwind" fn(
             *mut c_void,
             *const c_char,
             *const c_void,
@@ -2519,7 +2558,7 @@ mod tests {
         KIND_KEY_PTR.store(kind_key as usize, Ordering::SeqCst);
         NEW_KEY_PTR.store(new_key as usize, Ordering::SeqCst);
 
-        extern "C" fn test_kvo_observe(
+        extern "C-unwind" fn test_kvo_observe(
             _self: *mut c_void,
             _sel: *const c_char,
             key_path: *const c_void,

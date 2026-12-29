@@ -8,6 +8,7 @@ use crate::control_styles::{Configuration, Kind, Style};
 use crate::core_types::*;
 use crate::model::{Alignment, Axis, ColorFilter, ImageOptions, Insets, Modifier, Node, Paint, ShapeKind};
 use crate::protocols::{protocols, view_protocol};
+use crate::lifetimes::TaskSpec;
 use crate::swift::{Closure, Value};
 use crate::types::{arg, type_of};
 use obuntu_abi_swift::metadata::{
@@ -50,9 +51,29 @@ pub enum ModSpec {
     Change { value: Value, equatable: usize, initial: bool, action: Rc<Closure>, takes: Takes },
     /// An `@Observable` object injected into the environment by `.environment(obj)`.
     EnvObservable(usize, usize),
+    /// `onModifierKeysChanged`: which keys, whether to call at once, and what.
+    Keys { mask: u64, initial: bool, action: Rc<Closure> },
+    Task(Rc<TaskSpec>),
+    /// One of SwiftUI's own label styles.
+    LabelParts(LabelParts),
+    /// A sheet, popover, or alert presentation driven by a binding.
+    Present(Rc<crate::present::PresentationSpec>),
     /// Modifiers that change nothing visible here (accessibility, focus, drag & drop
     /// registration without a running drop session, ...).
     Inert,
+}
+
+const TASK: &str = "7SwiftUI13_TaskModifierV";
+const TASK2: &str = "7SwiftUI14_TaskModifier2V";
+const TASK_VALUE: &str = "7SwiftUI18_TaskValueModifierV";
+const TASK_VALUE2: &str = "7SwiftUI19_TaskValueModifier2V";
+
+/// What of a `Label` there is to see.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LabelParts {
+    Both,
+    Icon,
+    Title,
 }
 
 /// What an `onChange` action is given.
@@ -61,6 +82,8 @@ pub enum Takes {
     Nothing,
     New,
     OldAndNew,
+    /// The same, one word each, where the type is known and so not passed by address.
+    OldAndNewWords,
 }
 
 /// A value an `onChange` watches, as of this evaluation.
@@ -76,6 +99,7 @@ pub struct Watched {
 impl Watched {
     /// The call to make now that the value was `before` in the last evaluation, if any.
     pub fn call(&self, before: Option<Value>) -> Option<Box<dyn FnOnce()>> {
+        let before = before.filter(|b| b.meta == self.value.meta);
         let changed = match &before {
             Some(b) => !crate::swift::values_equal(b.addr(), self.value.addr(), self.value.meta, self.equatable),
             None => self.initial,
@@ -91,6 +115,8 @@ impl Watched {
                 Takes::Nothing => action.call(0, &[], &[]),
                 Takes::New => action.call(0, &[n], &[]),
                 Takes::OldAndNew => action.call(0, &[o, n], &[]),
+                // SAFETY: values of one word.
+                Takes::OldAndNewWords => action.call(0, &[old.addr(), new.addr()].map(|a| unsafe { *(a as *const u64) }), &[]),
             };
         }))
     }
@@ -99,6 +125,12 @@ impl Watched {
 pub struct Evaluator {
     /// What the evaluated views' `onChange` modifiers watch.
     pub watched: Vec<Watched>,
+    /// Whether one of them watches the modifier keys.
+    pub watches_keys: bool,
+    /// The `.task`s of the evaluated views.
+    pub tasks: Vec<(Vec<u32>, Rc<TaskSpec>)>,
+    /// The `.sheet` / `.popover` / `.alert` presentations of the evaluated views.
+    pub presentations: Vec<(Vec<u32>, Rc<crate::present::PresentationSpec>)>,
     pub host: u64,
     pub size: (f64, f64),
     path: Vec<u32>,
@@ -107,6 +139,8 @@ pub struct Evaluator {
     modifier_content: Vec<Node>,
     /// Control styles in effect, innermost last; `None` puts a kind back to its own look.
     pub styles: Vec<(Kind, Option<Rc<Style>>)>,
+    /// What labels show here, innermost last.
+    labels: Vec<LabelParts>,
 }
 
 impl Evaluator {
@@ -115,7 +149,7 @@ impl Evaluator {
     }
 
     pub fn with_size(host: u64, size: (f64, f64)) -> Self {
-        Evaluator { watched: Vec::new(), host, size, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new() }
+        Evaluator { watched: Vec::new(), watches_keys: false, tasks: Vec::new(), presentations: Vec::new(), host, size, path: Vec::new(), depth: 0, modifier_content: Vec::new(), styles: Vec::new(), labels: Vec::new() }
     }
 
     /// Position of the view being evaluated.
@@ -198,6 +232,57 @@ impl Evaluator {
                 let content = self.child(0, |e| e.eval(ptr + o[1], arg(meta, 0)));
                 Node::Stack { axis, alignment, spacing, children: Node::flatten(vec![content]) }
             }
+            Some(GRID) => {
+                let tree = crate::types::generic(VARIADIC_TREE, &[crate::types::meta(GRID_LAYOUT), arg(meta, 0)]);
+                self.eval(ptr, tree)
+            }
+            Some(GRID_ROW) => {
+                let o = offs();
+                let y = if unsafe { *((ptr + 8) as *const u8) } & 1 == 0 {
+                    v_align(word(ptr))
+                } else {
+                    0.5
+                };
+                let content = self.child(0, |e| e.eval(ptr + o[1], arg(meta, 0)));
+                Node::Stack {
+                    axis: Axis::Horizontal,
+                    alignment: Alignment { x: 0.0, y },
+                    spacing: Some(8.0),
+                    children: Node::flatten(vec![content]),
+                }
+            }
+            Some(VARIADIC_TREE) => {
+                let o = offs();
+                let root_ty = arg(meta, 0);
+                let content = self.child(0, |e| e.eval(ptr + o[1], arg(meta, 1)));
+                match type_of(root_ty) {
+                    Some(GRID_LAYOUT) => Node::Stack {
+                        axis: Axis::Vertical,
+                        alignment: read_alignment(ptr + o[0]),
+                        spacing: read_opt_f64(ptr + o[0] + 32),
+                        children: Node::flatten(vec![content]),
+                    },
+                    Some(VSTACK_LAYOUT) => Node::Stack {
+                        axis: Axis::Vertical,
+                        alignment: Alignment { x: h_align(word(ptr + o[0])), y: 0.5 },
+                        spacing: read_opt_f64(ptr + o[0] + 8),
+                        children: Node::flatten(vec![content]),
+                    },
+                    Some(HSTACK_LAYOUT) => Node::Stack {
+                        axis: Axis::Horizontal,
+                        alignment: Alignment { x: 0.5, y: v_align(word(ptr + o[0])) },
+                        spacing: read_opt_f64(ptr + o[0] + 8),
+                        children: Node::flatten(vec![content]),
+                    },
+                    Some(ZSTACK_LAYOUT) => Node::Stack {
+                        axis: Axis::Depth,
+                        alignment: read_alignment(ptr + o[0]),
+                        spacing: None,
+                        children: Node::flatten(vec![content]),
+                    },
+                    _ => content,
+                }
+            }
             Some(MODIFIED) => {
                 let o = offs();
                 let (mptr, mmeta) = (ptr + o[1], arg(meta, 1));
@@ -279,6 +364,14 @@ impl Evaluator {
                             self.styles.pop();
                             return n;
                         }
+                        Some(ModSpec::LabelParts(parts)) => {
+                            self.styles.push((Kind::Label, None));
+                            self.labels.push(*parts);
+                            let n = self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)));
+                            self.labels.pop();
+                            self.styles.pop();
+                            return n;
+                        }
                         Some(ModSpec::EnvObservable(ty, obj)) => {
                             return crate::env_values::with_observable(*ty, *obj, || {
                                 self.child(0, |e| e.eval(ptr + o[0], arg(meta, 0)))
@@ -321,50 +414,77 @@ impl Evaluator {
             Some(CIRCLE) => shape(ShapeKind::Circle),
             Some(ELLIPSE) => shape(ShapeKind::Ellipse),
             Some(CAPSULE) => shape(ShapeKind::Capsule),
-            Some(ROUNDED_RECTANGLE) => shape(ShapeKind::RoundedRectangle(unsafe { *(ptr as *const f64) })),
+            Some(ROUNDED_RECTANGLE) | Some("7SwiftUI22UnevenRoundedRectangleV") => {
+                shape(ShapeKind::RoundedRectangle(unsafe { *(ptr as *const f64) }))
+            }
+            Some(
+                t @ (RECTANGLE_INSET
+                | CIRCLE_INSET
+                | ELLIPSE_INSET
+                | CAPSULE_INSET
+                | ROUNDED_RECTANGLE_INSET
+                | UNEVEN_ROUNDED_RECTANGLE_INSET),
+            ) => {
+                let o = offs();
+                let amt = unsafe { *((ptr + o[1]) as *const f64) };
+                let kind = match t {
+                    CIRCLE_INSET => ShapeKind::Circle,
+                    ELLIPSE_INSET => ShapeKind::Ellipse,
+                    CAPSULE_INSET => ShapeKind::Capsule,
+                    ROUNDED_RECTANGLE_INSET | UNEVEN_ROUNDED_RECTANGLE_INSET => {
+                        ShapeKind::RoundedRectangle((unsafe { *(ptr as *const f64) } - amt).max(0.0))
+                    }
+                    _ => ShapeKind::Rectangle,
+                };
+                let n = shape(kind);
+                if amt > 0.0 {
+                    Node::Modified(Rc::new(n), Modifier::Padding(Insets { top: amt, leading: amt, bottom: amt, trailing: amt }))
+                } else {
+                    n
+                }
+            }
             Some(SHAPE_VIEW) => {
                 let o = offs();
-                let (kind, stroke) = match self.eval(ptr + o[0], arg(meta, 0)) {
-                    Node::Shape { kind, stroke, .. } => (kind, stroke),
-                    _ => (ShapeKind::Rectangle, None),
-                };
                 let fill = crate::styles::read_shape_style(ptr + o[1], arg(meta, 1));
-                Node::Shape { kind, fill, stroke }
+                let apply = |n: Node| match n {
+                    Node::Shape { kind, stroke, .. } => Node::Shape { kind, fill: fill.clone(), stroke },
+                    _ => Node::Shape { kind: ShapeKind::Rectangle, fill: fill.clone(), stroke: None },
+                };
+                match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Modified(inner, m @ Modifier::Padding(_)) => Node::Modified(Rc::new(apply((*inner).clone())), m),
+                    other => apply(other),
+                }
             }
             Some(STROKED_SHAPE) => {
                 let o = offs();
                 let width = unsafe { *((ptr + o[1]) as *const f64) };
-                match self.eval(ptr + o[0], arg(meta, 0)) {
+                let apply = |n: Node| match n {
                     Node::Shape { kind, fill, .. } => Node::Shape { kind, fill, stroke: Some(width) },
                     other => other,
+                };
+                match self.eval(ptr + o[0], arg(meta, 0)) {
+                    Node::Modified(inner, m @ Modifier::Padding(_)) => Node::Modified(Rc::new(apply((*inner).clone())), m),
+                    other => apply(other),
                 }
             }
+            Some(FILL_VIEW) => {
+                let sv = crate::types::generic(SHAPE_VIEW, &[arg(meta, 0), arg(meta, 1)]);
+                let bg = crate::types::generic(BACKGROUND, &[arg(meta, 2)]);
+                self.eval(ptr, crate::types::generic(MODIFIED, &[sv, bg]))
+            }
             Some(STROKE_VIEW) => {
-                let o = offs();
-                let width = unsafe { *((ptr + o[1]) as *const f64) };
-                let kind = match self.eval(ptr + o[0], arg(meta, 0)) {
-                    Node::Shape { kind, .. } => kind,
-                    _ => ShapeKind::Rectangle,
-                };
-                let paint = crate::styles::read_shape_style(ptr + o[2], arg(meta, 1));
-                let background = self.child(1, |e| e.eval(ptr + o[4], arg(meta, 2)));
-                let line = Node::Shape { kind, fill: paint, stroke: Some(width) };
-                Node::Modified(Rc::new(line), Modifier::Background(Rc::new(background), Alignment::CENTER))
+                let stroked = crate::types::generic(STROKED_SHAPE, &[arg(meta, 0)]);
+                let sv = crate::types::generic(SHAPE_VIEW, &[stroked, arg(meta, 1)]);
+                let bg = crate::types::generic(BACKGROUND, &[arg(meta, 2)]);
+                self.eval(ptr, crate::types::generic(MODIFIED, &[sv, bg]))
             }
             Some(STROKE_BORDER_VIEW) => {
                 let o = offs();
-                let width = unsafe { *((ptr + o[1]) as *const f64) };
-                let kind = match self.eval(ptr + o[0], arg(meta, 0)) {
-                    Node::Shape { kind, .. } => kind,
-                    _ => ShapeKind::Rectangle,
-                };
-                let paint = crate::styles::read_shape_style(ptr + o[2], arg(meta, 1));
-                // The border lies inside the shape: inset by half the line it is centred on.
-                let half = width / 2.0;
-                let inset = Insets { top: half, leading: half, bottom: half, trailing: half };
-                let border = Node::Modified(Rc::new(Node::Shape { kind, fill: paint, stroke: Some(width) }), Modifier::Padding(inset));
-                let background = self.child(1, |e| e.eval(ptr + o[4], arg(meta, 2)));
-                Node::Modified(Rc::new(border), Modifier::Background(Rc::new(background), Alignment::CENTER))
+                let inset = crate::core_types::inset_shape_type(arg(meta, 0));
+                let stroked = crate::types::generic(STROKED_SHAPE, &[inset]);
+                let sv = crate::types::generic(SHAPE_VIEW, &[stroked, arg(meta, 1)]);
+                let bg = crate::types::generic(BACKGROUND, &[arg(meta, 2)]);
+                self.eval(ptr + o[1], crate::types::generic(MODIFIED, &[sv, bg]))
             }
             Some(_) => self.eval_runtime_view(word(ptr)),
             None => self.eval_app_view(ptr, meta),
@@ -470,7 +590,14 @@ impl Evaluator {
                         return look;
                     }
                 }
+                let parts = self.labels.last().copied().unwrap_or(LabelParts::Both);
+                if parts == LabelParts::Title {
+                    return self.child(1, |e| e.eval(title.addr(), title.meta));
+                }
                 let icon = self.child(0, |e| e.eval(icon.addr(), icon.meta));
+                if parts == LabelParts::Icon {
+                    return icon;
+                }
                 let title = self.child(1, |e| e.eval(title.addr(), title.meta));
                 Node::Stack {
                     axis: Axis::Horizontal,
@@ -613,7 +740,22 @@ impl Evaluator {
                     self.watched.push(Watched { path, value: value.clone(), equatable: *equatable, initial: *initial, action: action.clone(), takes: *takes });
                     content
                 }
-                Some(ModSpec::Style(_)) | Some(ModSpec::EnvObservable(_, _)) | Some(ModSpec::Inert) | None => content,
+                Some(ModSpec::Task(spec)) => {
+                    self.tasks.push((self.path.clone(), spec.clone()));
+                    content
+                }
+                Some(ModSpec::Present(spec)) => {
+                    self.presentations.push((self.path.clone(), spec.clone()));
+                    content
+                }
+                Some(ModSpec::Keys { mask, initial, action }) => {
+                    let held = crate::host::event_modifiers(obuntu_bridge_appkit::input::current_flags() as u64) & mask;
+                    let value = Value::copy_from(crate::types::int_t(), &raw const held as usize);
+                    self.watches_keys = true;
+                    self.watched.push(Watched { path: self.path.clone(), value, equatable: 0, initial: *initial, action: action.clone(), takes: Takes::OldAndNewWords });
+                    content
+                }
+                Some(ModSpec::LabelParts(_)) | Some(ModSpec::Style(_)) | Some(ModSpec::EnvObservable(_, _)) | Some(ModSpec::Inert) | None => content,
             },
             Some(PADDING) => {
                 let edges = unsafe { *(ptr as *const u8) };
@@ -686,6 +828,28 @@ impl Evaluator {
             }
             Some(COLOR_INVERT) => m(Modifier::ColorFilter(ColorFilter::Invert)),
             Some(COLOR_MULTIPLY) => m(Modifier::ColorFilter(ColorFilter::Multiply(crate::values::read_color(word(ptr))))),
+            Some(TASK2 | TASK_VALUE2) => {
+                if let Some(ModSpec::Task(spec)) = crate::boxes::get::<ModSpec>(word(ptr) as usize) {
+                    self.tasks.push((self.path.clone(), spec.clone()));
+                }
+                content
+            }
+            Some(kind @ (TASK | TASK_VALUE)) => {
+                let o = offs();
+                if let Some(action) = Closure::read(ptr + o[0]) {
+                    let id = (kind == TASK_VALUE).then(|| (Value::copy_from(arg(meta, 0), ptr + o[2]), arg(meta, 1)));
+                    let priority = unsafe { *((ptr + o[1]) as *const u8) };
+                    self.tasks.push((self.path.clone(), Rc::new(TaskSpec { action, priority, id })));
+                }
+                content
+            }
+            Some(GEOMETRY_ACTION) => match (Closure::read(ptr), Closure::read(ptr + 16)) {
+                (Some(value), Some(action)) => {
+                    let spec = crate::lifetimes::GeometrySpec { path: self.path.clone(), value, action, value_type: arg(meta, 0), equatable: arg(meta, 1) };
+                    m(Modifier::OnGeometry(Rc::new(spec)))
+                }
+                _ => content,
+            },
             Some(HOVER_REGION) => match Closure::read(ptr) {
                 Some(c) => m(Modifier::OnHover(Rc::new(c))),
                 None => content,

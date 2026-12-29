@@ -49,7 +49,7 @@ pub(crate) fn above_content(win: usize) -> f64 {
     if of(win).1 & FULL_SIZE != 0 { 0.0 } else { height(win) }
 }
 /// How much of a view's top the toolbar lies over.
-pub(crate) fn covers(v: usize) -> f64 {
+pub fn covers(v: usize) -> f64 {
     let win = view(v as Id).map_or(0, |v| v.window);
     if win == 0 || of(win).1 & FULL_SIZE == 0 {
         return 0.0;
@@ -242,7 +242,7 @@ fn title_of(win: usize) -> String {
     // `NSWindowTitleHidden` is 1.
     map.get(&win).filter(|w| w.title_visibility == 0).map_or(String::new(), |w| w.title.clone())
 }
-extern "C" fn sv_draw(this: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn sv_draw(this: Id, _: Sel, _: CGRect) {
     let Some(c) = context() else { return };
     let b = view_bounds_rect(this as usize).size;
     let win = view(this).map_or(0, |v| v.window);
@@ -262,10 +262,10 @@ extern "C" fn sv_draw(this: Id, _: Sel, _: CGRect) {
         CTLine::new(title, CTFont::styled("", 15.0, true), Some(semantic("labelColor"))).draw_at(c, x, b.height * 0.5 + 5.0);
     }
 }
-extern "C" fn sv_layout(this: Id, _: Sel) {
+extern "C-unwind" fn sv_layout(this: Id, _: Sel) {
     arrange(this);
 }
-extern "C" fn flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn flipped(_: Id, _: Sel) -> bool {
     true
 }
 /// A press on the bare strip takes hold of the window, as a title bar does.
@@ -347,7 +347,7 @@ fn redo(t: Id) {
         arrange(s);
     }
 }
-extern "C" fn tb_init(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn tb_init(this: Id, _: Sel, name: Id) -> Id {
     props::store(this, "identifier", Kind::Copy, name as u64);
     this
 }
@@ -409,7 +409,7 @@ extern "C-unwind" fn tb_customize(_: Id, _: Sel, _: Id) {
 
 // ---------------------------------------------------------------- NSToolbarItem
 
-extern "C" fn ti_init(this: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn ti_init(this: Id, _: Sel, name: Id) -> Id {
     props::store(this, "itemIdentifier", Kind::Copy, name as u64);
     this
 }
@@ -495,19 +495,19 @@ extern "C-unwind" fn ti_set(this: Id, sel: Sel, v: Id) {
         redo(t);
     }
 }
-extern "C" fn ti_least(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn ti_least(this: Id, _: Sel) -> CGSize {
     sizes(this, |s| s.0)
 }
-extern "C" fn ti_set_least(this: Id, _: Sel, v: CGSize) {
+extern "C-unwind" fn ti_set_least(this: Id, _: Sel, v: CGSize) {
     sizes(this, |s| s.0 = v);
 }
-extern "C" fn ti_most(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn ti_most(this: Id, _: Sel) -> CGSize {
     sizes(this, |s| s.1)
 }
-extern "C" fn ti_set_most(this: Id, _: Sel, v: CGSize) {
+extern "C-unwind" fn ti_set_most(this: Id, _: Sel, v: CGSize) {
     sizes(this, |s| s.1 = v);
 }
-extern "C" fn si_field(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn si_field(this: Id, _: Sel) -> Id {
     let there = props::load(this, "searchField") as Id;
     if !there.is_null() {
         return there;
@@ -518,7 +518,7 @@ extern "C" fn si_field(this: Id, _: Sel) -> Id {
     props::store(this, "searchField", Kind::Strong, f as u64);
     f
 }
-extern "C" fn gr_view(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn gr_view(this: Id, _: Sel) -> Id {
     let own = props::load(this, "view") as Id;
     let subs = list(props::load(this, "subitems") as Id);
     if !own.is_null() || subs.is_empty() {
@@ -653,10 +653,10 @@ pub fn register() {
 mod tests {
     use super::*;
 
-    extern "C" fn names(_: Id, _: Sel, _: Id) -> Id {
+    extern "C-unwind" fn names(_: Id, _: Sel, _: Id) -> Id {
         array(vec![text("back"), text("NSToolbarFlexibleSpaceItem"), text("add")])
     }
-    extern "C" fn item(_: Id, _: Sel, _: Id, name: Id, _: bool) -> Id {
+    extern "C-unwind" fn item(_: Id, _: Sel, _: Id, name: Id, _: bool) -> Id {
         if string(name).is_some_and(|n| n.starts_with("NS")) {
             return NIL;
         }

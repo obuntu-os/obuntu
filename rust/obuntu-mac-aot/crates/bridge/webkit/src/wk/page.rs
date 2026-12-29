@@ -62,12 +62,17 @@ pub fn attach(v: &Arc<View>, p: Page) -> Result<(), String> {
     };
     p.session.bidi.route(&p.context, handler(v));
     p.session.bidi.route(&channel_of(v), handler(v));
+    p.session.page_opened();
     {
         let mut s = v.state();
+        if let Some(old) = s.page.take() {
+            old.session.page_closed();
+        }
         s.page = Some(p);
         s.scripts = Injected::default();
         s.nav.intercept = None;
         s.picture.viewport = (0, 0);
+        s.picture.tells = false;
     }
     set_user_agent(v)?;
     super::render::sync_viewport(v)?;
@@ -105,6 +110,24 @@ const LINKS: &str = r#"(send) => addEventListener('click', (e) => {
   const a = e.composedPath().find((n) => n.localName === 'a' && n.href);
   if (a) send({ k: 'link', url: String(a.href), button: e.button, shift: e.shiftKey, control: e.ctrlKey, option: e.altKey, command: e.metaKey });
 }, true)"#;
+
+/// Tells when the page may look different, so that it need not be looked at all the time. What this
+/// cannot see (a picture that moves by itself, the inside of a component) is found a little later.
+const CHANGES: &str = r#"(send) => {
+  let waiting = false;
+  const told = () => {
+    if (waiting) return;
+    waiting = true;
+    setTimeout(() => { waiting = false; send({ k: 'changed' }); }, 30);
+  };
+  new MutationObserver(told).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  for (const type of ['scroll', 'input', 'focusin', 'focusout', 'load', 'error', 'resize', 'transitionrun', 'animationstart', 'playing', 'seeked', 'fullscreenchange']) addEventListener(type, told, { capture: true, passive: true });
+  if (document.fonts) document.fonts.addEventListener('loadingdone', told);
+  setInterval(() => {
+    const moves = document.getAnimations().some((a) => a.playState === 'running');
+    if (moves || [...document.querySelectorAll('video')].some((v) => !v.paused)) told();
+  }, 1000);
+}"#;
 
 /// A browser without a window has no system clipboard: passes on what the page copies.
 const CLIPBOARD: &str = r#"(send) => {
@@ -162,7 +185,7 @@ pub fn sync_scripts(v: &Arc<View>) -> Result<(), String> {
     };
     // (function, world, whether it talks to the app)
     let mut scripts: Vec<(String, World, bool)> =
-        vec![(LINKS.into(), Some("obuntu-internal".into()), true), (CLIPBOARD.into(), None, true)];
+        vec![(LINKS.into(), Some("obuntu-internal".into()), true), (CHANGES.into(), Some("obuntu-internal".into()), true), (CLIPBOARD.into(), None, true)];
     let mut bridges = Vec::new();
     {
         let content = ucc.content.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,7 +328,27 @@ fn run_script(this: Id, frame: Id, world: World, handler: Id, method: &'static s
     });
 }
 
+/// The answer to the one thing apps ask of a view that has shown nothing: what it calls itself to
+/// pages. No page is needed for that.
+fn known_answer(v: &View, script: &str) -> Option<String> {
+    let asked = script.trim().trim_end_matches(';').trim_end();
+    let asked = asked.strip_prefix("window.").unwrap_or(asked);
+    if asked != "navigator.userAgent" || v.state().page.is_some() {
+        return None;
+    }
+    let custom = v.custom_user_agent();
+    if !custom.is_empty() {
+        return Some(custom);
+    }
+    let own = super::browser::own_user_agent()?;
+    Some(if v.app_name.is_empty() { own } else { format!("{own} {}", v.app_name) })
+}
+
 pub fn evaluate(this: Id, script: String, frame: Id, world: World, handler: Id) {
+    if let Some(answer) = view_of(this).and_then(|v| known_answer(&v, &script)) {
+        let handler = Obj(keep_block(handler));
+        return super::post_main(move || call_block(handler, &[ns(&answer) as u64, 0]));
+    }
     let params = Json::obj().with("expression", script).with("awaitPromise", false);
     run_script(this, frame, world, handler, "script.evaluate", params);
 }

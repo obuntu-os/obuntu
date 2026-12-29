@@ -18,7 +18,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 }
 /// A delegate that notes what it is told, and reads what there is.
 fn listener(name: &str) -> Held {
-    extern "C" fn hear(o: Id, _: Sel, s: Id, event: u64) {
+    extern "C-unwind" fn hear(o: Id, _: Sel, s: Id, event: u64) {
         let mut b = [0u8; 4];
         let n = if event == HAS_BYTES { read(s, &mut b).max(0) as usize } else { 0 };
         with::<(Vec<u64>, Vec<u8>), _>(o, |h| {
@@ -147,8 +147,11 @@ fn streams_reach_a_host() {
         obuntu_abi_objc::dispatch::objc_release(o);
     }
 
-    // Nobody listens there any more.
-    let (r, _w) = connected(Where::Host("127.0.0.1".into(), port));
+    // Nobody listens here. It is an address of its own: another test may have been given a port
+    // of the usual one meanwhile.
+    const ALONE: &str = "127.0.0.77";
+    let free = std::net::TcpListener::bind((ALONE, 0)).unwrap().local_addr().unwrap().port();
+    let (r, _w) = connected(Where::Host(ALONE.into(), free));
     send(r, "open", &[]);
     assert_eq!(read(r, &mut b), -1);
     let e = send(r, "streamError", &[]);

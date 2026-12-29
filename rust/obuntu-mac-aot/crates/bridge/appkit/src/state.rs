@@ -220,7 +220,7 @@ fn notif_records() -> &'static Mutex<HashMap<usize, (String, usize)>> {
     NOTIF_RECORDS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-extern "C" fn obuntu_notif_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn obuntu_notif_name(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let n = notif_records()
         .lock()
         .unwrap()
@@ -231,7 +231,7 @@ extern "C" fn obuntu_notif_name(obj: *mut c_void, _sel: *const c_char) -> *mut c
     nsstring_from_str(&n)
 }
 
-extern "C" fn obuntu_notif_object(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn obuntu_notif_object(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     notif_records()
         .lock()
         .unwrap()
@@ -240,7 +240,7 @@ extern "C" fn obuntu_notif_object(obj: *mut c_void, _sel: *const c_char) -> *mut
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn obuntu_notif_user_info(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn obuntu_notif_user_info(_obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     std::ptr::null_mut()
 }
 
@@ -391,7 +391,7 @@ pub fn dump_view_tree(view_ptr: usize, depth: usize) {
 }
 
 /// `drawRect:` that `NSView` itself implements: drawing nothing.
-pub extern "C" fn view_draw_rect_base(_: *mut c_void, _: *const c_char, _r: CGRect) {}
+pub extern "C-unwind" fn view_draw_rect_base(_: *mut c_void, _: *const c_char, _r: CGRect) {}
 
 pub(crate) fn view_is_flipped(view: usize) -> bool {
     objc_msgSend(view as *mut c_void, intern_sel("isFlipped"), 0, 0, 0, 0) as usize & 0xff != 0

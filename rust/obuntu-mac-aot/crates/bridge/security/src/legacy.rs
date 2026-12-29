@@ -86,6 +86,61 @@ pub extern "C" fn sec_keychain_lock(_keychain: CFRef) -> i32 {
     secret::set_locked(true).err().unwrap_or(status::SUCCESS)
 }
 
+pub extern "C" fn sec_keychain_open(path_name: *const std::ffi::c_char, out: *mut CFRef) -> i32 {
+    if out.is_null() {
+        return status::PARAM;
+    }
+    let kc = object::new(Kind::Keychain);
+    let name = if path_name.is_null() {
+        "default".to_owned()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(path_name) }.to_string_lossy().into_owned()
+    };
+    kc.put("name", cf::string(&name));
+    unsafe { *out = kc.0 };
+    status::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn sec_keychain_create(
+    path_name: *const std::ffi::c_char,
+    _password_length: u32,
+    _password: *const c_void,
+    _prompt_user: u8,
+    _initial_access: CFRef,
+    out: *mut CFRef,
+) -> i32 {
+    sec_keychain_open(path_name, out)
+}
+
+pub extern "C" fn sec_keychain_delete(keychain: CFRef) -> i32 {
+    if !keychain.is_null() && !object::is(keychain, Kind::Keychain) {
+        return status::PARAM;
+    }
+    status::SUCCESS
+}
+
+#[repr(C)]
+pub struct KeychainSettings {
+    version: u32,
+    lock_on_sleep: u8,
+    use_lock_interval: u8,
+    lock_interval: u32,
+}
+
+pub extern "C" fn sec_keychain_set_settings(keychain: CFRef, settings: *const KeychainSettings) -> i32 {
+    if settings.is_null() {
+        return status::PARAM;
+    }
+    if !keychain.is_null() && object::is(keychain, Kind::Keychain) {
+        let s = unsafe { &*settings };
+        Dict(keychain)
+            .put("lock_on_sleep", cf::boolean(s.lock_on_sleep != 0))
+            .put("lock_interval", cf::number(s.lock_interval as i64));
+    }
+    status::SUCCESS
+}
+
 pub extern "C" fn sec_keychain_set_user_interaction_allowed(allowed: u8) -> i32 {
     INTERACTION_ALLOWED.store(allowed != 0, Ordering::Relaxed);
     status::SUCCESS
@@ -279,6 +334,81 @@ pub extern "C" fn sec_keychain_item_copy_keychain(item: CFRef, out: *mut CFRef) 
         return status::PARAM;
     }
     sec_keychain_copy_default(out)
+}
+
+pub extern "C" fn sec_keychain_item_copy_access(item: CFRef, out: *mut CFRef) -> i32 {
+    if !object::is(item, Kind::KeychainItem) || out.is_null() {
+        return status::PARAM;
+    }
+    let desc = cf::string("keychain item");
+    let st = crate::access::sec_access_create(desc, std::ptr::null(), out);
+    cf::release(desc);
+    st
+}
+
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn sec_keychain_find_internet_password(
+    _keychain_or_array: CFRef,
+    server_len: u32,
+    server: *const u8,
+    domain_len: u32,
+    domain: *const u8,
+    account_len: u32,
+    account: *const u8,
+    path_len: u32,
+    path: *const u8,
+    port: u16,
+    protocol: u32,
+    auth_type: u32,
+    password_length: *mut u32,
+    password: *mut *mut c_void,
+    item: *mut CFRef,
+) -> i32 {
+    let query = Dict::new();
+    query.put("class", cf::string("inet"));
+    let srv = bytes(server, server_len);
+    if !srv.is_empty() {
+        query.put("srvr", cf::string(&String::from_utf8_lossy(srv)));
+    }
+    let dom = bytes(domain, domain_len);
+    if !dom.is_empty() {
+        query.put("sdmn", cf::string(&String::from_utf8_lossy(dom)));
+    }
+    let acct = bytes(account, account_len);
+    if !acct.is_empty() {
+        query.put("acct", cf::string(&String::from_utf8_lossy(acct)));
+    }
+    let pth = bytes(path, path_len);
+    if !pth.is_empty() {
+        query.put("path", cf::string(&String::from_utf8_lossy(pth)));
+    }
+    if port != 0 {
+        query.put("port", cf::number(port as i64));
+    }
+    if protocol != 0 {
+        query.put("ptcl", cf::string(&String::from_utf8_lossy(&protocol.to_be_bytes())));
+    }
+    if auth_type != 0 {
+        query.put("atyp", cf::string(&String::from_utf8_lossy(&auth_type.to_be_bytes())));
+    }
+    let want_password = !password.is_null() || !password_length.is_null();
+    query.put("r_Data", cf::boolean(want_password)).put("r_Ref", cf::boolean(true));
+    let mut found = std::ptr::null();
+    let mut status = item::sec_item_copy_matching(query.0, &mut found);
+    cf::release(query.0);
+    if status != status::SUCCESS {
+        return status;
+    }
+    let reference = if want_password { cf::get(found, "v_Ref") } else { found };
+    if want_password {
+        let data = cf::read_data(cf::get(found, "v_Data")).unwrap_or_default();
+        status = give_buffer(&data, password_length, password);
+    }
+    if !item.is_null() {
+        unsafe { *item = cf::retain(reference) };
+    }
+    cf::release(found);
+    status
 }
 
 #[repr(C)]

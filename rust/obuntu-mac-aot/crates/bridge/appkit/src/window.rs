@@ -37,6 +37,8 @@ pub struct WindowState {
     pub titlebar_separator_style: isize,
     pub collection_behavior: usize,
     pub background_color: [f32; 4],
+    /// It shows a document with changes that are not saved.
+    pub edited: bool,
     /// Where it is from, if it is another in the dark.
     pub background_from: usize,
     pub visible: bool,
@@ -190,6 +192,7 @@ pub fn create_window_for_class(
         titlebar_separator_style: 0,
         collection_behavior: 0,
         background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
         background_from: crate::color::USUAL_WINDOW,
         visible: false,
         is_key: false,
@@ -366,6 +369,7 @@ pub fn save_window_screenshot(win_ptr: usize, path: &Path) -> std::io::Result<()
         };
         eprintln!("[views] window {win_ptr:#x} {} \"{title}\" controller={} contentViewController={}:", cname(win_ptr), cname(wc), cname(cvc));
         crate::state::dump_view_tree(root, 1);
+        crate::autolayout::dump();
     }
     let Some((w, h, rgba)) = window_rgba_snapshot(win_ptr) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown NSWindow"));
@@ -406,6 +410,9 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
         || obuntu_bridge_cg::take_layer_tree_dirty();
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
     let mut active_wayland = 0usize;
+    if remote_updated {
+        crate::pace::lively();
+    }
     let mut resized_events: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
     let mut close_requests: Vec<usize> = Vec::new();
     let mut live_resize_events: Vec<(usize, usize, usize, bool)> = Vec::new();
@@ -449,6 +456,9 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             }
             ws.visible && ws.dirty && !ws.closed
         };
+        if needs_composite || !arrived.is_empty() {
+            crate::pace::lively();
+        }
         for (id, height, ev) in arrived {
             crate::input::handle(id, height, &ev);
         }
@@ -502,7 +512,7 @@ pub fn window_in_live_resize(win: usize) -> bool {
 
 // --- NSWindow ObjC IMPs ---
 
-extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let r = obuntu_abi_objc::dispatch::msg_rect_arg();
     // `-init` gives no rectangle; a window cannot be smaller than a point.
     let side = |v: f64, most: f64| if v.is_finite() { v.round().clamp(1.0, most) as u32 } else { 1 };
@@ -523,6 +533,7 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
         titlebar_separator_style: 0,
         collection_behavior: 0,
         background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
         background_from: crate::color::USUAL_WINDOW,
         visible: false,
         is_key: false,
@@ -553,7 +564,7 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
     obj
 }
 
-extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if obj.is_null() {
         return std::ptr::null_mut();
     }
@@ -574,6 +585,7 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
             titlebar_separator_style: 0,
             collection_behavior: 0,
             background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
             background_from: crate::color::USUAL_WINDOW,
             visible: false,
             is_key: false,
@@ -605,17 +617,17 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
     obj
 }
 
-extern "C" fn win_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_title(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let t = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.title.clone()).unwrap_or_default();
     obuntu_abi_foundation::init_foundation_classes();
     obuntu_abi_foundation::strings::nsstring_from_str(&t)
 }
 
-extern "C" fn win_content_view_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_content_view_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.content_view_controller).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_content_view_controller(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_content_view_controller(obj: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(vc);
     let old_vc = {
         let mut map = windows().lock().unwrap();
@@ -637,22 +649,22 @@ extern "C" fn win_set_content_view_controller(obj: *mut c_void, _: *const c_char
     std::ptr::null_mut()
 }
 
-extern "C" fn win_window_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_window_controller(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.window_controller).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_window_controller(obj: *mut c_void, _: *const c_char, wc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_window_controller(obj: *mut c_void, _: *const c_char, wc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.window_controller = wc;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_toolbar(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_toolbar(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.toolbar).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_toolbar(obj: *mut c_void, _: *const c_char, tb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_toolbar(obj: *mut c_void, _: *const c_char, tb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let before = crate::toolbar::above_content(obj as usize);
     retain_objc(tb);
     let old = windows().lock().unwrap().get_mut(&(obj as usize)).map_or(0, |ws| std::mem::replace(&mut ws.toolbar, tb));
@@ -661,60 +673,76 @@ extern "C" fn win_set_toolbar(obj: *mut c_void, _: *const c_char, tb: usize, _: 
     std::ptr::null_mut()
 }
 
-extern "C" fn win_set_style_mask(obj: *mut c_void, _: *const c_char, mask: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_style_mask(obj: *mut c_void, _: *const c_char, mask: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.style_mask = mask;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_collection_behavior(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_collection_behavior(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.collection_behavior).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_collection_behavior(obj: *mut c_void, _: *const c_char, cb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_collection_behavior(obj: *mut c_void, _: *const c_char, cb: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.collection_behavior = cb;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_toolbar_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_toolbar_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.toolbar_style).unwrap_or(0) as usize as *mut c_void
 }
 
-extern "C" fn win_set_toolbar_style(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_toolbar_style(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.toolbar_style = s as isize;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_titlebar_separator_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_titlebar_separator_style(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.titlebar_separator_style).unwrap_or(0) as usize as *mut c_void
 }
 
-extern "C" fn win_set_titlebar_separator_style(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_titlebar_separator_style(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.titlebar_separator_style = s as isize;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_set_title(obj: *mut c_void, _: *const c_char, title_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_title(obj: *mut c_void, _: *const c_char, title_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let title = extract_string(title_ptr as *const c_void);
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
-        ws.title = title.clone();
-        if let Some(ref mut wl) = ws.wayland { let _ = wl.set_title(&title); }
+        ws.title = title;
+        show_title(ws);
     }
     std::ptr::null_mut()
 }
+/// What the desktop calls a window: a document with changes says so, as in a Mac's title bar.
+fn show_title(ws: &mut WindowState) {
+    let title = if ws.edited { format!("{} — Edited", ws.title) } else { ws.title.clone() };
+    if let Some(wl) = &mut ws.wayland {
+        let _ = wl.set_title(&title);
+    }
+}
+extern "C-unwind" fn win_set_edited(obj: *mut c_void, _: *const c_char, on: bool) {
+    if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)).filter(|w| w.edited != on) {
+        ws.edited = on;
+        show_title(ws);
+    }
+}
+extern "C-unwind" fn win_is_edited(obj: *mut c_void, _: *const c_char) -> bool {
+    windows().lock().unwrap().get(&(obj as usize)).is_some_and(|w| w.edited)
+}
 
-extern "C" fn win_content_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_content_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.content_view).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_content_view(obj: *mut c_void, _: *const c_char, view_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_content_view(obj: *mut c_void, _: *const c_char, view_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     retain_objc(view_ptr);
     let (old_view, win_size) = {
         let mut map = windows().lock().unwrap();
@@ -738,7 +766,7 @@ extern "C" fn win_set_content_view(obj: *mut c_void, _: *const c_char, view_ptr:
     std::ptr::null_mut()
 }
 
-extern "C" fn win_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_bg_color(obj: *mut c_void, _: *const c_char, col_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let col = crate::color::rgba(col_ptr);
     let from = crate::color::source_of(col_ptr);
     if let (Some(c), Some(ws)) = (col, windows().lock().unwrap().get_mut(&(obj as usize))) {
@@ -777,7 +805,7 @@ fn post_window_visible_notifications(win: *mut c_void, delegate: *mut c_void, be
     }
 }
 
-extern "C" fn win_miniaturize(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_miniaturize(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let delegate = {
         let mut map = windows().lock().unwrap();
         if let Some(ws) = map.get_mut(&(obj as usize)) {
@@ -807,7 +835,7 @@ extern "C" fn win_miniaturize(obj: *mut c_void, _: *const c_char, _: usize, _: u
     std::ptr::null_mut()
 }
 
-extern "C" fn win_deminiaturize(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_deminiaturize(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let delegate = {
         let mut map = windows().lock().unwrap();
         if let Some(ws) = map.get_mut(&(obj as usize)) {
@@ -845,23 +873,23 @@ extern "C" fn win_frame_stret(sret: *mut c_void, obj: *mut c_void, _: *const c_c
     sret
 }
 
-extern "C" fn win_backing_scale(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
+extern "C-unwind" fn win_backing_scale(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> f64 {
     window_scale() as f64
 }
 
 /// `convertRectToBacking:`: points to pixels.
-extern "C" fn win_rect_to_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+extern "C-unwind" fn win_rect_to_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
     let s = window_scale() as f64;
     CGRect::new(r.origin.x * s, r.origin.y * s, r.size.width * s, r.size.height * s)
 }
 
 /// `convertRectFromBacking:`: pixels to points.
-extern "C" fn win_rect_from_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+extern "C-unwind" fn win_rect_from_backing(_: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
     let s = window_scale() as f64;
     CGRect::new(r.origin.x / s, r.origin.y / s, r.size.width / s, r.size.height / s)
 }
 
-extern "C" fn win_convert_point_from_screen(obj: *mut c_void, _: *const c_char, x: f64, y: f64) -> CGPoint {
+extern "C-unwind" fn win_convert_point_from_screen(obj: *mut c_void, _: *const c_char, x: f64, y: f64) -> CGPoint {
     let (ox, oy) = windows()
         .lock()
         .unwrap()
@@ -874,7 +902,7 @@ extern "C" fn win_convert_point_from_screen(obj: *mut c_void, _: *const c_char, 
     }
 }
 
-extern "C" fn win_convert_point_to_screen(obj: *mut c_void, _: *const c_char, x: f64, y: f64) -> CGPoint {
+extern "C-unwind" fn win_convert_point_to_screen(obj: *mut c_void, _: *const c_char, x: f64, y: f64) -> CGPoint {
     let (ox, oy) = windows()
         .lock()
         .unwrap()
@@ -887,11 +915,11 @@ extern "C" fn win_convert_point_to_screen(obj: *mut c_void, _: *const c_char, x:
     }
 }
 
-extern "C" fn win_number(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_number(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ((obj as usize) & 0x7fff_ffff).max(1) as *mut c_void
 }
 
-extern "C" fn win_screen(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_screen(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"NSScreen\0".as_ptr() as *const c_char);
     if cls.is_null() {
         std::ptr::null_mut()
@@ -901,10 +929,10 @@ extern "C" fn win_screen(_: *mut c_void, _: *const c_char, _: usize, _: usize, _
 }
 
 /// The space the window's colours are in for the app; what is shown is converted by the desktop.
-extern "C" fn win_set_color_space(obj: *mut c_void, _: *const c_char, space: *mut c_void) {
+extern "C-unwind" fn win_set_color_space(obj: *mut c_void, _: *const c_char, space: *mut c_void) {
     obuntu_abi_foundation::props::store(obj, "colorSpace", obuntu_abi_foundation::props::Kind::Strong, space as u64);
 }
-extern "C" fn win_set_ignores_mouse(obj: *mut c_void, _: *const c_char, on: bool) {
+extern "C-unwind" fn win_set_ignores_mouse(obj: *mut c_void, _: *const c_char, on: bool) {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.passes_pointer = on;
         if let Some(wl) = &mut ws.wayland {
@@ -912,10 +940,10 @@ extern "C" fn win_set_ignores_mouse(obj: *mut c_void, _: *const c_char, on: bool
         }
     }
 }
-extern "C" fn win_ignores_mouse(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn win_ignores_mouse(obj: *mut c_void, _: *const c_char) -> bool {
     windows().lock().unwrap().get(&(obj as usize)).is_some_and(|w| w.passes_pointer)
 }
-extern "C" fn win_color_space(w: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_color_space(w: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let own = obuntu_abi_foundation::props::load(w, "colorSpace") as *mut c_void;
     if !own.is_null() {
         return own;
@@ -929,7 +957,7 @@ extern "C" fn win_color_space(w: *mut c_void, _: *const c_char, _: usize, _: usi
     }
 }
 
-extern "C" fn win_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     composite_window(obj as usize);
     let mut map = windows().lock().unwrap();
     if let Some(ws) = map.get_mut(&(obj as usize)) {
@@ -938,7 +966,7 @@ extern "C" fn win_display(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn win_is_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_visible(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let vis = windows()
         .lock()
         .unwrap()
@@ -948,7 +976,7 @@ extern "C" fn win_is_visible(obj: *mut c_void, _: *const c_char, _: usize, _: us
     (vis as usize) as *mut c_void
 }
 
-extern "C" fn win_occlusion_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_occlusion_state(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let vis = windows()
         .lock()
         .unwrap()
@@ -958,12 +986,12 @@ extern "C" fn win_occlusion_state(obj: *mut c_void, _: *const c_char, _: usize, 
     (if vis { NS_WINDOW_OCCLUSION_STATE_VISIBLE } else { 0 }) as *mut c_void
 }
 
-extern "C" fn win_is_key(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_key(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let k = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.is_key && !w.closed).unwrap_or(false);
     (k as usize) as *mut c_void
 }
 
-extern "C" fn win_is_main(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_main(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let m = windows()
         .lock()
         .unwrap()
@@ -973,76 +1001,76 @@ extern "C" fn win_is_main(obj: *mut c_void, _: *const c_char, _: usize, _: usize
     (m as usize) as *mut c_void
 }
 
-extern "C" fn win_is_miniaturized(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_miniaturized(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let m = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.miniaturized).unwrap_or(false);
     (m as usize) as *mut c_void
 }
 
-extern "C" fn win_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     1usize as *mut c_void
 }
 
-extern "C" fn win_style_mask(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_style_mask(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     0xfusize as *mut c_void // Titled | Closable | Miniaturizable | Resizable
 }
 
-extern "C" fn win_set_delegate(obj: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_delegate(obj: *mut c_void, _: *const c_char, del: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.delegate = del;
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn win_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.delegate).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn win_set_tabbing_mode(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_tabbing_mode(obj: *mut c_void, _: *const c_char, mode: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.tabbing_mode = mode as isize; }
     std::ptr::null_mut()
 }
-extern "C" fn win_tabbing_mode(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_tabbing_mode(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.tabbing_mode).unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn win_set_restorable(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_restorable(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.restorable = flag != 0; }
     std::ptr::null_mut()
 }
-extern "C" fn win_is_restorable(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_restorable(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let r = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.restorable).unwrap_or(true);
     usize::from(r) as *mut c_void
 }
-extern "C" fn win_disable_snapshot_restoration(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_disable_snapshot_restoration(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.restorable = false; }
     std::ptr::null_mut()
 }
-extern "C" fn win_set_released_when_closed(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_released_when_closed(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.released_when_closed = flag != 0; }
     std::ptr::null_mut()
 }
-extern "C" fn win_is_released_when_closed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_released_when_closed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let r = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.released_when_closed).unwrap_or(false);
     usize::from(r) as *mut c_void
 }
-extern "C" fn win_set_movable(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_movable(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.movable = flag != 0; }
     std::ptr::null_mut()
 }
-extern "C" fn win_is_movable(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_movable(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let m = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.movable).unwrap_or(true);
     usize::from(m) as *mut c_void
 }
-extern "C" fn win_make_first_responder(obj: *mut c_void, _: *const c_char, resp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_make_first_responder(obj: *mut c_void, _: *const c_char, resp: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.first_responder = resp;
     }
     1usize as *mut c_void
 }
-extern "C" fn win_first_responder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_first_responder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let fr = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.first_responder).unwrap_or(0);
     if fr != 0 { fr as *mut c_void } else { obj }
 }
-extern "C" fn win_standard_window_button(obj: *mut c_void, _: *const c_char, kind: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_standard_window_button(obj: *mut c_void, _: *const c_char, kind: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(&existing) = windows().lock().unwrap().get(&(obj as usize)).and_then(|w| w.standard_buttons.get(&kind)) {
         return existing as *mut c_void;
     }
@@ -1053,25 +1081,25 @@ extern "C" fn win_standard_window_button(obj: *mut c_void, _: *const c_char, kin
     }
     btn
 }
-extern "C" fn win_set_content_min_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn win_set_content_min_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
     if !w.is_finite() || !h.is_finite() { return; }
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.content_min_size = CGSize { width: w.max(0.0), height: h.max(0.0) };
     }
 }
-extern "C" fn win_content_min_size(obj: *mut c_void, _: *const c_char) -> CGSize {
+extern "C-unwind" fn win_content_min_size(obj: *mut c_void, _: *const c_char) -> CGSize {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.content_min_size).unwrap_or(CGSize { width: 0.0, height: 0.0 })
 }
-extern "C" fn win_set_content_max_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn win_set_content_max_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
     if !w.is_finite() || !h.is_finite() { return; }
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         ws.content_max_size = CGSize { width: w.max(0.0), height: h.max(0.0) };
     }
 }
-extern "C" fn win_content_max_size(obj: *mut c_void, _: *const c_char) -> CGSize {
+extern "C-unwind" fn win_content_max_size(obj: *mut c_void, _: *const c_char) -> CGSize {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.content_max_size).unwrap_or(CGSize { width: 10_000.0, height: 10_000.0 })
 }
-extern "C" fn win_is_zoomed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_is_zoomed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(large(obj as usize).0) as *mut c_void
 }
 /// Whether the desktop has a window as large as it can be, and over everything.
@@ -1087,42 +1115,42 @@ pub(crate) fn make_large(win: usize, on: bool, whole_screen: bool) {
         }
     }
 }
-extern "C" fn win_set_titlebar_transparent(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_titlebar_transparent(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.titlebar_appears_transparent = flag != 0; }
     std::ptr::null_mut()
 }
-extern "C" fn win_titlebar_transparent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_titlebar_transparent(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.titlebar_appears_transparent).unwrap_or(false);
     usize::from(v) as *mut c_void
 }
-extern "C" fn win_set_title_visibility(obj: *mut c_void, _: *const c_char, vis: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_title_visibility(obj: *mut c_void, _: *const c_char, vis: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.title_visibility = vis as isize; }
     std::ptr::null_mut()
 }
-extern "C" fn win_title_visibility(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_title_visibility(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.title_visibility).unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn win_set_excluded_win_menu(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_excluded_win_menu(obj: *mut c_void, _: *const c_char, flag: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.excluded_from_windows_menu = flag != 0; }
     std::ptr::null_mut()
 }
-extern "C" fn win_excluded_win_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_excluded_win_menu(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.excluded_from_windows_menu).unwrap_or(false);
     usize::from(v) as *mut c_void
 }
-extern "C" fn win_parent_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_parent_window(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.parent_window).unwrap_or(0) as *mut c_void
 }
-extern "C" fn win_set_level(obj: *mut c_void, _: *const c_char, lvl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_level(obj: *mut c_void, _: *const c_char, lvl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) { ws.level = lvl as isize; }
     std::ptr::null_mut()
 }
-extern "C" fn win_level(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_level(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.level).unwrap_or(0) as usize as *mut c_void
 }
 
 /// `setFrameOrigin:`: moves the window, keeping its size.
-extern "C" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize, y: usize) {
+extern "C-unwind" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize, y: usize) {
     let (x, y) = (obuntu_abi_objc::dispatch::msg_f64(0, x), obuntu_abi_objc::dispatch::msg_f64(1, y));
     if !(x.is_finite() && y.is_finite()) {
         return;
@@ -1141,17 +1169,17 @@ extern "C" fn win_set_frame_origin(obj: *mut c_void, _: *const c_char, x: usize,
     }
 }
 
-extern "C" fn win_set_initial_first_responder(obj: *mut c_void, _: *const c_char, view: usize) {
+extern "C-unwind" fn win_set_initial_first_responder(obj: *mut c_void, _: *const c_char, view: usize) {
     if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         w.initial_first_responder = view;
     }
 }
 
-extern "C" fn win_initial_first_responder(obj: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn win_initial_first_responder(obj: *mut c_void, _: *const c_char) -> usize {
     windows().lock().unwrap().get(&(obj as usize)).map(|w| w.initial_first_responder).unwrap_or(0)
 }
 
-extern "C" fn win_register_dragged_types(obj: *mut c_void, _: *const c_char, types: *mut c_void) {
+extern "C-unwind" fn win_register_dragged_types(obj: *mut c_void, _: *const c_char, types: *mut c_void) {
     let names = crate::views::string_array(types);
     if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         for n in names {
@@ -1162,20 +1190,20 @@ extern "C" fn win_register_dragged_types(obj: *mut c_void, _: *const c_char, typ
     }
 }
 
-extern "C" fn win_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn win_unregister_dragged_types(obj: *mut c_void, _: *const c_char) {
     if let Some(w) = windows().lock().unwrap().get_mut(&(obj as usize)) {
         w.dragged_types.clear();
     }
 }
 
-extern "C" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_set_frame(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let [x, y, w, h] = obuntu_abi_objc::dispatch::msg_rect_arg();
     resize_window(obj, CGRect::new(x, y, w, h));
     std::ptr::null_mut()
 }
 
 /// `setContentSize:`: the content's bottom-left corner stays where it is.
-extern "C" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
+extern "C-unwind" fn win_set_content_size(obj: *mut c_void, _: *const c_char, w: f64, h: f64) {
     let origin = windows().lock().unwrap().get(&(obj as usize)).map(|w| w.frame.origin);
     if let Some(o) = origin {
         resize_window(obj, CGRect::new(o.x, o.y, w, h + crate::toolbar::above_content(obj as usize)));
@@ -1245,7 +1273,7 @@ pub(crate) fn resize_window(obj: *mut c_void, r: CGRect) {
     }
 }
 
-extern "C" fn win_center(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn win_center(obj: *mut c_void, _: *const c_char) {
     let scr = win_screen(obj, std::ptr::null(), 0, 0, 0, 0);
     let sf = crate::extra_classes::screen_frame_rect(scr);
     let moved = {
@@ -1269,26 +1297,26 @@ extern "C" fn win_center(obj: *mut c_void, _: *const c_char) {
 }
 
 /// A window's content is all of it but the toolbar, which is on top.
-extern "C" fn win_content_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+extern "C-unwind" fn win_content_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
     CGRect::new(r.origin.x, r.origin.y, r.size.width, (r.size.height - crate::toolbar::above_content(win as usize)).max(0.0))
 }
-extern "C" fn win_frame_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
+extern "C-unwind" fn win_frame_rect(win: *mut c_void, _: *const c_char, r: CGRect) -> CGRect {
     CGRect::new(r.origin.x, r.origin.y, r.size.width, r.size.height + crate::toolbar::above_content(win as usize))
 }
 /// The part of the content that nothing of the window lies over.
-extern "C" fn win_clear_rect(win: *mut c_void, _: *const c_char) -> CGRect {
+extern "C-unwind" fn win_clear_rect(win: *mut c_void, _: *const c_char) -> CGRect {
     let size = windows().lock().unwrap().get(&(win as usize)).map_or(CGSize { width: 0.0, height: 0.0 }, |w| w.frame.size);
     CGRect::new(0.0, 0.0, size.width, (size.height - crate::toolbar::height(win as usize)).max(0.0))
 }
 /// The pointer takes the window along until the button is let go of.
-extern "C" fn win_drag(win: *mut c_void, _: *const c_char, _: *mut c_void) {
+extern "C-unwind" fn win_drag(win: *mut c_void, _: *const c_char, _: *mut c_void) {
     if let Some(w) = windows().lock().unwrap().get_mut(&(win as usize)).and_then(|w| w.wayland.as_mut()) {
         if let Err(e) = w.start_move() {
             eprintln!("[AppKit] the window could not be moved: {e}");
         }
     }
 }
-extern "C" fn win_cls_with_content_vc(
+extern "C-unwind" fn win_cls_with_content_vc(
     cls: *mut c_void,
     _: *const c_char,
     vc: usize,
@@ -1341,21 +1369,21 @@ extern "C" fn win_cls_with_content_vc(
     win
 }
 
-extern "C" fn win_cls_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect, _style: usize) -> CGRect {
+extern "C-unwind" fn win_cls_rect_identity(_: *mut c_void, _: *const c_char, r: CGRect, _style: usize) -> CGRect {
     r
 }
 
 static ALLOWS_AUTOMATIC_TABBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-extern "C" fn win_set_allows_tabbing(_: *mut c_void, _: *const c_char, allow: bool) {
+extern "C-unwind" fn win_set_allows_tabbing(_: *mut c_void, _: *const c_char, allow: bool) {
     ALLOWS_AUTOMATIC_TABBING.store(allow, std::sync::atomic::Ordering::Release);
 }
 
-extern "C" fn win_allows_tabbing(_: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn win_allows_tabbing(_: *mut c_void, _: *const c_char) -> bool {
     ALLOWS_AUTOMATIC_TABBING.load(std::sync::atomic::Ordering::Acquire)
 }
 
-extern "C" fn win_with_content_view_controller(cls: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn win_with_content_view_controller(cls: *mut c_void, _: *const c_char, vc: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let view = if vc != 0 { objc_msgSend(vc as *mut c_void, intern_sel("view"), 0, 0, 0, 0) } else { std::ptr::null_mut() };
     let (mut w, mut h) = if !view.is_null() {
         crate::state::store()
@@ -1378,12 +1406,14 @@ extern "C" fn win_with_content_view_controller(cls: *mut c_void, _: *const c_cha
 pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     let cname = CString::new("NSWindow").unwrap();
     let cls = objc_allocateClassPair(responder, cname.as_ptr(), 0);
-    let methods: [(&str, *const c_void); 17] = [
+    let methods: [(&str, *const c_void); 19] = [
         ("init", win_init_rect as *const c_void),
         ("initWithContentRect:styleMask:backing:defer:", win_init_rect as *const c_void),
         ("initWithCoder:", win_init_coder as *const c_void),
         ("title", win_title as *const c_void),
         ("setTitle:", win_set_title as *const c_void),
+        ("setDocumentEdited:", win_set_edited as *const c_void),
+        ("isDocumentEdited", win_is_edited as *const c_void),
         ("contentView", win_content_view as *const c_void),
         ("setContentView:", win_set_content_view as *const c_void),
         ("contentViewController", win_content_view_controller as *const c_void),
@@ -1421,8 +1451,6 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     }
     class_addMethod(cls, intern_sel("convertRectToBacking:"), win_rect_to_backing as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectFromBacking:"), win_rect_from_backing as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("convertRectFromScreen:"), win_frame_stret as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("convertRectToScreen:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertPointFromScreen:"), win_convert_point_from_screen as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertPointToScreen:"), win_convert_point_to_screen as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("backingScaleFactor"), win_backing_scale as *const c_void, std::ptr::null());

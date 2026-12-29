@@ -320,7 +320,7 @@ extern "C-unwind" fn validate_path(o: Id, _: Sel, place: *mut Id, path: Id, erro
         }
     }
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 extern "C-unwind" fn values_for(this: Id, _: Sel, keys: Id) -> Id {
@@ -999,10 +999,10 @@ extern "C-unwind" fn told_setter(o: Id, sel: Sel, a: u64, b: u64, n: usize, _: u
     r
 }
 
-extern "C" fn information(o: Id, _: Sel) -> usize {
+extern "C-unwind" fn information(o: Id, _: Sel) -> usize {
     crate::props::load(o, "observationInfo") as usize
 }
-extern "C" fn set_information(o: Id, _: Sel, v: usize) {
+extern "C-unwind" fn set_information(o: Id, _: Sel, v: usize) {
     crate::props::store(o, "observationInfo", crate::props::Kind::Int, v as u64);
 }
 
@@ -1062,16 +1062,16 @@ mod tests {
         };
         SEEN.lock().unwrap().push(format!("{} {} {} {}", string(path).unwrap(), of("kind"), of("old"), of("new")));
     }
-    extern "C" fn width(_: Id, _: Sel) -> f64 {
+    extern "C-unwind" fn width(_: Id, _: Sel) -> f64 {
         *WIDTH.lock().unwrap()
     }
-    extern "C" fn set_width(_: Id, _: Sel, w: f64) {
+    extern "C-unwind" fn set_width(_: Id, _: Sel, w: f64) {
         *WIDTH.lock().unwrap() = w;
     }
-    extern "C" fn area(_: Id, _: Sel) -> GuestRect {
+    extern "C-unwind" fn area(_: Id, _: Sel) -> GuestRect {
         *AREA.lock().unwrap()
     }
-    extern "C" fn set_area(_: Id, _: Sel, r: GuestRect) {
+    extern "C-unwind" fn set_area(_: Id, _: Sel, r: GuestRect) {
         *AREA.lock().unwrap() = r;
     }
     extern "C-unwind" fn doubled(o: Id, _: Sel) -> f64 {

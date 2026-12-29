@@ -221,7 +221,7 @@ fn resolve_via_host_so(darwin_base: &str) -> Option<usize> {
     lookup(linux_name).or_else(|| {
         let major = icu_major().filter(|_| is_icu_c_api(linux_name))?;
         lookup(&format!("{linux_name}_{major}"))
-    }).or_else(|| linux_name.strip_prefix("gl").filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())).and_then(|_| obuntu_bridge_appkit::opengl::function(linux_name)))
+    }).or_else(|| linux_name.strip_prefix("gl").filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())).and_then(|_| obuntu_bridge_appkit::opengl::function(linux_name))).or_else(|| crate::terminal::find(linux_name))
 }
 
 /// Resolve an imported Mach-O symbol name across:
@@ -531,7 +531,7 @@ extern "C" fn function_in_bundle(_bundle: *const c_void, name: *const c_void) ->
     name.map_or(std::ptr::null_mut(), |n| darwin_dlsym(DARWIN_DL_MAIN_HANDLE as *mut c_void, n.as_ptr()))
 }
 /// `dlsym`; `OBUNTU_MAC_TRACE_DLSYM` logs every lookup and its result.
-pub extern "C" fn darwin_dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
+pub extern "C-unwind" fn darwin_dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void {
     let r = darwin_dlsym_inner(handle, sym);
     if std::env::var_os("OBUNTU_MAC_TRACE_DLSYM").is_some() && !sym.is_null() {
         let name = unsafe { std::ffi::CStr::from_ptr(sym).to_string_lossy() };

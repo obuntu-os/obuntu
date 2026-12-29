@@ -212,7 +212,7 @@ fn engine_fingerprint() -> (u64, u64, u32) {
     })
 }
 
-fn cache_dir() -> Option<PathBuf> {
+pub(crate) fn cache_dir() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("OBUNTU_MAC_AOT_CACHE") {
         let low = v.trim().to_ascii_lowercase();
         if matches!(low.as_str(), "0" | "off" | "false" | "no" | "none") {
@@ -473,6 +473,10 @@ pub(crate) fn load_or_translate_mapped(
     if let (Some(dir), Some(key)) = (&dir, &key) {
         if text_bytes.len() >= 1024 {
             write_cache_file(dir, key, total_insns, sec_addr, &aot.native_text, &pc_offsets);
+            // From the file, so that what is not in use need not be in memory.
+            if let Some(cached) = read_cache_file_mapped(&dir.join(format!("{key}.aotbin"))) {
+                return Ok(cached);
+            }
         }
     }
 

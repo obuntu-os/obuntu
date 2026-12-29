@@ -63,11 +63,11 @@ pub fn with<T: Default + 'static, R>(o: Id, f: impl FnOnce(&mut T) -> R) -> R {
         None => f(&mut T::default()),
     }
 }
-pub extern "C" fn init<T: Default + 'static>(this: Id, _: Sel) -> Id {
+pub extern "C-unwind" fn init<T: Default + 'static>(this: Id, _: Sel) -> Id {
     with::<T, _>(this, |_| ());
     this
 }
-pub extern "C" fn same(this: Id, _: Sel) -> Id {
+pub extern "C-unwind" fn same(this: Id, _: Sel) -> Id {
     objc_retain(this)
 }
 /// Calls a block; its code is the third word.

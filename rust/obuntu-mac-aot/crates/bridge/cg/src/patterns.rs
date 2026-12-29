@@ -203,7 +203,7 @@ extern "C" fn synchronize(_: *mut c_void) {
 // ---------------------------------------------------------------- Paths and displays
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn path_add_arc(path: *mut c_void, m: *const CGAffineTransform, x: f64, y: f64, radius: f64, from: f64, to: f64, clockwise: bool) {
+pub extern "C" fn path_add_arc(path: *mut c_void, m: *const CGAffineTransform, x: f64, y: f64, radius: f64, from: f64, to: f64, clockwise: bool) {
     use std::f64::consts::{FRAC_PI_2, TAU};
     // SAFETY: the caller's path and transform.
     let (Some(path), m) = (unsafe { path.cast::<CGPath>().as_mut() }, unsafe { m.as_ref() }) else { return };

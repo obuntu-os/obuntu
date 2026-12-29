@@ -227,7 +227,7 @@ extern "C" fn arrive(linux: c_int, info: *const u8, uctx: *mut u8) {
     if fault_hook(linux, info, uctx) {
         return;
     }
-    if is_fault(linux) && std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
+    if (is_fault(linux) || linux == 6) && std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
         return unsafe { leave_to_engine(linux, info, uctx) };
     }
     let errno = crate::darwin_error();
@@ -543,6 +543,59 @@ pub extern "C" fn darwin_cxa_finalize(library: u64) {
         if let Some(e) = e {
             run(e);
         }
+    }
+}
+
+/// What the engine itself still has to do when a program ends.
+static OURS: Mutex<Vec<extern "C" fn()>> = Mutex::new(Vec::new());
+extern "C" fn end_ours() {
+    while let Some(f) = { OURS.lock().unwrap_or_else(|e| e.into_inner()).pop() } {
+        f();
+    }
+}
+/// Has something done when the program ends, after its own handlers.
+pub fn at_end(f: extern "C" fn()) {
+    unsafe extern "C" {
+        fn atexit(f: extern "C" fn()) -> c_int;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // For ends that do not come by `end`.
+    ONCE.call_once(|| unsafe {
+        atexit(end_ours);
+    });
+    OURS.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+}
+/// Ends the program: its own handlers run, and what the engine has to save is saved. The
+/// libraries of the system are not taken down, as other threads are still in the middle of them:
+/// one that loads a page would find that OpenSSL has let go of its settings.
+pub fn end(code: c_int) -> ! {
+    unsafe extern "C" {
+        fn fflush(file: *mut c_void) -> c_int;
+        fn _exit(code: c_int) -> !;
+    }
+    static BY: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+    let me = std::thread::current().id();
+    let first = *BY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(me);
+    while first != me {
+        // Another ends it already.
+        std::thread::park();
+    }
+    // Threads that end meanwhile do so as ever: a handler may wait for what they do last.
+    // A handler may ask for another.
+    const ROUNDS: usize = 16;
+    for _ in 0..ROUNDS {
+        if AT_EXIT.lock().unwrap_or_else(|e| e.into_inner()).iter().all(Option::is_none) {
+            break;
+        }
+        darwin_cxa_finalize(0);
+    }
+    end_ours();
+    crate::gs_tls::mark_process_exiting();
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // SAFETY: writes out what waits, and ends.
+    unsafe {
+        fflush(std::ptr::null_mut());
+        _exit(code)
     }
 }
 

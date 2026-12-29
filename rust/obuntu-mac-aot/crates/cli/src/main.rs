@@ -64,11 +64,21 @@ fn usage() {
            obuntu-mac-aot store <featured|categories|search|info|install|installed|update|remove> [opts]\n  \
            obuntu-mac-aot run --elf <path.aot.elf> [--cache <bundle.omc>] [--telemetry-json <path>]\n  \
            obuntu-mac-aot exec <macho-or-app> [--arch auto|arm64|x86_64] [--lib-dir <dir>] [--verbose] [-- <args...>]\n  \
-           obuntu-mac-aot bench <path...> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--json <path>]"
+           obuntu-mac-aot bench <path...> [--arch auto|arm64|x86_64] [--cache-dir <dir>] [--json <path>]\n  \
+           obuntu-mac-aot sdk <generate|probe> [opts]\n  \
+           obuntu-mac-aot build --name <App> --sdk <dir> --out <dir> [opts] <sources...>\n  \
+           obuntu-mac-aot lipo -o <universal> <slice1> <slice2> [...]\n  \
+           obuntu-mac-aot codesign [--verify] [--identifier <id>] [opts] <macho-or-app>\n  \
+           obuntu-mac-aot dmg --app <App.app> -o <Out.dmg> [--volume-name <Name>]\n  \
+           obuntu-mac-aot pkg --app <App.app> -o <Out.pkg> [--bundle-id <id>] [--version <ver>]\n  \
+           obuntu-mac-aot validate [--store|--notarize] <App.app|App.dmg|App.pkg>\n  \
+           obuntu-mac-aot notarize <submit|status> --issuer-id <UUID> --key-id <KID> --key-p8 <file> <arg>\n  \
+           obuntu-mac-aot staple --ticket <ticket.der> <App.app|App.dmg|App.pkg>"
     );
 }
 
 fn main() {
+    obuntu_mac_builder::driver::check_darwin_ld_trampoline();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         usage();
@@ -94,6 +104,15 @@ fn main() {
         "run" => cmd_run(&args[2..]),
         "exec" => cmd_exec(&args[2..]),
         "bench" => cmd_bench(&args[2..]),
+        "sdk" => cmd_sdk(&args[2..]),
+        "build" => obuntu_mac_builder::cli_build(&args[2..]),
+        "lipo" => obuntu_mac_builder::cli_lipo(&args[2..]),
+        "codesign" => obuntu_mac_builder::cli_codesign(&args[2..]),
+        "dmg" => obuntu_mac_builder::cli_dmg(&args[2..]),
+        "pkg" => obuntu_mac_builder::cli_pkg(&args[2..]),
+        "validate" => obuntu_mac_builder::cli_validate(&args[2..]),
+        "notarize" => obuntu_mac_builder::cli_notarize(&args[2..]),
+        "staple" => obuntu_mac_builder::cli_staple(&args[2..]),
         "-h" | "--help" | "help" => {
             usage();
             Ok(())
@@ -116,6 +135,21 @@ fn run_mach_broker_daemon() -> ! {
     unsafe { prctl(15, c"mach-broker".as_ptr() as usize, 0, 0, 0) };
     obuntu_abi_darwin::mach_ipc_broker::run_broker_daemon(3, std::time::Duration::from_secs(5));
     std::process::exit(0);
+}
+
+fn cmd_sdk(args: &[String]) -> Result<(), String> {
+    let table = abi_host::symbol_table();
+    let _ = obuntu_bridge_appkit::init_appkit_classes();
+    let classes: Vec<String> = obuntu_abi_objc::runtime::all_registered_classes()
+        .into_iter()
+        .filter(|p| !p.is_null())
+        .map(|p| unsafe { (&*p).name.clone() })
+        .collect();
+    let inv = obuntu_mac_builder::sdk::SymbolInventory::from_live(
+        table.keys().copied(),
+        classes,
+    );
+    obuntu_mac_builder::cli_sdk(args, Some(&inv))
 }
 
 fn cmd_probe() -> Result<(), String> {
@@ -899,6 +933,14 @@ fn cmd_brew(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an argument is a link: a scheme, then a colon.
+fn is_link(a: &str) -> bool {
+    a.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+}
+fn to_open(a: &str) -> bool {
+    !a.starts_with('-') && (is_link(a) || Path::new(a).exists())
+}
+
 fn cmd_exec(args: &[String]) -> Result<(), String> {
     let target = Path::new(args.first().ok_or("exec requires <macho-or-app>")?);
     let mut pref = ArchPreference::Auto;
@@ -906,10 +948,13 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     let mut verbose = false;
     let mut link_only = false;
     let mut prog_args = Vec::<String>::new();
+    // What comes after `--` is for the program as it is.
+    let mut plain = usize::MAX;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--" => {
+                plain = prog_args.len();
                 prog_args.extend_from_slice(&args[i + 1..]);
                 break;
             }
@@ -929,7 +974,15 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
         target.to_path_buf()
     };
     if !link_only {
+        obuntu_abi_darwin::tidy::begin();
         identity::adopt(&macho_path);
+    }
+    // On a Mac an app is told of the files and links it is to open; they are not arguments.
+    if is_app {
+        let (open, rest) = prog_args.into_iter().enumerate().partition::<Vec<_>, _>(|(i, a)| *i < plain && to_open(a));
+        prog_args = rest.into_iter().map(|a| a.1).collect();
+        let whole = |a: String| if is_link(&a) { a } else { std::path::absolute(&a).map_or(a, |p| p.to_string_lossy().into_owned()) };
+        obuntu_bridge_appkit::documents::open_at_start(open.into_iter().map(|a| whole(a.1)).collect());
     }
     // Apps start in `/`, as launchd starts them on macOS: an app that treats "the current
     // directory" as its own scratch space must never be pointed at the user's files.
@@ -947,7 +1000,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
         macho_path
     };
 
-    let tel = TelemetrySink::new();
+    let tel = TelemetrySink::counting();
     let prog = load_macho_program(&macho_path, pref, &lib_dirs, &tel)?;
     if verbose {
         eprintln!(
@@ -974,7 +1027,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     let code = prog.run_main(&prog_args)?;
     // Keep guest Mach-O images mapped while process exit runs guest `__cxa_atexit` destructors!
     std::mem::forget(prog);
-    std::process::exit(code);
+    obuntu_abi_darwin::signals::end(code);
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {

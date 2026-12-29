@@ -30,55 +30,55 @@ fn ctrl_state() -> &'static Mutex<ControlExtraState> {
     CTRL_STATE.get_or_init(|| Mutex::new(ControlExtraState::default()))
 }
 
-extern "C" fn ctrl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ctrl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
-extern "C" fn set_delegate(obj: *mut c_void, _: *const c_char, d: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_delegate(obj: *mut c_void, _: *const c_char, d: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().delegate.insert(obj as usize, d);
     std::ptr::null_mut()
 }
-extern "C" fn get_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn get_delegate(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().delegate.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
 }
-extern "C" fn set_data_source(obj: *mut c_void, _: *const c_char, d: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_data_source(obj: *mut c_void, _: *const c_char, d: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().data_source.insert(obj as usize, d);
     std::ptr::null_mut()
 }
-extern "C" fn get_data_source(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn get_data_source(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().data_source.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
 }
-extern "C" fn set_selected(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_selected(obj: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().selected_index.insert(obj as usize, idx as isize);
     std::ptr::null_mut()
 }
-extern "C" fn get_selected(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn get_selected(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().selected_index.get(&(obj as usize)).copied().unwrap_or(-1) as usize as *mut c_void
 }
-extern "C" fn set_double_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_double_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().double_val.insert(obj as usize, v);
     std::ptr::null_mut()
 }
-extern "C" fn get_double_val(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn get_double_val(obj: *mut c_void, _: *const c_char) -> f64 {
     ctrl_state().lock().unwrap().double_val.get(&(obj as usize)).copied().unwrap_or(0.0)
 }
-extern "C" fn set_min_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_min_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().min_max.entry(obj as usize).or_insert((0.0, 100.0)).0 = v;
     std::ptr::null_mut()
 }
-extern "C" fn get_min_val(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn get_min_val(obj: *mut c_void, _: *const c_char) -> f64 {
     ctrl_state().lock().unwrap().min_max.get(&(obj as usize)).map(|v| v.0).unwrap_or(0.0)
 }
-extern "C" fn set_max_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_max_val(obj: *mut c_void, _: *const c_char, bits: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let v = obuntu_abi_objc::dispatch::msg_f64(0, bits);
     ctrl_state().lock().unwrap().min_max.entry(obj as usize).or_insert((0.0, 100.0)).1 = v;
     std::ptr::null_mut()
 }
-extern "C" fn get_max_val(obj: *mut c_void, _: *const c_char) -> f64 {
+extern "C-unwind" fn get_max_val(obj: *mut c_void, _: *const c_char) -> f64 {
     ctrl_state().lock().unwrap().min_max.get(&(obj as usize)).map(|v| v.1).unwrap_or(100.0)
 }
-extern "C" fn add_item_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn add_item_title(obj: *mut c_void, _: *const c_char, t: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = ctrl_state().lock().unwrap();
     let list = st.items.entry(obj as usize).or_default();
     list.push(extract_string(t as *const c_void));
@@ -87,16 +87,16 @@ extern "C" fn add_item_title(obj: *mut c_void, _: *const c_char, t: usize, _: us
     }
     std::ptr::null_mut()
 }
-extern "C" fn remove_all_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn remove_all_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = ctrl_state().lock().unwrap();
     st.items.remove(&(obj as usize));
     st.selected_index.insert(obj as usize, -1);
     std::ptr::null_mut()
 }
-extern "C" fn num_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn num_items(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().items.get(&(obj as usize)).map(|v| v.len()).unwrap_or(0) as *mut c_void
 }
-extern "C" fn title_of_selected(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn title_of_selected(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let st = ctrl_state().lock().unwrap();
     let idx = st.selected_index.get(&(obj as usize)).copied().unwrap_or(-1);
     if idx >= 0 {
@@ -106,43 +106,43 @@ extern "C" fn title_of_selected(obj: *mut c_void, _: *const c_char, _: usize, _:
     }
     std::ptr::null_mut()
 }
-extern "C" fn set_seg_count(obj: *mut c_void, _: *const c_char, c: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_seg_count(obj: *mut c_void, _: *const c_char, c: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().segment_count.insert(obj as usize, c as isize);
     std::ptr::null_mut()
 }
-extern "C" fn get_seg_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn get_seg_count(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().segment_count.get(&(obj as usize)).copied().unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn set_bool_flag(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn set_bool_flag(obj: *mut c_void, _: *const c_char, f: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().bool_flag.insert(obj as usize, f != 0);
     std::ptr::null_mut()
 }
-extern "C" fn get_bool_flag(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn get_bool_flag(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().bool_flag.get(&(obj as usize)).copied().unwrap_or(false) as usize as *mut c_void
 }
-extern "C" fn imageview_with_image(cls: *mut c_void, _: *const c_char, img: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_with_image(cls: *mut c_void, _: *const c_char, img: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let inst = class_createInstance(cls as *const ObjcClass, 0);
     ctrl_state().lock().unwrap().image_view_image.insert(inst as usize, img);
     inst
 }
-extern "C" fn imageview_get_image(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_get_image(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_image.get(&(obj as usize)).copied().unwrap_or(0) as *mut c_void
 }
-extern "C" fn imageview_set_image(obj: *mut c_void, _: *const c_char, img: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_set_image(obj: *mut c_void, _: *const c_char, img: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_image.insert(obj as usize, img);
     std::ptr::null_mut()
 }
-extern "C" fn imageview_get_scaling(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_get_scaling(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_scaling.get(&(obj as usize)).copied().unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn imageview_set_scaling(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_set_scaling(obj: *mut c_void, _: *const c_char, s: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_scaling.insert(obj as usize, s as isize);
     std::ptr::null_mut()
 }
-extern "C" fn imageview_get_alignment(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_get_alignment(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_alignment.get(&(obj as usize)).copied().unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn imageview_set_alignment(obj: *mut c_void, _: *const c_char, a: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn imageview_set_alignment(obj: *mut c_void, _: *const c_char, a: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     ctrl_state().lock().unwrap().image_view_alignment.insert(obj as usize, a as isize);
     std::ptr::null_mut()
 }

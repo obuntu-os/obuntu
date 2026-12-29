@@ -256,6 +256,48 @@ pub fn spawn(closure: Closure, executor: Executor) {
     release(new_task(flags, Options { executor, group: 0 }, 0, entry, false));
 }
 
+/// Starts an async Swift closure without arguments or result on the main thread, as a task of its
+/// own, which the caller gets (+1) to call it off with. Where Swift's own library runs the tasks
+/// it has to be one of that library's.
+pub fn start_on_main(function: u64, closure: u64, priority: u8) -> u64 {
+    let flags = priority as u64 | create::ENQUEUE;
+    let theirs = crate::stdlib::external_stdlib();
+    if theirs.has_concurrency && theirs.task_main_executor != 0 {
+        /// The option that says where a task begins.
+        #[repr(C)]
+        struct OnExecutor {
+            kind: u64,
+            next: u64,
+            executor: [u64; 2],
+        }
+        #[repr(C)]
+        struct Two(u64, u64);
+        // SAFETY: the library's functions, with the arguments they are declared with; the Swift
+        // convention passes these as C does.
+        unsafe {
+            let main: extern "C" fn() -> Two = std::mem::transmute(theirs.task_main_executor as usize);
+            let new: extern "C" fn(u64, u64, u64, u64, u64) -> Two = std::mem::transmute(theirs.task_create as usize);
+            let main = main();
+            let option = OnExecutor { kind: 0, next: 0, executor: [main.0, main.1] };
+            return new(flags, &raw const option as u64, theirs.void_meta + 8, function, retain(closure)).0;
+        }
+    }
+    let (function, context_size) = unpack(function);
+    let entry = Entry { function, context_size, closure: retain(closure) };
+    new_task(flags, Options { executor: Executor::main(), group: 0 }, 0, entry, false)
+}
+/// Calls such a task off and lets go of it.
+pub fn call_off(task: u64) {
+    let theirs = crate::stdlib::external_stdlib();
+    if theirs.has_concurrency && theirs.task_cancel != 0 {
+        // SAFETY: as above.
+        unsafe { std::mem::transmute::<usize, extern "C" fn(u64)>(theirs.task_cancel as usize)(task) };
+    } else {
+        cancel(task);
+    }
+    release(task);
+}
+
 extern "C" fn body_start(_: &mut SwiftFrame) {
     let s = state(current_task());
     let mut call = SwiftCall { func: s.entry, self_: s.closure, async_ctx: s.context, ..Default::default() };

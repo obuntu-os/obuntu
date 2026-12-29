@@ -126,7 +126,7 @@ fn goes_on(this: Id, (path, error): &Trouble) -> bool {
     let e = send(class("NSError"), "errorWithDomain:code:userInfo:", &[text("NSCocoaErrorDomain") as usize, code as usize, info as usize]);
     call(handler.get(), &[url as u64, e as u64]) & 0xff != 0
 }
-extern "C" fn next(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn next(this: Id, _: Sel) -> Id {
     loop {
         match with::<Walk, _>(this, Walk::next) {
             Ok(None) => return NIL,
@@ -141,11 +141,11 @@ extern "C" fn next(this: Id, _: Sel) -> Id {
         }
     }
 }
-extern "C" fn rest(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn rest(this: Id, s: Sel) -> Id {
     let all = std::iter::from_fn(|| Some(next(this, s)).filter(|o| !o.is_null()));
     array(all.collect())
 }
-extern "C" fn fast(this: Id, s: Sel, state: *mut crate::collections::NSFastEnumerationState, room: *mut Id, n: usize) -> usize {
+extern "C-unwind" fn fast(this: Id, s: Sel, state: *mut crate::collections::NSFastEnumerationState, room: *mut Id, n: usize) -> usize {
     let (Some(st), false) = (unsafe { state.as_mut() }, room.is_null()) else { return 0 };
     static SAME: usize = 0;
     st.state = 1;
@@ -159,7 +159,7 @@ extern "C" fn fast(this: Id, s: Sel, state: *mut crate::collections::NSFastEnume
     unsafe { *room = o };
     1
 }
-extern "C" fn skip(this: Id, _: Sel) {
+extern "C-unwind" fn skip(this: Id, _: Sel) {
     with::<Walk, _>(this, |w| {
         if std::mem::take(&mut w.enters) {
             return;
@@ -173,27 +173,27 @@ extern "C" fn skip(this: Id, _: Sel) {
         }
     });
 }
-extern "C" fn level(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn level(this: Id, _: Sel) -> usize {
     with::<Walk, _>(this, |w| w.last.as_ref().map_or(0, |l| l.1))
 }
-extern "C" fn is_after(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_after(this: Id, _: Sel) -> bool {
     with::<Walk, _>(this, |w| w.is_after)
 }
 fn attributes(p: &Path) -> Id {
     let m = send(class("NSFileManager"), "defaultManager", &[]);
     send(m, "attributesOfItemAtPath:error:", &[text(&p.to_string_lossy()) as usize, 0])
 }
-extern "C" fn of_last(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn of_last(this: Id, _: Sel) -> Id {
     with::<Walk, _>(this, |w| w.last.as_ref().map(|l| l.0.clone())).map_or(NIL, |p| attributes(&p))
 }
-extern "C" fn of_root(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn of_root(this: Id, _: Sel) -> Id {
     let p = with::<Walk, _>(this, |w| w.root.clone());
     attributes(&p)
 }
-extern "C" fn at_path(_: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn at_path(_: Id, _: Sel, p: Id) -> Id {
     string(p).filter(|p| !p.is_empty()).map_or(NIL, |p| begin(p.into(), true, 0, Held::default()))
 }
-extern "C" fn at_url(_: Id, _: Sel, url: Id, _keys: Id, options: usize, handler: Id) -> Id {
+extern "C-unwind" fn at_url(_: Id, _: Sel, url: Id, _keys: Id, options: usize, handler: Id) -> Id {
     let Some(p) = crate::url_date::nsurl_to_path(url) else { return NIL };
     begin(p.trim_end_matches('/').to_owned().into(), false, options, keep_block(handler))
 }
