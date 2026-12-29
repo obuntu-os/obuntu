@@ -1,0 +1,136 @@
+//! The names CoreVideo has for things, with the texts they are.
+
+use obuntu_abi_foundation::strings::nsstring_from_str;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// Without the `_kCV` they all begin with.
+const NAMES: &[(&str, &str)] = &[
+    ("BufferPropagatedAttachmentsKey", "PropagatedAttachments"),
+    ("BufferNonPropagatedAttachmentsKey", "NonPropagatedAttachments"),
+    ("BufferMovieTimeKey", "QTMovieTime"),
+    ("BufferTimeValueKey", "TimeValue"),
+    ("BufferTimeScaleKey", "TimeScale"),
+    ("ImageBufferCGColorSpaceKey", "CGColorSpace"),
+    ("ImageBufferCleanApertureKey", "CVCleanAperture"),
+    ("ImageBufferCleanApertureWidthKey", "Width"),
+    ("ImageBufferCleanApertureHeightKey", "Height"),
+    ("ImageBufferCleanApertureHorizontalOffsetKey", "HorizontalOffset"),
+    ("ImageBufferCleanApertureVerticalOffsetKey", "VerticalOffset"),
+    ("ImageBufferPreferredCleanApertureKey", "CVPreferredCleanAperture"),
+    ("ImageBufferFieldCountKey", "CVFieldCount"),
+    ("ImageBufferFieldDetailKey", "CVFieldDetail"),
+    ("ImageBufferFieldDetailTemporalTopFirst", "TemporalTopFirst"),
+    ("ImageBufferFieldDetailTemporalBottomFirst", "TemporalBottomFirst"),
+    ("ImageBufferFieldDetailSpatialFirstLineEarly", "SpatialFirstLineEarly"),
+    ("ImageBufferFieldDetailSpatialFirstLineLate", "SpatialFirstLineLate"),
+    ("ImageBufferPixelAspectRatioKey", "CVPixelAspectRatio"),
+    ("ImageBufferPixelAspectRatioHorizontalSpacingKey", "HorizontalSpacing"),
+    ("ImageBufferPixelAspectRatioVerticalSpacingKey", "VerticalSpacing"),
+    ("ImageBufferDisplayDimensionsKey", "CVDisplayDimensions"),
+    ("ImageBufferDisplayWidthKey", "DisplayWidth"),
+    ("ImageBufferDisplayHeightKey", "DisplayHeight"),
+    ("ImageBufferGammaLevelKey", "CVImageBufferGammaLevel"),
+    ("ImageBufferICCProfileKey", "CVImageBufferICCProfile"),
+    ("ImageBufferYCbCrMatrixKey", "CVImageBufferYCbCrMatrix"),
+    ("ImageBufferYCbCrMatrix_ITU_R_709_2", "ITU_R_709_2"),
+    ("ImageBufferYCbCrMatrix_ITU_R_601_4", "ITU_R_601_4"),
+    ("ImageBufferYCbCrMatrix_SMPTE_240M_1995", "SMPTE_240M_1995"),
+    ("ImageBufferYCbCrMatrix_ITU_R_2020", "ITU_R_2020"),
+    ("ImageBufferColorPrimariesKey", "CVImageBufferColorPrimaries"),
+    ("ImageBufferColorPrimaries_ITU_R_709_2", "ITU_R_709_2"),
+    ("ImageBufferColorPrimaries_EBU_3213", "EBU_3213"),
+    ("ImageBufferColorPrimaries_SMPTE_C", "SMPTE_C"),
+    ("ImageBufferColorPrimaries_P22", "P22"),
+    ("ImageBufferColorPrimaries_DCI_P3", "DCI_P3"),
+    ("ImageBufferColorPrimaries_P3_D65", "P3_D65"),
+    ("ImageBufferColorPrimaries_ITU_R_2020", "ITU_R_2020"),
+    ("ImageBufferTransferFunctionKey", "CVImageBufferTransferFunction"),
+    ("ImageBufferTransferFunction_ITU_R_709_2", "ITU_R_709_2"),
+    ("ImageBufferTransferFunction_SMPTE_240M_1995", "SMPTE_240M_1995"),
+    ("ImageBufferTransferFunction_UseGamma", "UseGamma"),
+    ("ImageBufferTransferFunction_sRGB", "IEC_sRGB"),
+    ("ImageBufferTransferFunction_ITU_R_2020", "ITU_R_2020"),
+    ("ImageBufferTransferFunction_SMPTE_ST_428_1", "SMPTE_ST_428_1"),
+    ("ImageBufferTransferFunction_SMPTE_ST_2084_PQ", "SMPTE_ST_2084_PQ"),
+    ("ImageBufferTransferFunction_ITU_R_2100_HLG", "ITU_R_2100_HLG"),
+    ("ImageBufferTransferFunction_Linear", "Linear"),
+    ("ImageBufferChromaLocationTopFieldKey", "CVImageBufferChromaLocationTopField"),
+    ("ImageBufferChromaLocationBottomFieldKey", "CVImageBufferChromaLocationBottomField"),
+    ("ImageBufferChromaLocation_Left", "Left"),
+    ("ImageBufferChromaLocation_Center", "Center"),
+    ("ImageBufferChromaLocation_TopLeft", "TopLeft"),
+    ("ImageBufferChromaLocation_Top", "Top"),
+    ("ImageBufferChromaLocation_BottomLeft", "BottomLeft"),
+    ("ImageBufferChromaLocation_Bottom", "Bottom"),
+    ("ImageBufferChromaLocation_DV420", "DV 4:2:0"),
+    ("ImageBufferChromaSubsamplingKey", "CVImageBufferChromaSubsampling"),
+    ("ImageBufferChromaSubsampling_420", "4:2:0"),
+    ("ImageBufferChromaSubsampling_422", "4:2:2"),
+    ("ImageBufferChromaSubsampling_411", "4:1:1"),
+    ("ImageBufferAlphaChannelIsOpaque", "AlphaChannelIsOpaque"),
+    ("ImageBufferAlphaChannelModeKey", "AlphaChannelMode"),
+    ("ImageBufferAlphaChannelMode_StraightAlpha", "StraightAlpha"),
+    ("ImageBufferAlphaChannelMode_PremultipliedAlpha", "PremultipliedAlpha"),
+    ("ImageBufferMasteringDisplayColorVolumeKey", "MasteringDisplayColorVolume"),
+    ("ImageBufferContentLightLevelInfoKey", "ContentLightLevelInfo"),
+    ("ImageBufferAmbientViewingEnvironmentKey", "AmbientViewingEnvironment"),
+    ("PixelBufferPixelFormatTypeKey", "PixelFormatType"),
+    ("PixelBufferMemoryAllocatorKey", "MemoryAllocator"),
+    ("PixelBufferWidthKey", "Width"),
+    ("PixelBufferHeightKey", "Height"),
+    ("PixelBufferExtendedPixelsLeftKey", "ExtendedPixelsLeft"),
+    ("PixelBufferExtendedPixelsTopKey", "ExtendedPixelsTop"),
+    ("PixelBufferExtendedPixelsRightKey", "ExtendedPixelsRight"),
+    ("PixelBufferExtendedPixelsBottomKey", "ExtendedPixelsBottom"),
+    ("PixelBufferBytesPerRowAlignmentKey", "BytesPerRowAlignment"),
+    ("PixelBufferCGBitmapContextCompatibilityKey", "CGBitmapContextCompatibility"),
+    ("PixelBufferCGImageCompatibilityKey", "CGImageCompatibility"),
+    ("PixelBufferOpenGLCompatibilityKey", "OpenGLCompatibility"),
+    ("PixelBufferMetalCompatibilityKey", "MetalCompatibility"),
+    ("PixelBufferPlaneAlignmentKey", "PlaneAlignment"),
+    ("PixelBufferIOSurfacePropertiesKey", "IOSurfaceProperties"),
+    ("PixelBufferIOSurfaceOpenGLTextureCompatibilityKey", "IOSurfaceOpenGLTextureCompatibility"),
+    ("PixelBufferIOSurfaceCoreAnimationCompatibilityKey", "IOSurfaceCoreAnimationCompatibility"),
+    ("PixelBufferPoolMinimumBufferCountKey", "MinimumBufferCount"),
+    ("PixelBufferPoolMaximumBufferAgeKey", "MaximumBufferAge"),
+    ("PixelBufferPoolAllocationThresholdKey", "BufferPoolAllocationThreshold"),
+    ("PixelFormatName", "Name"),
+    ("PixelFormatConstant", "PixelFormat"),
+    ("PixelFormatCodecType", "CodecType"),
+    ("PixelFormatFourCC", "FourCC"),
+    ("PixelFormatContainsAlpha", "ContainsAlpha"),
+    ("PixelFormatContainsYCbCr", "ContainsYCbCr"),
+    ("PixelFormatContainsRGB", "ContainsRGB"),
+    ("PixelFormatContainsGrayscale", "ContainsGrayscale"),
+    ("PixelFormatComponentRange", "ComponentRange"),
+    ("PixelFormatComponentRange_VideoRange", "VideoRange"),
+    ("PixelFormatComponentRange_FullRange", "FullRange"),
+    ("PixelFormatComponentRange_WideRange", "WideRange"),
+    ("PixelFormatPlanes", "Planes"),
+    ("PixelFormatBlockWidth", "BlockWidth"),
+    ("PixelFormatBlockHeight", "BlockHeight"),
+    ("PixelFormatBitsPerBlock", "BitsPerBlock"),
+    ("PixelFormatHorizontalSubsampling", "HorizontalSubsampling"),
+    ("PixelFormatVerticalSubsampling", "VerticalSubsampling"),
+    ("MetalTextureCacheMaximumTextureAgeKey", "MaximumTextureAge"),
+    ("MetalTextureUsage", "MTLTextureUsage"),
+    ("MetalTextureStorageMode", "MTLTextureStorageMode"),
+];
+
+pub(crate) fn register(syms: &mut HashMap<&'static str, usize>) {
+    // Each is a word with a string in it.
+    static ALL: OnceLock<Vec<(String, usize)>> = OnceLock::new();
+    let all = ALL.get_or_init(|| NAMES.iter().map(|(n, v)| (format!("_kCV{n}"), nsstring_from_str(v) as usize)).collect());
+    const SURFACE: [(&str, &str); 4] = [("_kIOSurfaceName", "IOSurfaceName"), ("_kIOSurfaceCacheMode", "IOSurfaceCacheMode"), ("_kIOSurfacePixelSizeCastingAllowed", "IOSurfacePixelSizeCastingAllowed"), ("_kIOSurfaceSubsampling", "IOSurfaceSubsampling")];
+    static WORDS: OnceLock<[usize; 4]> = OnceLock::new();
+    let words = WORDS.get_or_init(|| SURFACE.map(|(_, v)| nsstring_from_str(v) as usize));
+    for ((n, _), w) in SURFACE.iter().zip(words) {
+        syms.insert(n, w as *const usize as usize);
+    }
+    static GLOBAL: OnceLock<usize> = OnceLock::new();
+    syms.insert("_kIOSurfaceIsGlobal", GLOBAL.get_or_init(|| nsstring_from_str("IOSurfaceIsGlobal") as usize) as *const usize as usize);
+    for (n, v) in all {
+        syms.insert(n.as_str(), v as *const usize as usize);
+    }
+}

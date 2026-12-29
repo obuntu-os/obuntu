@@ -70,7 +70,9 @@ class TextOnlyPlanner(PilotProvider):
         if not obs.a11y_text and not obs.active_window:
             raise ProviderError("Nothing to plan from: the accessibility tree is empty.")
         schema = jsonplan.action_schema("elements", obs.element_ids)
-        prompt = jsonplan.build_user_prompt(session.goal, obs, session.history, session.steps)
+        prompt = jsonplan.build_user_prompt(
+            session.goal, obs, session.history, session.steps, policy=session.state.get("_policy"),
+        )
         raw, label = self.complete([{"role": "user", "content": prompt}], jsonplan.ELEMENTS_SYSTEM, schema)
         if label == "offline":
             raise ProviderError(raw or "No AI backend available.")

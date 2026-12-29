@@ -25,6 +25,7 @@ The built-in `obuntu.android` Flea plugin adds **Install Android App (.apk)** to
 
 ### Super+Space desktop menu
 Open **Super+Space → Apps → Android apps** to:
+- Install an optional Android app store (F-Droid, Aurora Store, or Obtainium — SHA-256 verified)
 - Install an Android `.apk` file
 - Set up the Android runtime (Vanilla or GAPPS)
 - Open installed Android apps
@@ -45,6 +46,8 @@ obuntu-android setup
 obuntu-android setup --gapps
 
 # Install, list, launch, and remove APK apps
+obuntu-android store list [--json]
+obuntu-android store install fdroid [--dry-run] [--json]
 obuntu-android install ~/Downloads/F-Droid.apk [--json]
 obuntu-android list [--json]
 obuntu-android launch org.fdroid.fdroid
@@ -79,6 +82,7 @@ Example `/etc/obuntu/managed/android-apps.json`:
   "android_apps": {
     "enabled": true,
     "allow_android_apps": true,
+    "allow_android_stores": true,
     "allow_gapps": false,
     "blocked_apps": ["com.untrusted.*"]
   }

@@ -1,0 +1,16 @@
+[package]
+name = "obuntu-bridge-coreimage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core Image: pictures made in steps, filters and what draws them"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-surface = { path = "../surface" }
+
+[lints]
+workspace = true

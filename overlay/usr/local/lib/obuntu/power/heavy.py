@@ -6,9 +6,9 @@ CPU/IO weight, a CPU cap that follows the "Background AI work" setting, nice 19 
 
     Light   25% of all cores        Normal  50% of all cores (default)        Full  no cap
 
-and an automatic back-off: when the CPU package stays above 90 °C for 30 s the whole slice is
+and an automatic back-off: when the CPU package stays above 86 °C for 30 s the whole slice is
 frozen (systemd's cgroup freezer, the same as SIGSTOP for everything in it) and a notification
-says so; below 80 °C it is thawed again. The guard (`obuntu-heavy guard`, obuntu-heavy-guard.service)
+says so; below 78 °C it is thawed again. The guard (`obuntu-heavy guard`, obuntu-heavy-guard.service)
 always thaws on exit, so nothing stays frozen if it stops.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ SLICE = "obuntu-heavy.slice"
 LEVELS = {"light": 25, "normal": 50, "full": 100}
 DEFAULT_LEVEL = "normal"
 LABELS = {"light": "Light", "normal": "Normal", "full": "Full"}
-HOT_C, COOL_C, HOLD_S = 90.0, 80.0, 30.0
+HOT_C, COOL_C, HOLD_S = 86.0, 78.0, 30.0        # below the 88 °C where the CPU slows everything down (cooling.py)
 
 
 def config_path(env: dict | None = None) -> pathlib.Path:

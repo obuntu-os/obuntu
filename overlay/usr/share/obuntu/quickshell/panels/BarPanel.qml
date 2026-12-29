@@ -164,10 +164,11 @@ Scope {
         Rectangle {
             id: bpCard
             anchors.fill: parent
-            radius: Theme.radius
-            color: Theme.c.bg
-            border.color: Theme.c.border
+            radius: Theme.panelRadius(Theme.radius)
+            color: Theme.panelBg
+            border.color: Theme.panelBorder
             border.width: 1
+            GlassRim {}
             focus: true
             Keys.onEscapePressed: bp.open = false
             Accessible.role: Accessible.Dialog

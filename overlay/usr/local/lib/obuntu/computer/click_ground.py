@@ -31,7 +31,7 @@ from typing import Any
 from . import Rect, ScreenState, UIElement
 
 MODES = ("off", "a11y", "snap", "retry")
-DEFAULT_MODE = "off"   # logging only until the Gym A/B says otherwise (tools/gym/clicks.py compare)
+DEFAULT_MODE = "retry"   # Gym A/B (n=120 paired: train n=79 p=0.0309 + held-out n=41): 21.7% -> 30.8% (p=0.0266)
 DEFAULT_SNAP_PX = 30
 ALT_PX = 160   # how far a named retry target may be from the model's point
 
