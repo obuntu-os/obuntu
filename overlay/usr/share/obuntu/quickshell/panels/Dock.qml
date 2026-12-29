@@ -615,11 +615,12 @@ PanelWindow {
         // Crisp flat obsidian strip matching TopBar & Go... card
         Rectangle {
             anchors.fill: parent
-            radius: 4
-            color: dock.theme.bg
+            radius: Theme.menuRadius(4)
+            color: Theme.panelBg
             opacity: 0.96
             border.width: 1
-            border.color: dock.theme.border
+            border.color: Theme.panelBorder
+            GlassRim {}
         }
 
         RowLayout {
@@ -688,10 +689,11 @@ PanelWindow {
                     color: "transparent"
                     Rectangle {
                         anchors.fill: parent
-                        radius: 2
-                        color: dock.theme.bg
+                        radius: Theme.menuRadius(2)
+                        color: Theme.panelBg
                         border.width: 1
-                        border.color: dock.theme.border
+                        border.color: Theme.panelBorder
+                        GlassRim {}
                         Text {
                             id: menuTip
                             anchors.centerIn: parent
@@ -830,10 +832,11 @@ PanelWindow {
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
-                            radius: 2
-                            color: dock.theme.bg
+                            radius: Theme.menuRadius(2)
+                            color: Theme.panelBg
                             border.width: 1
-                            border.color: dock.theme.border
+                            border.color: Theme.panelBorder
+                            GlassRim {}
                             Text {
                                 id: label
                                 anchors.centerIn: parent
@@ -962,10 +965,11 @@ PanelWindow {
                         color: "transparent"
                         Rectangle {
                             anchors.fill: parent
-                            radius: 2
-                            color: dock.theme.bg
+                            radius: Theme.menuRadius(2)
+                            color: Theme.panelBg
                             border.width: 1
-                            border.color: dock.theme.border
+                            border.color: Theme.panelBorder
+                            GlassRim {}
                             Text {
                                 id: runLabel
                                 anchors.centerIn: parent
@@ -1138,10 +1142,11 @@ PanelWindow {
 
         Rectangle {
             anchors.fill: parent
-            radius: 2
-            color: dock.theme.bg
+            radius: Theme.menuRadius(2)
+            color: Theme.panelBg
             border.width: 1
-            border.color: dock.theme.border
+            border.color: Theme.panelBorder
+            GlassRim {}
             HoverHandler { id: menuHover }
             focus: true
             Keys.onPressed: ev => { if (!dock.kbActive && dock.menuKey(ev)) ev.accepted = true; }

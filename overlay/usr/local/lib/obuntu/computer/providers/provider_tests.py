@@ -15,6 +15,7 @@ import atexit
 import base64
 import io
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -378,23 +379,71 @@ class LocalVisionTests(unittest.TestCase):
         obj = jsonplan.parse_reply("Action: finished(content='All done')")
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
 
-    def _zoom(self, *replies, size=(1920, 1080)):
+    def _zoom(self, *replies, size=(1920, 1080), model="obuntu-actor-vl"):
         from PIL import Image
-        rec = Recorder(*({"choices": [{"message": {"content": r}}]} for r in replies))
-        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl", transport=rec, probe=lambda u, p: ["obuntu-actor-vl"])
+        rec = Recorder(*(r if isinstance(r, dict) else {"choices": [{"message": {"content": r}}]} for r in replies))
+        b = P.LocalVisionPilot(protocol="openai", model=model, transport=rec, probe=lambda u, p: [model])
         with tempfile.TemporaryDirectory() as td:
             shot = pathlib.Path(td) / "s.png"
             Image.new("RGB", size, (9, 9, 9)).save(shot)
             o = obs(w=1920, h=1080)
             o.screenshot_path = str(shot)
             r = b.step(b.start("go"), o, policy(mode="local"))
-        return r.actions[0], rec.calls
+        return (r.actions[0] if r.actions else r), rec.calls
+
+    @staticmethod
+    def _sure(text, *weak, p=0.3):
+        """A reply with every character its own token; the ones at `weak` have probability p, the others 1."""
+        tokens = [{"token": c, "logprob": math.log(p) if i in weak else 0.0} for i, c in enumerate(text)]
+        return {"choices": [{"message": {"content": text}, "logprobs": {"content": tokens}}]}
+
+    def test_click_question_keeps_the_request_and_leaves_planning_alone(self):
+        act, calls = self._zoom('{"action":"click","x":100,"y":100,"say":"Clicking View"}', "(800, 500)", "(625, 500)")
+        plan, point, zoom = (c["payload"]["messages"] for c in calls)
+        self.assertEqual([m["role"] for m in plan], ["system", "user"])
+        self.assertEqual([c["type"] for c in plan[1]["content"]], ["text", "image_url"])
+        for messages in (point, zoom):
+            self.assertEqual([c["type"] for c in messages[0]["content"]], ["image_url", "text"])
+            self.assertTrue(messages[0]["content"][1]["text"].endswith("Instruction: go"))
+        self.assertEqual(act.say, "Clicking View")
+        self.assertGreater(act.x, 1300)  # near the click answer (800 of 1000), not the plan's own point
+
+    def test_later_clicks_look_for_the_step_and_the_request(self):
+        f = local_vlm.click_instruction
+        self.assertEqual(f("Clicking View", "go", False), "Clicking View (step towards: go)")
+        self.assertEqual((f("Clicking View", "", True), f("", "go", False), f("go", "go", False)), ("Clicking View", "go", "go"))
+
+    def test_zoom_is_skipped_only_when_the_click_is_sure(self):
+        plan = '{"action":"click","x":100,"y":100,"say":"Save"}'
+        act, calls = self._zoom(plan, self._sure("(500, 500)"))
+        self.assertEqual((len(calls), act.x, act.y), (2, 960, 540))
+        for weak in (1, 7):  # first digit of x, second digit of y
+            self.assertEqual(len(self._zoom(plan, self._sure("(500, 500)", weak), "(500, 500)")[1]), 3, weak)
+        self.assertEqual(len(self._zoom(plan, self._sure("(500, 500)", 3), "(500, 500)")[1]), 2)  # last digit hardly matters
+
+    def test_point_confidence_needs_probabilities(self):
+        for data in ({}, {"choices": []}, {"choices": [{"logprobs": None}]}, self._sure("nothing here")):
+            self.assertEqual(local_vlm.point_confidence(data), 0.0)
+        self.assertAlmostEqual(local_vlm.point_confidence(self._sure("(12, 7)", 1, 2, p=0.5)), 0.25)
+
+    def test_unreadable_answer_keeps_the_planned_click(self):
+        act, _ = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "no idea", "no idea")
+        self.assertEqual((act.x, act.y), (960, 540))
+
+    def test_only_clicks_of_obuntu_actors_are_asked(self):
+        self.assertEqual(len(self._zoom('{"action":"type","text":"hi","say":"Typing"}')[1]), 1)
+        plan = '{"action":"click","x":500,"y":500,"say":"Save"}'
+        _, calls = self._zoom(plan, "(500, 500)", model="qwen3-vl-8b")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Instruction: Save", calls[1]["payload"]["messages"][0]["content"][1]["text"])
+        with mock.patch.dict(os.environ, {"OBUNTU_PILOT_POINT_QUESTION": "off"}):
+            self.assertEqual(len(self._zoom(plan, "(500, 500)")[1]), 2)
 
     def test_cascade_zooms_into_the_native_capture_not_the_small_copy(self):
         from PIL import Image
-        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(510, 500)")
-        self.assertEqual(len(calls), 2)
-        url = calls[1]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
+        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(500, 500)", "(510, 500)")
+        self.assertEqual(len(calls), 3)
+        url = calls[2]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
         with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
             self.assertEqual(crop.size, (1024, 665))
         self.assertEqual((act.x, act.y), (970, 540))
@@ -809,6 +858,152 @@ class BareCoordinatePairTests(unittest.TestCase):
         self.assertEqual(jsonplan.parse_reply(text)["text"], 'set "x":1,2} now')
         with self.assertRaises(jsonplan.ProviderError):
             jsonplan.parse_reply('{"action":"click","x":1,2,3}')
+
+
+class HistoryWindowTests(unittest.TestCase):
+    def test_history_k_from_env_and_policy(self) -> None:
+        from computer.providers import jsonplan
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "3"}):
+            self.assertEqual(jsonplan.history_k({"computer": {"history_k": 5}}), 3)
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "all"}):
+            self.assertIsNone(jsonplan.history_k({"computer": {"history_k": 5}}))
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": ""}, clear=False):
+            self.assertEqual(jsonplan.history_k({"computer": {"history_k": 5}}), 5)
+            self.assertIsNone(jsonplan.history_k({"computer": {"history_k": "all"}}))
+            self.assertEqual(jsonplan.history_k({}), jsonplan.DEFAULT_HISTORY_K)
+
+    def test_build_user_prompt_respects_k_and_all(self) -> None:
+        from computer.providers import jsonplan
+        hist = [f"step-{i}" for i in range(1, 10)]
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "3"}):
+            p3 = jsonplan.build_user_prompt("g", obs(image=False), hist, 9)
+        self.assertIn("showing last 3 of 9", p3)
+        self.assertIn("7. step-7", p3)
+        self.assertIn("9. step-9", p3)
+        self.assertNotIn("step-6", p3)
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": "all"}):
+            pall = jsonplan.build_user_prompt("g", obs(image=False), hist, 9)
+        self.assertIn("1. step-1", pall)
+        self.assertIn("9. step-9", pall)
+
+    def test_trim_tool_observations_keeps_last_k_images(self) -> None:
+        from computer.providers.anthropic import trim_tool_observations
+        msgs = []
+        for i in range(5):
+            msgs.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{i}",
+                                                      "content": [{"type": "image", "source": {"data": f"img{i}"}}]}]})
+            msgs.append({"role": "assistant", "content": [{"type": "text", "text": f"ok{i}"}]})
+        trimmed = trim_tool_observations(msgs, 2)
+        user_turns = [m for m in trimmed if m["role"] == "user"]
+        for m in user_turns[:3]:
+            self.assertEqual(m["content"][0]["content"][0]["type"], "text")
+            self.assertIn("omitted", m["content"][0]["content"][0]["text"])
+        for m in user_turns[3:]:
+            self.assertEqual(m["content"][0]["content"][0]["type"], "image")
+
+    def test_local_vlm_records_usage_tokens(self) -> None:
+        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                               probe=lambda *_: ["obuntu-actor-vl"],
+                               transport=lambda *_: {"choices": [{"message": {"content": '{"action":"done","text":"ok"}'}}],
+                                                     "usage": {"prompt_tokens": 1234, "completion_tokens": 18}})
+        r = b.step(b.start("g"), obs(), policy())
+        self.assertTrue(r.done)
+        self.assertEqual(P.normalize_usage(r.usage), {"in": 1234, "out": 18, "cached": 0, "estimated": False})
+
+    def test_policy_history_k_is_honoured_by_providers_without_env(self) -> None:
+        captured: list[str] = []
+
+        def fake_transport(_url, body, _hdr, _to):
+            content = body["messages"][1]["content"]
+            captured.append(content[0]["text"] if isinstance(content, list) else content)
+            return {"choices": [{"message": {"content": '{"action":"done","text":"ok"}'}}]}
+
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_PILOT_HISTORY_K": ""}, clear=False):
+            b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                   probe=lambda *_: ["obuntu-actor-vl"], transport=fake_transport)
+            s = b.start("g")
+            s.history = [f"step-{i}" for i in range(1, 10)]
+            pol = {**policy(), "computer": {**policy()["computer"], "history_k": 3}}
+            b.step(s, obs(), pol)
+            self.assertIn("showing last 3 of 9", captured[-1])
+            self.assertIn("7. step-7", captured[-1])
+            self.assertNotIn("step-6", captured[-1])
+
+            # AnthropicComputerUse trims tool_result images using policy.computer.history_k too
+            sent_msgs: list[Any] = []
+
+            def fake_anth(_url, body, _hdr, _to):
+                sent_msgs.append(body["messages"])
+                return {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}
+
+            a = P.AnthropicComputerUse(key_lookup=lambda _: "sk-ant-test", transport=fake_anth)
+            sa = a.start("g")
+            for i in range(5):
+                sa.state.setdefault("messages", []).append({
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": f"t{i}",
+                                 "content": [{"type": "image", "source": {"data": f"img{i}"}}]}],
+                })
+                sa.state["messages"].append({"role": "assistant", "content": [{"type": "text", "text": f"ok{i}"}]})
+            a.step(sa, obs(), {**policy(mode="hybrid", cloud=True, shots=True),
+                               "computer": {"allow_cloud_screenshots": True, "history_k": 2}})
+            user_turns = [m for m in sent_msgs[-1] if m["role"] == "user"]
+            for m in user_turns[:3]:
+                self.assertEqual(m["content"][0]["content"][0]["type"], "text")
+            for m in user_turns[3:]:
+                self.assertEqual(m["content"][0]["content"][0]["type"], "image")
+
+            # TextOnlyPlanner respects policy.computer.history_k too
+            text_prompts: list[str] = []
+            tp = P.TextOnlyPlanner(complete=lambda msgs, _sys, _sc: (text_prompts.append(msgs[0]["content"]) or '{"action":"done","text":"ok"}', "test"))
+            st = tp.start("g")
+            st.history = [f"step-{i}" for i in range(1, 10)]
+            tp.step(st, obs(image=False), pol)
+            self.assertIn("showing last 3 of 9", text_prompts[-1])
+            self.assertNotIn("step-6", text_prompts[-1])
+
+    def test_local_vlm_accumulates_crop_refinement_usage_including_unparseable(self) -> None:
+        import base64
+        import io
+        from PIL import Image  # type: ignore
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1920, 1080), (10, 20, 30)).save(buf, format="PNG")
+        big_b64 = base64.b64encode(buf.getvalue()).decode()
+        o = P.Observation(
+            a11y_text="<screen/>", screenshot_b64=big_b64,
+            geometry=P.Geometry(0, 0, 1920, 1080, 1920, 1080),
+        )
+
+        # Case 1: Stage 1 + Stage 2 + Stage 3 (tight crop triggered by big jump) -> all 3 summed
+        replies_3 = iter([
+            {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Save"}'}}],
+             "usage": {"prompt_tokens": 1000, "completion_tokens": 20}},
+            {"choices": [{"message": {"content": "(850, 850)"}}],
+             "usage": {"prompt_tokens": 600, "completion_tokens": 8}},
+            {"choices": [{"message": {"content": "(500, 500)"}}],
+             "usage": {"prompt_tokens": 400, "completion_tokens": 6}},
+        ])
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_GROUND_CASCADE": "on"}):
+            b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                   probe=lambda *_: ["obuntu-actor-vl"],
+                                   transport=lambda *_: next(replies_3))
+            r = b.step(b.start("Save file"), o, policy())
+        self.assertEqual(P.normalize_usage(r.usage), {"in": 2000, "out": 34, "cached": 0, "estimated": False})
+
+        # Case 2: Stage 2 returns unparseable coordinates -> its tokens are still counted
+        replies_bad = iter([
+            {"choices": [{"message": {"content": '{"action":"click","x":500,"y":500,"say":"Click Save"}'}}],
+             "usage": {"prompt_tokens": 1000, "completion_tokens": 20}},
+            {"choices": [{"message": {"content": "cannot see button"}}],
+             "usage": {"prompt_tokens": 610, "completion_tokens": 11}},
+        ])
+        with unittest.mock.patch.dict(os.environ, {"OBUNTU_GROUND_CASCADE": "on"}):
+            b2 = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl",
+                                    probe=lambda *_: ["obuntu-actor-vl"],
+                                    transport=lambda *_: next(replies_bad))
+            r2 = b2.step(b2.start("Save file"), o, policy())
+        self.assertEqual(P.normalize_usage(r2.usage), {"in": 1610, "out": 31, "cached": 0, "estimated": False})
 
 
 if __name__ == "__main__":

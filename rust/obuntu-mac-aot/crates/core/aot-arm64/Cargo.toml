@@ -1,0 +1,13 @@
+[package]
+name = "obuntu-aot-arm64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Install-time ARM64-to-x86_64 AOT binary translator, x86_64 Mach-O pre-binder, and Linux ELF64 emitter"
+
+[dependencies]
+obuntu-macho = { path = "../macho" }
+obuntu-telemetry = { path = "../telemetry" }
+
+[lints]
+workspace = true

@@ -60,45 +60,45 @@ class Reexec(unittest.TestCase):
 
 
 class Backoff(unittest.TestCase):
-    def test_pauses_after_30s_over_90(self):
+    def test_pauses_after_30s_over_86(self):
         b = h.Backoff()
-        self.assertEqual(b.feed(91, 0), "")
-        self.assertEqual(b.feed(95, 29), "")
-        self.assertEqual(b.feed(92, 30), "pause")
+        self.assertEqual(b.feed(87, 0), "")
+        self.assertEqual(b.feed(91, 29), "")
+        self.assertEqual(b.feed(88, 30), "pause")
         self.assertTrue(b.paused)
 
     def test_a_dip_resets_the_timer(self):
         b = h.Backoff()
-        b.feed(95, 0)
-        b.feed(85, 20)                                       # below 90: start over
-        self.assertEqual(b.feed(95, 25), "")
-        self.assertEqual(b.feed(95, 54), "")
-        self.assertEqual(b.feed(95, 55), "pause")
+        b.feed(91, 0)
+        b.feed(81, 20)                                       # below 86: start over
+        self.assertEqual(b.feed(91, 25), "")
+        self.assertEqual(b.feed(91, 54), "")
+        self.assertEqual(b.feed(91, 55), "pause")
 
-    def test_exactly_90_is_not_hot(self):
+    def test_exactly_86_is_not_hot(self):
         b = h.Backoff()
-        b.feed(90, 0)
-        self.assertEqual(b.feed(90, 100), "")
+        b.feed(86, 0)
+        self.assertEqual(b.feed(86, 100), "")
 
-    def test_resumes_below_80_only(self):
+    def test_resumes_below_78_only(self):
         b = h.Backoff()
-        b.feed(95, 0)
-        b.feed(95, 31)
-        self.assertEqual(b.feed(85, 40), "")                # between 80 and 90: stay paused
-        self.assertEqual(b.feed(80, 41), "")                # 80 is not below 80
-        self.assertEqual(b.feed(79.9, 42), "resume")
+        b.feed(91, 0)
+        b.feed(91, 31)
+        self.assertEqual(b.feed(81, 40), "")                # between 78 and 86: stay paused
+        self.assertEqual(b.feed(78, 41), "")                # 78 is not below 78
+        self.assertEqual(b.feed(77.9, 42), "resume")
         self.assertFalse(b.paused)
-        self.assertEqual(b.feed(95, 43), "")                # a fresh 30 s window
-        self.assertEqual(b.feed(95, 73), "pause")
+        self.assertEqual(b.feed(91, 43), "")                # a fresh 30 s window
+        self.assertEqual(b.feed(91, 73), "pause")
 
     def test_unknown_temperature_changes_nothing(self):
         b = h.Backoff()
-        b.feed(95, 0)
+        b.feed(91, 0)
         self.assertEqual(b.feed(None, 100), "")
-        self.assertEqual(b.feed(95, 31), "pause")
+        self.assertEqual(b.feed(91, 31), "pause")
 
     def test_guard_freezes_thaws_notifies_and_thaws_on_exit(self):
-        temps = iter([70, 95, 95, 95, 95, 95, 95, 95, 70])     # 5 s steps
+        temps = iter([68, 91, 91, 91, 91, 91, 91, 91, 68])     # 5 s steps
         t = [0.0]
         log = []
         n = [0]
@@ -117,7 +117,7 @@ class Backoff(unittest.TestCase):
         self.assertEqual(log, ["freeze", "notify:Background work paused", "thaw", "notify:Background work resumed"])
 
     def test_guard_thaws_if_stopped_while_paused(self):
-        temps = iter([95] * 12)
+        temps = iter([91] * 12)
         t = [0.0]
         log = []
         n = [0]

@@ -1,0 +1,225 @@
+Item|public.item||||item
+Content|public.content||||content
+CompositeContent|public.composite-content|public.content|||content
+DiskImage|public.disk-image|public.archive|||disk image
+Data|public.data|public.item|||data
+Directory|public.directory|public.item|||directory
+Resolvable|com.apple.resolvable||||resolvable
+SymbolicLink|public.symlink|public.item,com.apple.resolvable|||symbolic link
+Executable|public.executable|public.item|||executable
+MountPoint|com.apple.mount-point|public.item,com.apple.resolvable|||mount point
+AliasFile|com.apple.alias-file|public.data,com.apple.resolvable|||alias
+URLBookmarkData|com.apple.bookmark|public.data,com.apple.resolvable|||bookmark
+URL|public.url|public.data|||URL
+FileURL|public.file-url|public.url|||file URL
+Text|public.text|public.data,public.content|||text
+PlainText|public.plain-text|public.text|txt,text|text/plain|text
+UTF8PlainText|public.utf8-plain-text|public.plain-text||text/plain;charset=utf-8|Unicode text
+UTF16ExternalPlainText|public.utf16-external-plain-text|public.plain-text||text/plain;charset=utf-16|Unicode text
+UTF16PlainText|public.utf16-plain-text|public.plain-text|||Unicode text
+DelimitedText|public.delimited-values-text|public.text|||delimited text
+CommaSeparatedText|public.comma-separated-values-text|public.delimited-values-text|csv|text/csv,text/comma-separated-values|comma-separated values
+TabSeparatedText|public.tab-separated-values-text|public.delimited-values-text|tsv,tab|text/tab-separated-values|tab-separated values
+UTF8TabSeparatedText|public.utf8-tab-separated-values-text|public.tab-separated-values-text,public.utf8-plain-text|||tab-separated values
+RTF|public.rtf|public.text|rtf|text/rtf,application/rtf|RTF document
+HTML|public.html|public.text|html,htm,shtml,shtm|text/html|HTML text
+XML|public.xml|public.text|xml,xsd,dtd|text/xml,application/xml|XML text
+YAML|public.yaml|public.text|yaml,yml|application/x-yaml,text/yaml,text/x-yaml|YAML document
+CSS|public.css|public.text|css|text/css|CSS style sheet
+SourceCode|public.source-code|public.plain-text|||source code
+AssemblyLanguageSource|public.assembly-source|public.source-code|s,asm||assembly source
+CSource|public.c-source|public.source-code|c|text/x-csrc|C source
+ObjectiveCSource|public.objective-c-source|public.source-code|m|text/x-objcsrc|Objective-C source
+SwiftSource|public.swift-source|public.source-code|swift|text/x-swift|Swift source
+CPlusPlusSource|public.c-plus-plus-source|public.source-code|cpp,cp,c++,cc,cxx|text/x-c++src|C++ source
+ObjectiveCPlusPlusSource|public.objective-c-plus-plus-source|public.source-code|mm|text/x-objc++src|Objective-C++ source
+CHeader|public.c-header|public.source-code|h|text/x-chdr|C header
+CPlusPlusHeader|public.c-plus-plus-header|public.source-code|hpp,hh,hp,h++,hxx,ipp|text/x-c++hdr|C++ header
+Script|public.script|public.source-code|||script
+AppleScript|com.apple.applescript.text|public.script|applescript||AppleScript text
+OSAScript|com.apple.applescript.script|public.data,public.script|scpt||AppleScript
+OSAScriptBundle|com.apple.applescript.script-bundle|com.apple.bundle,com.apple.package,public.script|scptd||AppleScript bundle
+JavaScript|com.netscape.javascript-source|public.source-code,public.executable|js,jscript,javascript,mjs|text/javascript,application/javascript,application/x-javascript|JavaScript
+ShellScript|public.shell-script|public.script|sh,command|text/x-sh,application/x-sh|shell script
+PerlScript|public.perl-script|public.shell-script|pl,pm|text/x-perl-script,text/x-perl|Perl script
+PythonScript|public.python-script|public.shell-script|py|text/x-python-script,text/x-python|Python script
+RubyScript|public.ruby-script|public.shell-script|rb,rbw|text/x-ruby-script,text/x-ruby|Ruby script
+PHPScript|public.php-script|public.shell-script|php,php3,php4,ph3,ph4,phtml|text/php,text/x-php-script,application/php,application/x-php|PHP script
+Makefile|public.make-source|public.script|mk,mak,make|text/x-makefile|makefile
+JSON|public.json|public.text|json|application/json|JSON
+GeoJSON|public.geojson|public.json|geojson|application/geo+json|GeoJSON
+PropertyList|com.apple.property-list|public.data|plist||property list
+XMLPropertyList|com.apple.xml-property-list|public.xml,com.apple.property-list|||XML property list
+BinaryPropertyList|com.apple.binary-property-list|com.apple.property-list|||binary property list
+PDF|com.adobe.pdf|public.data,public.composite-content|pdf|application/pdf|PDF document
+RTFD|com.apple.rtfd|com.apple.package,public.composite-content|rtfd||RTF with attachments
+FlatRTFD|com.apple.flat-rtfd|public.data,public.composite-content|||RTF with attachments
+WebArchive|com.apple.webarchive|public.data,public.composite-content|webarchive|application/x-webarchive|web archive
+Image|public.image|public.data,public.content|||image
+JPEG|public.jpeg|public.image|jpeg,jpg,jpe|image/jpeg,image/jpg|JPEG image
+TIFF|public.tiff|public.image|tiff,tif|image/tiff|TIFF image
+GIF|com.compuserve.gif|public.image|gif|image/gif|GIF image
+PNG|public.png|public.image|png|image/png|PNG image
+ICNS|com.apple.icns|public.image|icns|image/x-icns|Apple icon image
+BMP|com.microsoft.bmp|public.image|bmp,dib|image/bmp,image/x-bmp,image/x-ms-bmp|Windows bitmap image
+ICO|com.microsoft.ico|public.image|ico|image/vnd.microsoft.icon,image/x-icon|Windows icon image
+RAWImage|public.camera-raw-image|public.image|||raw image
+SVG|public.svg-image|public.image,public.xml|svg,svgz|image/svg+xml|SVG document
+LivePhoto|com.apple.live-photo||||live photo
+HEIF|public.heif-standard|public.heif|heif,hif|image/heif|HEIF image
+HEIC|public.heic|public.heif|heic|image/heic|HEIC image
+HEICS|public.heics|public.heif|heics|image/heic-sequence|HEIC image sequence
+WebP|org.webmproject.webp|public.image|webp|image/webp|WebP image
+EXR|com.ilm.openexr-image|public.image|exr|image/x-exr|OpenEXR image
+DNG|com.adobe.raw-image|public.camera-raw-image|dng|image/x-adobe-dng|DNG raw image
+JPEGXL|public.jpeg-xl|public.image|jxl|image/jxl|JPEG XL image
+ThreeDContent|public.3d-content|public.content|||3D content
+USD|com.pixar.universal-scene-description|public.3d-content,public.data|usd,usda,usdc||USD scene
+USDZ|com.pixar.universal-scene-description-mobile|public.3d-content,public.data|usdz|model/vnd.usdz+zip|USDZ scene
+RealityFile|com.apple.reality|public.data|reality|model/vnd.reality|reality file
+SceneKitScene|com.apple.scenekit.scene|public.3d-content|scn||SceneKit scene
+ARReferenceObject|com.apple.arobject|public.data|arobject||AR reference object
+AudiovisualContent|public.audiovisual-content|public.data,public.content|||audiovisual content
+Movie|public.movie|public.audiovisual-content|||movie
+Video|public.video|public.movie|||video
+Audio|public.audio|public.audiovisual-content|||audio
+QuickTimeMovie|com.apple.quicktime-movie|public.movie|mov,qt|video/quicktime|QuickTime movie
+MPEG|public.mpeg|public.movie|mpg,mpeg,mpe,m75,m15|video/mpeg,video/mpg,video/x-mpeg,video/x-mpg|MPEG movie
+MPEG2Video|public.mpeg-2-video|public.video|m2v|video/mpeg2|MPEG-2 video
+MPEG2TransportStream|public.mpeg-2-transport-stream|public.movie|ts|video/mp2t|MPEG-2 transport stream
+MP3|public.mp3|public.audio|mp3|audio/mpeg,audio/mpg,audio/mp3,audio/x-mpg,audio/x-mp3,audio/mpeg3,audio/x-mpeg3|MP3 audio
+MPEG4Movie|public.mpeg-4|public.movie|mp4,mpg4|video/mp4|MPEG-4 movie
+MPEG4Audio|public.mpeg-4-audio|public.mpeg-4,public.audio|mp4a|audio/mp4|MPEG-4 audio
+AppleProtectedMPEG4Audio|com.apple.protected-mpeg-4-audio|public.audio|m4p,m4b|audio/x-m4p|protected MPEG-4 audio
+AppleProtectedMPEG4Video|com.apple.protected-mpeg-4-video|com.apple.m4v-video|||protected MPEG-4 video
+AVI|public.avi|public.movie|avi,vfw|video/avi,video/x-msvideo,video/msvideo|AVI movie
+AIFF|public.aiff-audio|public.aifc-audio|aiff,aif|audio/aiff,audio/x-aiff|AIFF audio
+WAV|com.microsoft.waveform-audio|public.audio|wav,wave,bwf|audio/vnd.wave,audio/wav,audio/wave,audio/x-wav|WAV audio
+MIDI|public.midi-audio|public.audio|mid,midi,smf,kar|audio/midi,audio/mid,audio/x-midi|MIDI audio
+Playlist|public.playlist||||playlist
+M3UPlaylist|public.m3u-playlist|public.text,public.playlist|m3u,m3u8|audio/mpegurl,audio/x-mpegurl,application/x-mpegurl,application/vnd.apple.mpegurl|M3U playlist
+Folder|public.folder|public.directory|||folder
+Volume|public.volume|public.folder,com.apple.mount-point|||volume
+Package|com.apple.package|public.directory|||package
+Bundle|com.apple.bundle|public.directory|bundle||bundle
+PluginBundle|com.apple.plugin|com.apple.bundle,com.apple.package|plugin||plug-in
+SpotlightImporter|com.apple.metadata-importer|com.apple.plugin|mdimporter||Spotlight importer
+QuickLookGenerator|com.apple.quicklook-generator|com.apple.plugin|qlgenerator||QuickLook generator
+XPCService|com.apple.xpc-service|com.apple.bundle,com.apple.package|xpc||XPC service
+Framework|com.apple.framework|com.apple.bundle|framework||framework
+Application|com.apple.application|public.executable|||application
+ApplicationBundle|com.apple.application-bundle|com.apple.application,com.apple.bundle,com.apple.package|app||application
+ApplicationExtension|com.apple.application-and-system-extension|com.apple.xpc-service|appex||app extension
+UnixExecutable|public.unix-executable|public.data,public.executable|||Unix executable
+EXE|com.microsoft.windows-executable|public.data,public.executable|exe|application/x-msdownload|Windows executable
+SystemPreferencesPane|com.apple.systempreference.prefpane|com.apple.bundle,com.apple.package|prefpane||System Settings pane
+Archive|public.archive|public.data|||archive
+GZIP|org.gnu.gnu-zip-archive|public.data,public.archive|gz,gzip|application/x-gzip,application/gzip|gzip archive
+BZ2|public.bzip2-archive|public.data,public.archive|bz2,bzip2,bzip|application/x-bzip2|bzip2 archive
+ZIP|public.zip-archive|public.data,public.archive|zip|application/zip,application/x-zip-compressed|ZIP archive
+AppleArchive|com.apple.archive|public.data,public.archive|aar||Apple Archive
+TarArchive|public.tar-archive|public.data,public.archive|tar|application/x-tar|tar archive
+Spreadsheet|public.spreadsheet|public.content|||spreadsheet
+Presentation|public.presentation|public.composite-content|||presentation
+Database|public.database||||database
+Message|public.message||||message
+Contact|public.contact||||contact
+VCard|public.vcard|public.text,public.contact|vcf,vcard|text/vcard,text/directory,text/x-vcard|contact card
+ToDoItem|public.to-do-item||||to-do item
+CalendarEvent|public.calendar-event||||calendar event
+EmailMessage|public.email-message|public.message|||email message
+InternetLocation|com.apple.internet-location|public.data|||Internet location
+InternetShortcut|com.microsoft.internet-shortcut|public.data|url||Web site location
+Font|public.font||||font
+Bookmark|public.bookmark||||bookmark
+PKCS12|com.rsa.pkcs-12|public.data|p12,pfx|application/x-pkcs12|personal information exchange file
+X509Certificate|public.x509-certificate|public.data|cer,crt,der|application/x-x509-ca-cert,application/pkix-cert|certificate
+EPUB|org.idpf.epub-container|public.data,public.composite-content|epub|application/epub+zip|EPUB book
+Log|public.log|public.data|||log
+AHAP|com.apple.haptics.ahap|public.json|ahap||haptic pattern
+LinkPresentationMetadata|com.apple.linkpresentation.metadata|public.data|||link
+|public.heif|public.image|||HEIF image
+|public.heifs|public.heif|heifs|image/heif-sequence|HEIF image sequence
+|public.avif|public.heif|avif|image/avif|AVIF image
+|public.jpeg-2000|public.image|jp2,j2k,jpf,jpx,j2c,jpc|image/jp2|JPEG 2000 image
+|com.adobe.photoshop-image|public.image|psd|image/vnd.adobe.photoshop,image/x-photoshop|Adobe Photoshop document
+|com.adobe.illustrator.ai-image|public.image|ai||Adobe Illustrator document
+|com.adobe.encapsulated-postscript|com.adobe.postscript|eps,epsf,epsi,epi,ept|application/postscript,image/eps|EPS image
+|com.adobe.postscript|public.data|ps|application/postscript|PostScript document
+|com.truevision.tga-image|public.image|tga|image/x-tga|TGA image
+|com.canon.cr2-raw-image|public.camera-raw-image|cr2||Canon raw image
+|com.canon.cr3-raw-image|public.camera-raw-image|cr3||Canon raw image
+|com.nikon.raw-image|public.camera-raw-image|nef||Nikon raw image
+|com.sony.arw-raw-image|public.camera-raw-image|arw||Sony raw image
+|public.radiance|public.image|hdr|image/vnd.radiance|Radiance image
+|com.apple.m4v-video|public.movie|m4v|video/x-m4v|Apple MPEG-4 movie
+|com.apple.m4a-audio|public.audio|m4a,m4r|audio/x-m4a,audio/m4a|Apple MPEG-4 audio
+|public.aac-audio|public.audio|aac,adts|audio/aac,audio/x-aac|AAC audio
+|public.aifc-audio|public.audio|aifc|audio/aiff,audio/x-aiff|AIFF-C audio
+|com.apple.coreaudio-format|public.audio|caf|audio/x-caf|Core Audio file
+|org.xiph.flac|public.audio|flac|audio/flac,audio/x-flac|FLAC audio
+|org.xiph.ogg-audio|public.audio|ogg,oga|audio/ogg|Ogg audio
+|org.xiph.opus|public.audio|opus|audio/opus|Opus audio
+|public.3gpp|public.movie|3gp,3gpp|video/3gpp,audio/3gpp|3GPP movie
+|public.3gpp2|public.movie|3g2,3gp2|video/3gpp2,audio/3gpp2|3GPP2 movie
+|org.webmproject.webm|public.movie|webm|video/webm|WebM movie
+|org.matroska.mkv|public.movie|mkv|video/x-matroska|Matroska movie
+|com.microsoft.windows-media-wmv|public.movie|wmv|video/x-ms-wmv|Windows Media video
+|com.microsoft.windows-media-wma|public.audio|wma|audio/x-ms-wma|Windows Media audio
+|public.jpeg-photo|public.jpeg|||JPEG image
+|com.apple.disk-image-udif|public.disk-image|dmg|application/x-apple-diskimage|disk image
+|public.iso-image|public.disk-image|iso|application/x-iso9660-image|ISO disk image
+|com.apple.installer-package-archive|public.data,public.archive|pkg||installer package
+|org.gnu.gnu-zip-tar-archive|org.gnu.gnu-zip-archive|tgz|application/x-compressed-tar|gzip compressed tar archive
+|public.tar-bzip2-archive|public.bzip2-archive|tbz,tbz2||bzip2 compressed tar archive
+|org.tukaani.xz-archive|public.data,public.archive|xz|application/x-xz|xz archive
+|org.tukaani.tar-xz-archive|org.tukaani.xz-archive|txz||xz compressed tar archive
+|org.7-zip.7-zip-archive|public.data,public.archive|7z|application/x-7z-compressed|7-Zip archive
+|com.rarlab.rar-archive|public.data,public.archive|rar|application/vnd.rar,application/x-rar-compressed|RAR archive
+|com.sun.java-archive|public.zip-archive,public.executable|jar|application/java-archive|Java archive
+|com.sun.java-source|public.source-code|java,jav|text/x-java|Java source
+|com.sun.java-class|public.data,public.executable|class||Java class
+|public.fortran-source|public.source-code|f,for||Fortran source
+|public.pascal-source|public.source-code|pas,p||Pascal source
+|public.csh-script|public.shell-script|csh||C shell script
+|public.bash-script|public.shell-script|bash||Bash script
+|public.zsh-script|public.shell-script|zsh||Z shell script
+|public.xhtml|public.xml|xhtml,xht,xhtm|application/xhtml+xml|XHTML text
+|net.daringfireball.markdown|public.text|md,markdown,mdown,markdn|text/markdown,text/x-markdown|Markdown text
+|public.log-text|public.log,public.plain-text|||log
+|com.apple.log|public.plain-text,public.log|log||log file
+|public.strings-text|public.text|strings||localised strings
+|public.ics|public.calendar-event,public.text|ics|text/calendar|calendar file
+|com.apple.mail.email|public.data,public.email-message|eml|message/rfc822|email message
+|com.apple.web-internet-location|com.apple.internet-location|webloc||Web site location
+|public.url-name|public.item|||URL name
+|public.truetype-ttf-font|public.truetype-font|ttf|font/ttf|TrueType font
+|public.truetype-font|public.font|||TrueType font
+|public.opentype-font|public.font|otf|font/otf|OpenType font
+|public.truetype-collection-font|public.font|ttc|font/collection|TrueType font collection
+|org.w3.woff|public.font|woff|font/woff|WOFF font
+|org.w3.woff2|public.font|woff2|font/woff2|WOFF2 font
+|com.microsoft.word.doc|public.data|doc|application/msword|Microsoft Word document
+|com.microsoft.excel.xls|public.data,public.spreadsheet|xls|application/vnd.ms-excel|Microsoft Excel workbook
+|com.microsoft.powerpoint.ppt|public.data,public.presentation|ppt|application/vnd.ms-powerpoint|Microsoft PowerPoint presentation
+|org.openxmlformats.openxml|public.data|||Office Open XML document
+|org.openxmlformats.wordprocessingml.document|org.openxmlformats.openxml,public.composite-content|docx|application/vnd.openxmlformats-officedocument.wordprocessingml.document|Microsoft Word document
+|org.openxmlformats.spreadsheetml.sheet|org.openxmlformats.openxml,public.spreadsheet|xlsx|application/vnd.openxmlformats-officedocument.spreadsheetml.sheet|Microsoft Excel workbook
+|org.openxmlformats.presentationml.presentation|org.openxmlformats.openxml,public.presentation|pptx|application/vnd.openxmlformats-officedocument.presentationml.presentation|Microsoft PowerPoint presentation
+|org.oasis-open.opendocument.text|public.data,public.composite-content|odt|application/vnd.oasis.opendocument.text|OpenDocument text
+|org.oasis-open.opendocument.spreadsheet|public.data,public.spreadsheet|ods|application/vnd.oasis.opendocument.spreadsheet|OpenDocument spreadsheet
+|org.oasis-open.opendocument.presentation|public.data,public.presentation|odp|application/vnd.oasis.opendocument.presentation|OpenDocument presentation
+|com.apple.iwork.pages.sffpages|public.data,public.composite-content|pages||Pages document
+|com.apple.iwork.numbers.sffnumbers|public.data,public.spreadsheet|numbers||Numbers spreadsheet
+|com.apple.iwork.keynote.sffkey|public.data,public.presentation|key||Keynote presentation
+|com.apple.mach-o-dylib|public.data,public.executable|dylib||dynamic library
+|public.object-code|public.data,public.executable|o||object code
+|public.geometry-definition-format|public.3d-content,public.data|obj||3D object
+|public.standard-tesselated-geometry-format|public.3d-content,public.data|stl|model/stl|STL model
+|public.polygon-file-format|public.3d-content,public.data|ply||PLY model
+|public.alembic|public.3d-content,public.data|abc||Alembic scene
+|org.khronos.collada.digital-asset-exchange|public.xml,public.3d-content|dae|model/vnd.collada+xml|Collada scene
+|com.apple.colorsync-profile|public.data|icc,icm||ColorSync profile
+|com.apple.kernel-extension|com.apple.bundle,com.apple.package|kext||kernel extension
+|com.apple.photos.library|com.apple.package|photoslibrary||Photos library
+|com.apple.pict|public.image|pict,pct,pic|image/x-pict|PICT image
