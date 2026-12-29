@@ -27,6 +27,11 @@ pub struct FatSlice {
 
 /// Enumerate all 64-bit Mach-O slices in a thin or universal (Fat) binary.
 pub fn parse_slices(data: &[u8]) -> Result<Vec<FatSlice>> {
+    parse_head(data, data.len())
+}
+
+/// The same from the first bytes of a file that is `whole` bytes long.
+pub fn parse_head(data: &[u8], whole: usize) -> Result<Vec<FatSlice>> {
     if data.len() < 32 {
         return Err(MachoError::TooShort {
             need: 32,
@@ -58,7 +63,7 @@ pub fn parse_slices(data: &[u8]) -> Result<Vec<FatSlice>> {
                     read_u32_be(data, o + 12)? as usize,
                 )
             };
-            if offset.saturating_add(size) > data.len() {
+            if offset.saturating_add(size) > whole {
                 continue;
             }
             if let Some(arch) = Arch::from_cpu_type(cpu) {
@@ -87,7 +92,7 @@ pub fn parse_slices(data: &[u8]) -> Result<Vec<FatSlice>> {
             cpu_type: cpu,
             cpu_subtype: subtype,
             offset: 0,
-            size: data.len(),
+            size: whole,
         }]);
     }
     Err(MachoError::InvalidMagic(le_magic))

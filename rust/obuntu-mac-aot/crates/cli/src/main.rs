@@ -992,7 +992,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     let code = prog.run_main(&prog_args)?;
     // Keep guest Mach-O images mapped while process exit runs guest `__cxa_atexit` destructors!
     std::mem::forget(prog);
-    std::process::exit(code);
+    obuntu_abi_darwin::signals::end(code);
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {

@@ -119,6 +119,14 @@ unsafe fn smaller(from: *const u8, pitch: usize, (w, h): (u32, u32), (nw, nh): (
     out
 }
 
+/// Glyphs in the order they are shown, each with its font.
+pub type Shaped = std::sync::Arc<[(std::sync::Arc<str>, ShapedGlyph)]>;
+
+/// A size as HarfBuzz takes it.
+fn scale_of(size_pt: f64) -> c_int {
+    (size_pt.max(1.0) * 64.0) as c_int
+}
+
 struct FtState {
     ft_library: *mut c_void,
     faces: HashMap<String, usize>,
@@ -130,6 +138,9 @@ struct HbState {
     /// Which font has a character that the one asked for has not.
     fallbacks: HashMap<(char, bool), Option<String>>,
     drawn: HashMap<(std::sync::Arc<str>, u32, u32), Option<std::sync::Arc<RasterizedGlyph>>>,
+    /// Text that was shaped, by font, size and words: the same is asked for whenever it is measured or drawn.
+    shaped: HashMap<String, HashMap<c_int, HashMap<String, Shaped>>>,
+    shaped_count: usize,
 }
 
 unsafe impl Send for FtState {}
@@ -213,14 +224,18 @@ impl TextEngine {
             let fc_font_match = fc!("FcFontMatch", extern "C" fn(*mut c_void, *mut c_void, *mut c_int) -> *mut c_void);
             let fc_pat_get_str = fc!("FcPatternGetString", extern "C" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
             let fc_pat_destroy = fc!("FcPatternDestroy", extern "C" fn(*mut c_void));
-            let fc_cfg_destroy = fc!("FcConfigDestroy", extern "C" fn(*mut c_void));
 
-            let cfg = fc_init();
+            // Read once: it takes milliseconds, and there are many names.
+            static SETTINGS: Mutex<usize> = Mutex::new(0);
+            let mut settings = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+            if *settings == 0 {
+                *settings = fc_init() as usize;
+            }
+            let cfg = *settings as *mut c_void;
             if cfg.is_null() { return None; }
             let cname = CString::new(format!("{mapped}{style}")).ok()?;
             let pat = fc_name_parse(cname.as_ptr());
             if pat.is_null() {
-                fc_cfg_destroy(cfg);
                 return None;
             }
             fc_cfg_sub(cfg, pat, 0);
@@ -238,7 +253,6 @@ impl TextEngine {
                 fc_pat_destroy(matched);
             }
             fc_pat_destroy(pat);
-            fc_cfg_destroy(cfg);
             out
         };
         if let Some(ref p) = resolved {
@@ -259,6 +273,10 @@ impl TextEngine {
     pub fn forget(&self, path: &str) {
         if let Ok(mut cache) = self.font_cache.lock() {
             cache.retain(|_, p| p != path);
+        }
+        if let Ok(mut state) = self.hb_state.lock() {
+            state.shaped.clear();
+            state.shaped_count = 0;
         }
     }
 
@@ -416,11 +434,32 @@ impl TextEngine {
     }
 
     /// Shapes text in a font and those that stand in for it: each glyph with its font.
-    pub fn shape_with_fallback(&self, path: &str, text: &str, size_pt: f64) -> Vec<(std::sync::Arc<str>, ShapedGlyph)> {
+    pub fn shape_with_fallback(&self, path: &str, text: &str, size_pt: f64) -> Shaped {
+        // Long text is seldom asked for twice.
+        const LONGEST: usize = 256;
+        const MOST: usize = 2048;
+        let lock = || self.hb_state.lock().unwrap_or_else(|e| e.into_inner());
+        let scale = scale_of(size_pt);
+        let keep = text.len() <= LONGEST;
+        if keep {
+            if let Some(known) = lock().shaped.get(path).and_then(|f| f.get(&scale)?.get(text)) {
+                return known.clone();
+            }
+        }
         let mut out = Vec::new();
         for (font, range) in self.runs(path, text) {
             let name: std::sync::Arc<str> = font.as_str().into();
             out.extend(self.shape_text_with_font(&font, &text[range.clone()], size_pt).into_iter().map(|g| (name.clone(), ShapedGlyph { cluster: g.cluster + range.start as u32, ..g })));
+        }
+        let out: Shaped = out.into();
+        if keep {
+            let mut state = lock();
+            if state.shaped_count >= MOST {
+                state.shaped.clear();
+                state.shaped_count = 0;
+            }
+            state.shaped_count += 1;
+            state.shaped.entry(path.to_owned()).or_default().entry(scale).or_default().insert(text.to_owned(), out.clone());
         }
         out
     }
@@ -443,7 +482,7 @@ impl TextEngine {
 
             let mut state = self.hb_state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(font) = self.hb_font(&mut state, font_path) else { return Vec::new() };
-            let scale = (size_pt.max(1.0) * 64.0) as c_int;
+            let scale = scale_of(size_pt);
             hb_font_set_scale(font, scale, scale);
 
             let buf = hb_buf_create();
@@ -606,14 +645,14 @@ impl TextEngine {
     }
 
     /// Shape + rasterize a full UTF-8 run returning `(pen_x_px, pen_y_px, RasterizedGlyph)` entries.
-    pub fn render_text_run(&self, font_path: &str, text: &str, size_pt: f64) -> Vec<(i32, i32, RasterizedGlyph)> {
+    pub fn render_text_run(&self, font_path: &str, text: &str, size_pt: f64) -> Vec<(i32, i32, std::sync::Arc<RasterizedGlyph>)> {
         let shaped = self.shape_with_fallback(font_path, text, size_pt);
         let px = size_pt.round().max(6.0) as u32;
         let mut pen_x_26_6 = 0i32;
         let mut pen_y_26_6 = 0i32;
         let mut out = Vec::with_capacity(shaped.len());
-        for (font, g) in shaped {
-            if let Some(rg) = self.rasterize_glyph(&font, g.codepoint, px) {
+        for (font, g) in shaped.iter() {
+            if let Some(rg) = self.glyph(font, g.codepoint, px) {
                 let gx = ((pen_x_26_6 + g.x_offset) >> 6) + rg.left;
                 let gy = ((pen_y_26_6 - g.y_offset) >> 6) - rg.top;
                 out.push((gx, gy, rg));

@@ -224,11 +224,7 @@ fn write_soon() {
         return;
     }
     WRITER.call_once(|| {
-        unsafe extern "C" {
-            fn atexit(f: extern "C" fn()) -> i32;
-        }
-        // SAFETY: a function that stays.
-        unsafe { atexit(at_end) };
+        obuntu_abi_darwin::signals::at_end(at_end);
         let _ = obuntu_abi_darwin::gs_tls::spawn_named("settings", || loop {
             {
                 let g = store();

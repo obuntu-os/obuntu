@@ -27,6 +27,7 @@ pub mod xpc;
 pub mod gs_tls;
 pub mod guest_call;
 pub mod io_ax;
+mod io_policy;
 pub mod kqueue;
 pub mod libc_differs;
 pub mod libc_extra;
@@ -94,7 +95,6 @@ extern "C" {
     fn pthread_mutex_unlock(m: *mut c_void) -> c_int;
     fn pthread_mutex_destroy(m: *mut c_void) -> c_int;
     fn __errno_location() -> *mut c_int;
-    fn exit(code: c_int) -> !;
     fn abort() -> !;
 }
 
@@ -111,8 +111,7 @@ extern "C" fn darwin_c_exit(code: c_int) -> ! {
     if std::env::var_os("OBUNTU_MAC_TRACE_APP").is_some() {
         eprintln!("[darwin] exit({code})");
     }
-    gs_tls::mark_process_exiting();
-    unsafe { exit(code) }
+    signals::end(code)
 }
 
 extern "C" fn darwin_bzero(ptr: *mut c_void, n: usize) {
@@ -369,6 +368,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     io_ax::register_io_ax_symbols(syms);
     pcsc::register(syms);
     power::register(syms);
+    io_policy::register(syms);
     programs::register(syms);
     terminals::register(syms);
     fs_events::register(syms);

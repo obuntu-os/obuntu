@@ -659,6 +659,36 @@ pub extern "C" fn darwin_sendmsg(fd: c_int, msg: *const DarwinMsgHdr, flags: c_i
     rc
 }
 
+/// One of many messages for `sendmsg_x` and `recvmsg_x`, with how long it is.
+#[repr(C)]
+pub struct DarwinMsgHdrX {
+    head: DarwinMsgHdr,
+    length: usize,
+}
+/// Goes through messages until one fails; how many did not. Only the first is waited for.
+fn each_message(all: *mut DarwinMsgHdrX, count: u32, flags: c_int, mut one: impl FnMut(&mut DarwinMsgHdr, c_int) -> isize) -> isize {
+    const DONT_WAIT: c_int = 0x80;
+    if all.is_null() || count == 0 {
+        unsafe { *crate::darwin_error() = 22 }; // EINVAL
+        return -1;
+    }
+    let all = unsafe { std::slice::from_raw_parts_mut(all, count as usize) };
+    for (i, m) in all.iter_mut().enumerate() {
+        let n = one(&mut m.head, if i == 0 { flags } else { flags | DONT_WAIT });
+        if n < 0 {
+            return if i == 0 { -1 } else { i as isize };
+        }
+        m.length = n as usize;
+    }
+    count as isize
+}
+extern "C" fn darwin_sendmsg_x(fd: c_int, all: *mut DarwinMsgHdrX, count: u32, flags: c_int) -> isize {
+    each_message(all, count, flags, |m, f| darwin_sendmsg(fd, m, f))
+}
+extern "C" fn darwin_recvmsg_x(fd: c_int, all: *mut DarwinMsgHdrX, count: u32, flags: c_int) -> isize {
+    each_message(all, count, flags, |m, f| darwin_recvmsg(fd, m, f))
+}
+
 pub extern "C" fn darwin_recvmsg(fd: c_int, msg: *mut DarwinMsgHdr, flags: c_int) -> isize {
     if msg.is_null() {
         unsafe { *crate::darwin_error() = 22; } // EINVAL
@@ -924,6 +954,8 @@ pub fn register_socket_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_sendto$NOCANCEL", darwin_sendto_entry());
     syms.insert("_recvfrom", darwin_recvfrom as *const () as usize);
     syms.insert("_recvfrom$NOCANCEL", darwin_recvfrom as *const () as usize);
+    syms.insert("_sendmsg_x", darwin_sendmsg_x as *const () as usize);
+    syms.insert("_recvmsg_x", darwin_recvmsg_x as *const () as usize);
     syms.insert("_sendmsg", darwin_sendmsg as *const () as usize);
     syms.insert("_sendmsg$NOCANCEL", darwin_sendmsg as *const () as usize);
     syms.insert("_recvmsg", darwin_recvmsg as *const () as usize);
@@ -1016,6 +1048,29 @@ mod tests {
         crate::posix::darwin_close(acc);
         crate::posix::darwin_close(cli);
         crate::posix::darwin_close(srv);
+    }
+
+    #[test]
+    fn many_messages_go_and_come_at_once() {
+        let mut sv = [-1 as c_int; 2];
+        const DATAGRAMS: c_int = 2;
+        assert_eq!(darwin_socketpair(1, DATAGRAMS, 0, sv.as_mut_ptr()), 0);
+        let head = |iov: *mut Iovec| DarwinMsgHdrX {
+            head: DarwinMsgHdr { msg_name: std::ptr::null_mut(), msg_namelen: 0, _pad0: 0, msg_iov: iov.cast(), msg_iovlen: 1, _pad1: 0, msg_control: std::ptr::null_mut(), msg_controllen: 0, msg_flags: 0 },
+            length: 0,
+        };
+        let mut words = [*b"one--", *b"three"];
+        let mut from = [3, 5].iter().zip(&mut words).map(|(&n, w)| Iovec { iov_base: w.as_mut_ptr().cast(), iov_len: n }).collect::<Vec<_>>();
+        let mut out: Vec<_> = from.iter_mut().map(|v| head(v)).collect();
+        assert_eq!(darwin_sendmsg_x(sv[0], out.as_mut_ptr(), 2, 0), 2);
+        let mut room = [[0u8; 16]; 3];
+        let mut to = room.iter_mut().map(|w| Iovec { iov_base: w.as_mut_ptr().cast(), iov_len: 16 }).collect::<Vec<_>>();
+        let mut got: Vec<_> = to.iter_mut().map(|v| head(v)).collect();
+        assert_eq!(darwin_recvmsg_x(sv[1], got.as_mut_ptr(), 3, 0), 2, "it does not wait for a third");
+        assert_eq!((got[0].length, got[1].length, &room[0][..3], &room[1][..5]), (3, 5, &b"one"[..], &b"three"[..]));
+        for f in sv {
+            crate::posix::darwin_close(f);
+        }
     }
 
     #[test]

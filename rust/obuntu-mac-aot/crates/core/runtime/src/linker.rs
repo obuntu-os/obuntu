@@ -17,10 +17,11 @@ use obuntu_abi_darwin::xnu_syscall;
 use obuntu_aot_arm64::context::Arm64Context;
 use obuntu_aot_arm64::AOT_EXIT_SENTINEL;
 use obuntu_macho::fat::{select_slice, ArchPreference};
-use obuntu_macho::fixups::analyze_fixups;
+use obuntu_macho::fixups::analyze_fixups_with;
 use obuntu_macho::{Arch, MachOImage};
 use obuntu_telemetry::TelemetrySink;
 use crate::exports::{Exports, Library};
+use crate::prelinked;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs;
@@ -825,10 +826,7 @@ fn load_image(canon: &Path) -> Option<usize> {
         for img in &mut loader.images {
             for r in &img.rebases {
                 let live_addr = r.address.wrapping_add(img.slide as u64);
-                let high8 = r.target_va & 0xff00_0000_0000_0000;
-                let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
-                    & 0x00ff_ffff_ffff_ffff;
-                let live_target = high8 | low56;
+                let live_target = prelinked::moved(r.target_va, img.slide as u64);
                 if in_image_bounds(img, live_addr) {
                     unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 }
@@ -1407,14 +1405,13 @@ pub fn load_macho_program(
     let mut unresolved_set = HashSet::<String>::new();
     let mut rebases_applied = 0usize;
 
+    // Images ask for much the same names.
+    let mut known: HashMap<String, Option<ResolvedTarget>> = HashMap::new();
     for img in &mut loader.images {
         // 1. Apply internal pointer rebases
         for r in &img.rebases {
             let live_addr = r.address.wrapping_add(img.slide as u64);
-            let high8 = r.target_va & 0xff00_0000_0000_0000;
-            let low56 = (r.target_va & 0x00ff_ffff_ffff_ffff).wrapping_add(img.slide as u64)
-                & 0x00ff_ffff_ffff_ffff;
-            let live_target = high8 | low56;
+            let live_target = prelinked::moved(r.target_va, img.slide as u64);
             if in_image_bounds(img, live_addr) {
                 unsafe { std::ptr::write_unaligned(live_addr as *mut u64, live_target); }
                 rebases_applied += 1;
@@ -1423,7 +1420,17 @@ pub fn load_macho_program(
 
         // 2. Resolve and write all symbol binds (data/GOT slots + ARM64 slot table)
         for b in &img.binds {
-            let resolved = resolve_linked_symbol(&b.symbol, &loader.exports);
+            let resolved = match known.get(&b.symbol) {
+                Some(k) => k.clone(),
+                None => {
+                    let new = resolve_linked_symbol(&b.symbol, &loader.exports);
+                    // What is not there yet may be made by looking for another.
+                    if new.is_some() {
+                        known.insert(b.symbol.clone(), new.clone());
+                    }
+                    new
+                }
+            };
             if let Some(ref target) = resolved {
                 let raw_val: u64 = match target {
                     ResolvedTarget::HostNative { addr, .. } => (*addr as isize).wrapping_add(b.addend as isize) as u64,
@@ -1920,14 +1927,10 @@ impl<'a> RecursiveLinker<'a> {
 
         // Search sibling & explicit library directories (handles @@HOMEBREW_PREFIX@@ / @@HOMEBREW_CELLAR@@!)
         candidates.push(loader_dir.join(base_name.as_ref()));
-        for dir in &self.search_dirs {
-            candidates.push(dir.join(base_name.as_ref()));
-            if let Some(found) = find_file_recursive(dir, &base_name, 4) {
-                candidates.push(found);
-            }
-        }
-
-        candidates.into_iter().find(|p| p.is_file())
+        // Folders are only gone through for what is not where it should be.
+        candidates.into_iter().find(|p| p.is_file()).or_else(|| {
+            self.search_dirs.iter().find_map(|dir| Some(dir.join(base_name.as_ref())).filter(|p| p.is_file()).or_else(|| find_file_recursive(dir, &base_name, 4)))
+        })
     }
 
     fn map_single_image(
@@ -1937,8 +1940,6 @@ impl<'a> RecursiveLinker<'a> {
         slice: &[u8],
         (file, slice_at): (&fs::File, usize),
     ) -> Result<MappedImage, String> {
-        let fixups = analyze_fixups(macho, slice).map_err(|e| e.to_string())?;
-        abi_host::note_called(fixups.stubs.iter().map(|s| s.symbol.as_str()));
         let preferred_base = macho.preferred_base();
 
         // Compute contiguous VM span across all non-PAGEZERO segments
@@ -1955,7 +1956,20 @@ impl<'a> RecursiveLinker<'a> {
             return Err(format!("{}: no loadable segments", path.display()));
         }
         let span = page_align((max_vm - min_vm) as usize);
-        let base_ptr = unsafe { mmap(std::ptr::null_mut(), span, PROT_NONE, MAP_PRIVATE_ANON, -1, 0) };
+        let place = |r: prelinked::Ready| r.reserve(span).map(|at| (r, at));
+        let before = prelinked::find(path, file, slice_at);
+        // One that is there but has no room here is not made again.
+        let known = before.is_some();
+        let mut ready = before.and_then(place);
+        let mut fixups = analyze_fixups_with(macho, slice, ready.is_none()).map_err(|e| e.to_string())?;
+        if !known {
+            ready = prelinked::make(path, file, slice_at, macho, slice, &fixups.rebases, min_vm).and_then(place);
+            if ready.is_some() {
+                fixups.rebases = Vec::new();
+            }
+        }
+        abi_host::note_called(fixups.stubs.iter().map(|s| s.symbol.as_str()));
+        let base_ptr = ready.as_ref().map_or_else(|| unsafe { mmap(std::ptr::null_mut(), span, PROT_NONE, MAP_PRIVATE_ANON, -1, 0) }, |r| r.1);
         if base_ptr.is_null() || base_ptr as isize == -1 {
             return Err(format!("mmap reserve({span}) failed for {}", path.display()));
         }
@@ -1975,6 +1989,13 @@ impl<'a> RecursiveLinker<'a> {
             if m != seg_ptr {
                 unsafe { munmap(base_ptr, span); }
                 return Err(format!("mmap(MAP_FIXED) failed for segment {}", seg.name));
+            }
+            if let Some((from, at, len)) = ready.as_ref().and_then(|r| r.0.part(seg.vmaddr)) {
+                if !map_from_file(from, at, seg_ptr, len.min(seg_len)) {
+                    unsafe { munmap(base_ptr, span); }
+                    return Err(format!("{}: segment {} could not be shown", path.display(), seg.name));
+                }
+                continue;
             }
             let foff = seg.fileoff as usize;
             let flen = (seg.filesize as usize).min(slice.len().saturating_sub(foff)).min(seg_len);
@@ -2299,11 +2320,14 @@ fn find_file_recursive(dir: &Path, filename: &str, max_depth: usize) -> Option<P
     }
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() && p.file_name().and_then(|s| s.to_str()) == Some(filename) {
-            return Some(p);
+        // The folder says what most entries are; only where a link leads has to be looked up.
+        let kind = entry.file_type().ok().filter(|t| !t.is_symlink());
+        let is = |of_kind: fn(&fs::FileType) -> bool, of_path: fn(&Path) -> bool| kind.map_or_else(|| of_path(&entry.path()), |k| of_kind(&k));
+        if entry.file_name().to_str() == Some(filename) && is(fs::FileType::is_file, Path::is_file) {
+            return Some(entry.path());
         }
-        if p.is_dir() {
+        if is(fs::FileType::is_dir, Path::is_dir) {
+            let p = entry.path();
             if let Some(found) = find_file_recursive(&p, filename, max_depth - 1) {
                 return Some(found);
             }

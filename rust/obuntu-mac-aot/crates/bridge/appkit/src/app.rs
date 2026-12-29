@@ -557,7 +557,7 @@ fn finish_termination(app: *mut c_void) -> ! {
         }
     }
     end_in_any_case();
-    std::process::exit(0)
+    obuntu_abi_darwin::signals::end(0)
 }
 /// The app is done, and its windows are gone. What the C library still runs at the end, or
 /// another thread, must not keep it from ending.

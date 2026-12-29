@@ -59,15 +59,29 @@ pub struct FixupAnalysis {
     pub binds: Vec<BindEntry>,
     pub rebases: Vec<RebaseEntry>,
     pub stubs: Vec<StubMapping>,
+    without_inner: bool,
+}
+impl FixupAnalysis {
+    fn rebase(&mut self, address: u64, target_va: u64) {
+        if !self.without_inner {
+            self.rebases.push(RebaseEntry { address, target_va });
+        }
+    }
 }
 
 /// Perform full install-time fixup extraction: chained fixups OR dyld opcodes + stub table analysis.
 pub fn analyze_fixups(img: &MachOImage, data: &[u8]) -> Result<FixupAnalysis> {
-    let mut out = FixupAnalysis::default();
+    analyze_fixups_with(img, data, true)
+}
+/// The same, with or without the addresses inside the library itself.
+pub fn analyze_fixups_with(img: &MachOImage, data: &[u8], inner: bool) -> Result<FixupAnalysis> {
+    let mut out = FixupAnalysis { without_inner: !inner, ..Default::default() };
     if let Some((off, size)) = img.chained_fixups {
         parse_chained_fixups(img, data, off as usize, size as usize, &mut out)?;
     } else if let Some(info) = img.dyld_info {
-        parse_dyld_rebases(img, data, info.rebase_off as usize, info.rebase_size as usize, &mut out);
+        if inner {
+            parse_dyld_rebases(img, data, info.rebase_off as usize, info.rebase_size as usize, &mut out);
+        }
         parse_dyld_binds(img, data, info.bind_off as usize, info.bind_size as usize, BindKind::Regular, &mut out);
         parse_dyld_binds(img, data, info.weak_bind_off as usize, info.weak_bind_size as usize, BindKind::Weak, &mut out);
         parse_dyld_binds(img, data, info.lazy_bind_off as usize, info.lazy_bind_size as usize, BindKind::Lazy, &mut out);
@@ -237,12 +251,16 @@ fn walk_chain(
         _ => 4,
     };
     let mut guard = 0usize;
+    let holds = |s: &crate::parser::Segment, va: u64| va >= s.vmaddr && va - s.vmaddr + 8 <= s.filesize;
+    let mut here: Option<&crate::parser::Segment> = None;
     while guard < 65_536 {
         guard += 1;
         let va = preferred_base.wrapping_add(vm_off);
-        let Some(seg) = img.segments.iter().find(|s| va >= s.vmaddr && va - s.vmaddr + 8 <= s.filesize) else {
+        // A chain seldom leaves its segment.
+        let Some(seg) = here.filter(|s| holds(s, va)).or_else(|| img.segments.iter().find(|s| holds(s, va))) else {
             break;
         };
+        here = Some(seg);
         let Ok(raw) = read_u64_le(data, (seg.fileoff + (va - seg.vmaddr)) as usize) else {
             break;
         };
@@ -273,7 +291,7 @@ fn walk_chain(
                     } else {
                         target | (high8 << 56)
                     };
-                    out.rebases.push(RebaseEntry { address: va, target_va });
+                    out.rebase(va, target_va);
                 }
             }
             DYLD_CHAINED_PTR_ARM64E
@@ -301,10 +319,7 @@ fn walk_chain(
                     }
                 } else if is_auth {
                     let target = raw & 0xffff_ffff;
-                    out.rebases.push(RebaseEntry {
-                        address: va,
-                        target_va: preferred_base.wrapping_add(target),
-                    });
+                    out.rebase(va, preferred_base.wrapping_add(target));
                 } else {
                     let target = raw & 0x07ff_ffff_ffff; // 43 bits
                     let target_va = if pointer_format == DYLD_CHAINED_PTR_ARM64E {
@@ -312,7 +327,7 @@ fn walk_chain(
                     } else {
                         preferred_base.wrapping_add(target)
                     };
-                    out.rebases.push(RebaseEntry { address: va, target_va });
+                    out.rebase(va, target_va);
                 }
             }
             _ => break,
@@ -398,7 +413,7 @@ fn emit_rebase(
         let va = seg.vmaddr.wrapping_add(seg_off);
         let file_off = seg.fileoff.wrapping_add(seg_off) as usize;
         if let Ok(target_va) = read_u64_le(data, file_off) {
-            out.rebases.push(RebaseEntry { address: va, target_va });
+            out.rebase(va, target_va);
         }
     }
 }

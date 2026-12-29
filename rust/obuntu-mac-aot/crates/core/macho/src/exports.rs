@@ -100,7 +100,7 @@ fn terminal(trie: &[u8], node: usize, base: u64) -> Option<(ExportKind, u64)> {
     Some((kind, if kind == ExportKind::Absolute { v } else { base.wrapping_add(v) }))
 }
 /// The branches of a node: the letters on each, and where it leads.
-fn branches(trie: &[u8], node: usize) -> impl Iterator<Item = (&[u8], usize)> {
+pub fn branches(trie: &[u8], node: usize) -> impl Iterator<Item = (&[u8], usize)> {
     let mut at = node;
     let own = read_uleb128(trie, &mut at) as usize;
     at = at.saturating_add(own);
@@ -113,6 +113,10 @@ fn branches(trie: &[u8], node: usize) -> impl Iterator<Item = (&[u8], usize)> {
         at += n + 1;
         Some((&rest[..n], read_uleb128(trie, &mut at) as usize))
     })
+}
+/// Whether a name ends at a node.
+pub fn export_at(trie: &[u8], node: usize) -> bool {
+    node < trie.len() && terminal(trie, node, 0).is_some()
 }
 /// Looks a name up in the tree of a library's exports, where it is.
 pub fn find_export(trie: &[u8], base: u64, name: &str) -> Option<(ExportKind, u64)> {

@@ -1,7 +1,7 @@
 //! What the loaded libraries export. Each has its names in a tree of its own, which is looked
 //! through where it is: in the file, that all processes share. Nothing is copied.
 
-use obuntu_macho::exports::{each_export, find_export, ExportKind};
+use obuntu_macho::exports::{branches, each_export, export_at, find_export, ExportKind};
 use obuntu_macho::{Arch, MachOImage};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -18,12 +18,54 @@ pub(crate) struct Library {
     /// Where it wants to be, from which its tree counts.
     base: u64,
     tree: &'static [u8],
+    /// Which beginnings the names in it have: most libraries lack a name, and this tells so at once.
+    begins: Beginnings,
     /// For one without a tree: what its table of symbols says others may use.
     named: HashMap<String, usize>,
     symbols: &'static [[u8; SYMBOL]],
     names: &'static [u8],
     /// Where in it each export is, with its node; made when somebody asks what is at an address.
     places: OnceLock<Vec<(u32, u32)>>,
+}
+/// A set of the first letters of names, that may take others for its own but misses none.
+struct Beginnings(Box<[u64; 128]>);
+impl Beginnings {
+    const LETTERS: usize = 10;
+    fn of(tree: &[u8]) -> Beginnings {
+        let mut all = Beginnings(Box::new([0; 128]));
+        fn go(tree: &[u8], node: usize, name: &mut Vec<u8>, deep: usize, all: &mut Beginnings) {
+            let ends = export_at(tree, node);
+            if name.len() >= Beginnings::LETTERS || ends || deep > Beginnings::LETTERS {
+                all.add(name);
+            }
+            if name.len() >= Beginnings::LETTERS || deep > Beginnings::LETTERS {
+                return;
+            }
+            for (letters, next) in branches(tree, node) {
+                let had = name.len();
+                name.extend_from_slice(letters);
+                go(tree, next, name, deep + 1, all);
+                name.truncate(had);
+            }
+        }
+        if !tree.is_empty() {
+            go(tree, 0, &mut Vec::new(), 0, &mut all);
+        }
+        all
+    }
+    fn place(name: &[u8]) -> (usize, u64) {
+        let h = name.iter().take(Self::LETTERS).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+        let bit = (h ^ h >> 29) as usize % (128 * 64);
+        (bit / 64, 1 << (bit % 64))
+    }
+    fn add(&mut self, name: &[u8]) {
+        let (at, bit) = Self::place(name);
+        self.0[at] |= bit;
+    }
+    fn may_have(&self, name: &str) -> bool {
+        let (at, bit) = Self::place(name.as_bytes());
+        self.0[at] & bit != 0
+    }
 }
 const SYMBOL: usize = 16;
 const KIND: u8 = 0x0e;
@@ -50,7 +92,7 @@ impl Library {
         let tree = macho.exports_trie.or(info).map_or(&[][..], |(at, size)| live(at, size as usize));
         let (at, n, names, names_size) = macho.symtab.unwrap_or_default();
         let symbols = live(at, n as usize * SYMBOL).as_chunks().0;
-        let mut l = Library { path: path.to_path_buf(), arch: macho.arch, image, start, slide, base: macho.preferred_base(), tree, named: HashMap::new(), symbols, names: live(names, names_size as usize), places: OnceLock::new() };
+        let mut l = Library { path: path.to_path_buf(), arch: macho.arch, image, start, slide, base: macho.preferred_base(), tree, begins: Beginnings::of(tree), named: HashMap::new(), symbols, names: live(names, names_size as usize), places: OnceLock::new() };
         if !l.has_tree() {
             l.named = l.symbols.iter().filter(|s| s[4] & EXTERNAL != 0 && matches!(s[4] & KIND, IN_SECTION | ABSOLUTE)).filter_map(|s| Some((String::from_utf8_lossy(l.name(s)).into_owned(), l.place(s)?))).collect();
         }
@@ -81,7 +123,7 @@ impl Library {
     }
     /// Where an export is.
     pub fn export(&self, name: &str) -> Option<usize> {
-        if let Some((kind, at)) = find_export(self.tree, self.base, name) {
+        if let Some((kind, at)) = self.begins.may_have(name).then(|| find_export(self.tree, self.base, name)).flatten() {
             return Some(if kind == ExportKind::Absolute { at } else { at.wrapping_add_signed(self.slide) } as usize);
         }
         self.named.get(name).copied()

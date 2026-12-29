@@ -202,23 +202,39 @@ fn watch_lock() {
     }
     let _ = obuntu_abi_darwin::gs_tls::spawn_named("lock watch", || {
         const EVERY: Duration = Duration::from_secs(3);
+        let mut others = Seen::new();
         loop {
-            let now = lock_screen_runs(std::path::Path::new("/proc"));
+            let now = lock_screen_runs(std::path::Path::new("/proc"), &mut others);
             lock(|l| l.program = now);
             std::thread::sleep(EVERY);
         }
     });
 }
+/// How often each process was seen to be something else.
+type Seen = std::collections::HashMap<u32, u8>;
 /// Whether a program that locks the screen is running, for this person.
-fn lock_screen_runs(processes: &std::path::Path) -> bool {
+fn lock_screen_runs(processes: &std::path::Path, others: &mut Seen) -> bool {
     use std::os::unix::fs::MetadataExt;
     const PROGRAMS: [&str; 5] = ["hyprlock", "swaylock", "gtklock", "waylock", "i3lock"];
+    // A process has the name of its parent until it becomes its own program, so it is looked at more than once.
+    const ENOUGH: u8 = 3;
     let me = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX);
-    let all = std::fs::read_dir(processes).into_iter().flatten().flatten();
-    all.filter(|e| e.file_name().to_string_lossy().starts_with(|c: char| c.is_ascii_digit())).any(|e| {
-        let name = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
-        PROGRAMS.contains(&name.trim_end()) && e.metadata().is_ok_and(|m| m.uid() == me)
-    })
+    let mut runs = false;
+    let mut still = Seen::with_capacity(others.len());
+    for pid in std::fs::read_dir(processes).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()) {
+        let times = others.get(&pid).copied().unwrap_or(0);
+        if times < ENOUGH {
+            let at = processes.join(pid.to_string());
+            let name = std::fs::read_to_string(at.join("comm")).unwrap_or_default();
+            if PROGRAMS.contains(&name.trim_end()) && std::fs::metadata(&at).is_ok_and(|m| m.uid() == me) {
+                runs = true;
+                continue;
+            }
+        }
+        still.insert(pid, (times + 1).min(ENOUGH));
+    }
+    *others = still;
+    runs
 }
 
 /// `CGSessionCopyCurrentDictionary`: who sits at the screen, and whether it is locked.
@@ -259,10 +275,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("news-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("12")).unwrap();
         std::fs::write(dir.join("12/comm"), "hyprland\n").unwrap();
-        assert!(!lock_screen_runs(&dir));
+        assert!(!lock_screen_runs(&dir, &mut Seen::new()));
         std::fs::create_dir_all(dir.join("13")).unwrap();
         std::fs::write(dir.join("13/comm"), "hyprlock\n").unwrap();
-        assert!(lock_screen_runs(&dir));
+        assert!(lock_screen_runs(&dir, &mut Seen::new()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
