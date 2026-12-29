@@ -76,6 +76,9 @@ h3{font-size:24px;line-height:1.25;letter-spacing:-.015em;font-weight:600}
 .key li{display:grid;grid-template-columns:26px 1fr;gap:4px 16px}.key i{width:22px;height:22px;border-radius:7px;margin-top:4px}.key .t{grid-column:2}
 .shot img{width:100%;border-radius:24px}.shot h3{font-size:28px;margin-top:28px}.shot .t{margin-top:10px;max-width:560px}
 .shot.crop img{aspect-ratio:4/3;object-fit:cover}
+.hero-note{margin:-24px 0 24px;font-size:16px;color:var(--sub);text-wrap:balance}
+.hero-note a{font-weight:600;text-underline-offset:3px}
+.win-video{width:100%;height:auto;display:block;border-radius:24px;background:#0b0e14;aspect-ratio:16/9}
 .faq details{border-bottom:1px solid var(--line)}
 .faq summary{cursor:pointer;padding:22px 0;font-size:21px;font-weight:600;letter-spacing:-.01em}
 .faq details p{padding:0 0 26px;max-width:760px}

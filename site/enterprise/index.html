@@ -60,7 +60,7 @@
 <nav class="top" aria-label="Main"><div class="top-in">
   <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
   <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
-  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/" aria-current="page">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../windows/">Windows</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/" aria-current="page">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
 </div></nav>
 
 <div class="wrap">
@@ -939,6 +939,35 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     </div>
   </section>
 
+  <section class="sec" id="windows-enterprise">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Mixed Linux &amp; Windows 11 Fleets <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></p>
+        <h2>Same workspace on corporate Windows 11 laptops</h2>
+        <p class="intro">Most organisations run both Linux and Windows 11. Obuntu for Windows gives engineers the exact same tiling desktop and Flea file manager on Windows 11 endpoints — without modified ISOs, disabled security controls or VM overhead.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="../windows/">Obuntu for Windows &rarr;</a>
+    </div>
+
+    <div class="bento bento-3">
+      <article class="cell hi">
+        <span class="cell-k">ZERO SECURITY COMPROMISES <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>100% of genuine Windows security stays on</h3>
+        <p>Windows Defender Real-Time + PUA, Windows Firewall across all three profiles, UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0, Windows Hello/PIN and Windows Update stay enabled and untouched — verified on controlled Windows 11 26H2 VM cold boots and real laptop hardware.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">CYBER ESSENTIALS PLUS FRIENDLY <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3><code>LeastPrivilege</code> Medium-IL shell</h3>
+        <p>Installs to Admin-owned <code>C:\Program Files\Obuntu\</code> and runs the shell strictly unprivileged (<code>TokenIsElevated=0</code>, <code>Medium</code> integrity) with Owner-only named pipes and on-demand UAC only when changing system settings. No browser or app inherits elevated tokens.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">CLEAN PRIVACY &amp; ROLLBACK <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></span>
+        <h3>Strips Copilot, Recall &amp; telemetry</h3>
+        <p>Removes Copilot, Windows Recall, Click to Do, Start menu ads and telemetry loggers while taking an atomic pre-apply snapshot for one-click Windows Explorer restore. Pairs with Obuntu Linux's AD/FreeIPA join and ADMX/ADML Group Policy tooling.</p>
+      </article>
+    </div>
+  </section>
+
   <section class="sec" id="commands">
     <div class="sec-head">
       <div class="sec-head-copy">
@@ -982,7 +1011,7 @@ obuntu-enterprise join --cloud https://console.example.com --code JOIN-XXXX-YYYY
     <div class="fs-callout">
       <h3>Honest status before you roll out to a fleet</h3>
       <p>The client tools (<code>obuntu-enterprise</code>, <code>obuntu-policy</code>, <code>obuntu-laps</code>, <code>obuntu-directory</code>) and <a href="https://github.com/obuntu-os/obuntu-cloud"><code>obuntu-os/obuntu-cloud</code></a> v0.2.0 are covered by unit, crypto, RBAC, SCIM, loopback integration and disposable-VM end-to-end tests recorded on the <a href="../status/">feature status page</a>. Always pilot on one spare machine before rolling out to a fleet.</p>
-      <p>Windows Group Policy ADMX/ADML templates and <code>Registry.pol</code> conversion (<code>obuntu-policy admx</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-gpo-admx" hidden></span> and local admin password rotation (<code>obuntu-laps</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-laps" hidden></span> are now shipped and verified locally and in the Obuntu test VM. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
+      <p>Windows Group Policy ADMX/ADML templates and <code>Registry.pol</code> conversion (<code>obuntu-policy admx</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-gpo-admx" hidden></span> and local admin password rotation (<code>obuntu-laps</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="enterprise-laps" hidden></span> are now shipped and verified locally and in the Obuntu test VM. Obuntu for Windows v0.2.0 (<a href="https://github.com/obuntu-os/obuntu-windows"><code>obuntu-os/obuntu-windows</code></a>) is verified in controlled Windows 11 26H2 VM cold boots and on one physical Windows 11 Home 26H2 laptop, and is in public preview while multi-hardware and domain-joined enterprise testing expands <span class="fs-badge fs-experimental" data-feature="win-multi-hardware" title="Shipped but not yet tested end to end">Experimental</span>. Deep-dive manuals live in <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/ENTERPRISE.md"><code>docs/ENTERPRISE.md</code></a>, <a href="https://github.com/obuntu-os/obuntu/blob/master/docs/OBUNTU-DIRECTORY.md"><code>docs/OBUNTU-DIRECTORY.md</code></a> and <a href="https://github.com/obuntu-os/obuntu-cloud/blob/master/docs/OBUNTU-CLOUD.md"><code>docs/OBUNTU-CLOUD.md</code></a>.</p>
     </div>
   </section>
 </div>

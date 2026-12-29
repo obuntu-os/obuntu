@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Obuntu for Windows: native tiling desktop on Windows 11</title>
+<meta name="description" content="Bring Obuntu’s light, private tiling desktop natively to Windows 11. Real Quickshell QML, Rust WM, GPUI Flea, 45 MB shell, Defender intact and 1-click Explorer restore.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
+<meta name="author" content="Obuntu Contributors">
+<meta name="application-name" content="Obuntu">
+<link rel="canonical" href="https://obuntu.dev/windows/">
+<link rel="manifest" href="../site.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="apple-touch-icon" href="../obuntu-logo-512.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Obuntu">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://obuntu.dev/windows/">
+<meta property="og:title" content="Obuntu for Windows: native tiling desktop on Windows 11">
+<meta property="og:description" content="Bring Obuntu’s light, private tiling desktop natively to Windows 11. Real Quickshell QML, Rust WM, GPUI Flea, 45 MB shell, Defender intact and 1-click Explorer restore.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/windows.jpg">
+<meta property="og:image:secure_url" content="https://obuntu.dev/img/cards/windows.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Obuntu for Windows v0.2.0 controlled Windows 11 26H2 benchmark comparison">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Obuntu for Windows: native tiling desktop on Windows 11">
+<meta name="twitter:description" content="Bring Obuntu’s light, private tiling desktop natively to Windows 11. Real Quickshell QML, Rust WM, GPUI Flea, 45 MB shell, Defender intact and 1-click Explorer restore.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/windows.jpg">
+<meta name="twitter:image:alt" content="Obuntu for Windows v0.2.0 controlled Windows 11 26H2 benchmark comparison">
+<link rel="stylesheet" href="../fonts.css">
+<meta name="color-scheme" content="light">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "name": "Obuntu for Windows | Native Windows 11 Desktop",
+      "url": "https://obuntu.dev/windows/",
+      "description": "Obuntu for Windows v0.2.0 brings the native Rust tiling WM, unmodified upstream Quickshell Qt6/QML panels, 27 themes, GPUI Flea 0.6.0 and deep native Windows 11 integration directly to Win32 and Direct3D 11 with zero VMs, genuine Windows security intact and one-click Explorer restore.",
+      "isPartOf": { "@type": "WebSite", "name": "Obuntu", "url": "https://obuntu.dev/" },
+      "breadcrumb": {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://obuntu.dev/" },
+          { "@type": "ListItem", "position": 2, "name": "Obuntu for Windows", "item": "https://obuntu.dev/windows/" }
+        ]
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "Obuntu for Windows",
+      "operatingSystem": "Windows 11",
+      "applicationCategory": "DesktopEnvironment",
+      "softwareVersion": "0.2.0",
+      "url": "https://obuntu.dev/windows/",
+      "downloadUrl": "https://github.com/obuntu-os/obuntu-windows/releases/tag/win-latest",
+      "license": "https://github.com/obuntu-os/obuntu-windows",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "GBP"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Obuntu for Windows use a virtual machine or a modified Windows ISO?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. It installs directly onto genuine Windows 11 using native Win32 and Direct3D 11 binaries: a Rust tiling window manager, upstream Qt6/QML Quickshell panels, and native GPUI Flea 0.6.0. Zero VMs, zero modified ISOs, and 0 MB vmmemWSL." }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it disable Windows Defender, Firewall, UAC or Windows Update?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Never. Windows Defender Real-Time and PUA, Windows Firewall across all three profiles, UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0, Windows Hello/PIN and Windows Update stay 100% enabled. The desktop shell runs at LeastPrivilege (TokenIsElevated=0, Medium integrity) from Admin-owned C:\\Program Files\\Obuntu\\." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I switch back to stock Windows Explorer?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Before making any change, Obuntu for Windows records an atomic pre-apply snapshot and supports full silent uninstall/rollback back to stock Windows Explorer in one click without reinstalling Windows or touching your files." }
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body>
+
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../windows/" aria-current="page">Windows</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
+
+<div class="wrap">
+  <header class="page-head">
+    <p class="eyebrow">Obuntu for Windows v0.2.0 · Preview</p>
+    <h1>Obuntu, natively on Windows 11</h1>
+    <p class="lede">Obuntu Linux on Ubuntu 26.04 LTS is our flagship OS. When a work laptop or app keeps you on Windows 11, Obuntu for Windows v0.2.0 brings the exact same lightweight, private, customisable desktop natively to Win32 and Direct3D 11 — zero VMs, zero modified ISOs, and one-click Explorer restore.</p>
+    <div class="page-actions">
+      <a class="btn" href="#install">Download Setup .exe <span class="sz">v0.2.0</span></a>
+      <a class="btn btn-ghost" href="#benchmarks">Controlled benchmarks</a>
+      <a class="btn btn-ghost" href="https://github.com/obuntu-os/obuntu-windows">GitHub</a>
+    </div>
+  </header>
+
+  <div class="proof-strip" aria-label="Controlled Windows 11 26H2 VM benchmark highlights">
+    <div class="proof-item">
+      <span class="proof-val"><em>&minus;680 MB</em> RAM</span>
+      <span class="proof-lbl">Controlled VM median: 2,068 MB stock &rarr; 1,388 MB (&minus;32.9%, 1,199 MB excl. Modified).</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val"><em>1.01%</em> idle CPU</span>
+      <span class="proof-lbl">98.99% CPU idle (&minus;74.8% / 4.0&times; lower vs 4.00% stock), context switches 410 &rarr; 186 /s.</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val"><em>45 MB</em> shell</span>
+      <span class="proof-lbl">Desktop shell private RAM cut from 241 MB to 45 MB (&minus;81.3%, <code>quickshell</code> 9.7 MB, <code>explorer</code> 0 MB).</span>
+    </div>
+    <div class="proof-item">
+      <span class="proof-val"><em>&minus;9.38 GiB</em> disk</span>
+      <span class="proof-lbl"><code>C:</code> 28.58 &rarr; 19.20 GiB (&minus;32.8%), 62 processes vs 120 stock, 100% security ON.</span>
+    </div>
+  </div>
+
+  <section class="sec" id="benchmarks">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">100% Real Screen Capture &amp; Controlled Benchmarks <span class="fs-badge fs-tested fs-hidden" data-feature="win-desktop-shell" hidden></span></p>
+        <h2>Real Windows 11 footage. Controlled numbers.</h2>
+        <p class="intro">Recorded natively inside Windows 11 26H2 (build <code>26300.10251</code>) with <code>ffmpeg -f gdigrab</code> at 1920&times;1080 — zero mocked-up UI. Controlled VM comparisons use identical <code>measure.ps1</code> 10-minute settle + 5-minute cold-boot sampling: Stock Win 11 (9-boot Rule B median; 4-boot Rule A: <code>2,065 MB</code> RAM, <code>3.31%</code> CPU) vs Obuntu v0.2.0 (4-of-5 cold-boot strict Rule A &amp; B identical median, range <code>1,381–1,392 MB</code>). Broader multi-hardware coverage is in preview <span class="fs-badge fs-experimental" data-feature="win-multi-hardware" title="Shipped but not yet tested end to end">Experimental</span>.</p>
+      </div>
+    </div>
+
+    <div class="shot-grid">
+      <figure class="shot-tile">
+        <video controls playsinline preload="metadata" poster="../img/obuntu-windows-poster.webp" width="1280" height="720" aria-label="Obuntu for Windows v0.2.0 narrated 42-second real Windows 11 26H2 screen capture">
+          <source src="../img/obuntu-windows-promo-720p.mp4" type="video/mp4">
+        </video>
+        <figcaption><strong>Real Windows 11 26H2 walkthrough (42s, narrated, zero mock-ups).</strong> Stock Windows 11 idle &rarr; wipe reveal to Obuntu v0.2.0 TopBar &amp; Dock &rarr; automatic tiling &amp; native Flea &rarr; Unified Launcher &rarr; live theme switching.</figcaption>
+      </figure>
+      <figure class="shot-tile">
+        <picture>
+          <source type="image/webp" srcset="../img/obuntu-windows-baseline.webp">
+          <img src="../img/obuntu-windows-baseline.png" width="1600" height="900" loading="lazy" decoding="async" alt="Obuntu for Windows v0.2.0 controlled VM benchmark card comparing 9-boot stock Windows 11 26H2 median versus 4-of-5 cold-boot Obuntu v0.2.0 strict Rule A and B median">
+        </picture>
+        <figcaption><strong>Controlled apples-to-apples VM benchmark.</strong> QEMU/KVM, Windows 11 Enterprise Evaluation 26H2 (4 vCPU, 8 GB RAM, no GPU, Memory Integrity off). Defender RT, Firewall, Secure Boot, TPM 2.0, UAC &amp; Update ON on both sides.</figcaption>
+      </figure>
+    </div>
+
+    <div class="bento bento-3" style="margin-top:18px">
+      <article class="cell">
+        <span class="cell-k">MEMORY &amp; DISK (CONTROLLED VM) <span class="fs-badge fs-tested fs-hidden" data-feature="win-desktop-shell" hidden></span></span>
+        <h3>Same Windows 11, a third lighter</h3>
+        <ul class="specs">
+          <li><strong>RAM in use</strong><span><code>2,068 MB</code> &rarr; <code>1,388 MB</code> (<code>1,381–1,392 MB</code>, &minus;32.9%); excl. Modified <code>1,958</code> &rarr; <code>1,199 MB</code> (&minus;38.8%).</span></li>
+          <li><strong>Committed</strong><span><code>1,753 MB</code> &rarr; <code>1,139 MB</code> (&minus;35.0%); desktop shell Private WS <code>241</code> &rarr; <code>45 MB</code> (&minus;81.3%, <code>quickshell.exe</code> <code>9.7 MB</code>, <code>explorer.exe</code> <code>0 MB</code>).</span></li>
+          <li><strong>Disk on <code>C:</code></strong><span><code>28.58 GiB</code> &rarr; <code>19.20 GiB</code> (&minus;9.38 GiB / &minus;32.8% via CompactOS + WinSxS <code>/ResetBase</code>, zero custom ISO).</span></li>
+        </ul>
+      </article>
+      <article class="cell">
+        <span class="cell-k">IDLE CPU &amp; PROCESSES <span class="fs-badge fs-tested fs-hidden" data-feature="win-desktop-shell" hidden></span></span>
+        <h3>4&times; quieter at idle</h3>
+        <ul class="specs">
+          <li><strong>Idle CPU busy</strong><span><code>4.00%</code> (<code>3.31%</code> Rule A) &rarr; <code>1.01%</code> (<code>98.99%</code> CPU idle, &minus;74.8% / <code>4.0&times;</code> lower); <code>48.0 s</code> &rarr; <code>12.1 s</code> core-seconds / 5 min.</span></li>
+          <li><strong>Processes &amp; threads</strong><span><code>120</code> &rarr; <code>62</code> procs (&minus;48.3%), threads <code>1,191</code> &rarr; <code>582</code> (&minus;51.1%), handles <code>47,897</code> &rarr; <code>22,929</code> (&minus;52.1%).</span></li>
+          <li><strong>Services &amp; switches</strong><span><code>svchost.exe</code> <code>67</code> &rarr; <code>28</code> (&minus;58.2%), services <code>82</code> &rarr; <code>56</code> (&minus;31.7%), context switches <code>410</code> &rarr; <code>186 /s</code> (&minus;54.6%).</span></li>
+        </ul>
+      </article>
+      <article class="cell">
+        <span class="cell-k">PHYSICAL LAPTOP &amp; GPUI FLEA <span class="fs-badge fs-tested fs-hidden" data-feature="win-flea" hidden></span></span>
+        <h3>Real-hardware efficiency &amp; Flea 0.6.0</h3>
+        <ul class="specs">
+          <li><strong>Physical laptop</strong><span>Combined 4-process Obuntu stack idle CPU: <code>0.026%</code> total; v0.2.0 <code>quickshell</code> cut &minus;55% WS / &minus;45% Private / &minus;76% threads (<code>55 &rarr; 13</code>) vs v0.1.0.</span></li>
+          <li><strong>Flea 0.6.0 speed</strong><span><code>0.000%</code> idle CPU, <code>56–70 MB</code> RAM, <code>4.54&times;</code> faster 2,000-file delete (<code>176.5 ms</code> vs <code>cmd rmdir</code> <code>801.4 ms</code>).</span></li>
+          <li><strong>File copy</strong><span><code>1.20&times;</code> faster 2,000-file copy (<code>955 ms</code> vs <code>robocopy /E /MT:16</code>), <code>2,647 MiB/s</code> large copy.</span></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="integration">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Deep Native Windows 11 Integration · v0.2.0 <span class="fs-badge fs-tested fs-hidden" data-feature="win-native-integration" hidden></span></p>
+        <h2>Feels native to Windows 11, works like Obuntu</h2>
+        <p class="intro">v0.2.0 goes beyond replacing Explorer — integrating directly with Windows COM app catalogs, system theme broadcasts, UAC elevation, native apps and WinRT lock screens.</p>
+      </div>
+    </div>
+
+    <div class="bento bento-3">
+      <article class="cell">
+        <span class="cell-k">APPS, ICONS &amp; ELEVATION <span class="fs-badge fs-tested fs-hidden" data-feature="win-native-integration" hidden></span></span>
+        <h3>COM <code>AppsFolder</code> &amp; Run as admin</h3>
+        <p>Indexes installed Win32, MSIX and Microsoft Store apps with real icons directly via COM <code>FOLDERID_AppsFolder</code>. Prefers real native Windows apps over browser web-apps (Teams, Notion, WhatsApp, Slack, Discord, Spotify), with right-click <strong>Run as administrator</strong> across Launcher, App Center, Dock and Desktop menu.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">LIVE THEME &amp; TERMINAL SYNC <span class="fs-badge fs-tested fs-hidden" data-feature="win-native-integration" hidden></span></span>
+        <h3><code>WM_SETTINGCHANGE</code> + Ghostty</h3>
+        <p>Switching any of the 27 themes broadcasts live <code>WM_SETTINGCHANGE</code> Dark/Light &amp; Accent updates to native Windows apps. Optional Ghostty / Noctty terminal support installs with live theme sync via <code>obuntu-win terminal install ghostty</code>, alongside zero-flicker <kbd>Super</kbd>+<kbd>D</kbd> show desktop and per-app Keep-Awake rules.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">LOCK SCREEN &amp; WINDOWS HELLO</span>
+        <h3>WinRT lock + optional Credential Provider</h3>
+        <p>Ships a clean WinRT Obuntu lock screen that works across Windows 11 Home, Pro and Enterprise — plus an optional <code>ObuntuCredentialProvider.dll</code> <span class="fs-badge fs-experimental" data-feature="win-credential-provider" title="Shipped but not yet tested end to end">Experimental</span> that preserves Windows Hello, PIN and Password 100%.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="parity">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Same Desktop, Two Operating Systems</p>
+        <h2>How it mirrors Obuntu Linux</h2>
+        <p class="intro">Obuntu Linux on Ubuntu 26.04 LTS remains our primary platform. Obuntu for Windows reuses upstream Obuntu Quickshell <code>.qml</code> panels with zero upstream QML edits, 27 themes, <code>~/.config/</code> layout, Hyprland-style tiling and GPUI Flea 0.6.0 natively on Windows 11.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="../desktop/">Explore Obuntu Linux</a>
+    </div>
+
+    <div class="cmp-wrap">
+      <table class="cmp">
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col" class="us">Obuntu Linux (Flagship · Ubuntu 26.04 LTS)</th>
+            <th scope="col">Obuntu for Windows v0.2.0 (Windows 11)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Window manager</th>
+            <td class="us">Hyprland (Wayland) — Dwindle, Master and workspace tiling</td>
+            <td>Native Rust tiling WM (<code>obuntu-win-wm.exe</code>) — Dwindle, Master, 9 workspaces, zero-flicker <kbd>Super</kbd>+<kbd>D</kbd>, per-app Keep-Awake</td>
+          </tr>
+          <tr>
+            <th scope="row">Desktop shell</th>
+            <td class="us">Quickshell Qt6/QML: bar, 36px dock, drop-down panels, launcher</td>
+            <td>Unmodified upstream Obuntu Quickshell <code>.qml</code> on <a href="https://github.com/obuntu-os/quickshell">Quickshell Windows</a> (Qt6 + Direct3D 11 RHI), <code>45 MB</code> total shell Private WS (<code>quickshell.exe</code> <code>9.7 MB</code>, <code>0 MB explorer.exe</code>)</td>
+          </tr>
+          <tr>
+            <th scope="row">File manager</th>
+            <td class="us">Flea (native Rust/GPUI) with SMB, SFTP, archives &amp; Tailscale peers</td>
+            <td>Native <a href="https://github.com/obuntu-os/flea">GPUI + Direct3D 11 Flea 0.6.0</a> (<code>flea-gui.exe</code> + <code>flea.exe</code>), <code>0.000%</code> idle CPU, <code>4.54&times;</code> faster 2,000-file deletes</td>
+          </tr>
+          <tr>
+            <th scope="row">Themes &amp; apps</th>
+            <td class="us">27 live themes + 12 wallpapers, Ghostty default, <code>~/.config/</code></td>
+            <td>Same 27 themes + live <code>WM_SETTINGCHANGE</code> Dark/Light &amp; Accent sync for native Windows apps, COM <code>AppsFolder</code> MSIX/Store indexing, optional Ghostty/Noctty</td>
+          </tr>
+          <tr>
+            <th scope="row">Linux tooling &amp; <code>.deb</code></th>
+            <td class="us">Genuine Ubuntu 26.04 LTS kernel and GPG-signed APT packages</td>
+            <td>Optional, 1-click undoable zero-WSL <code>.deb</code> shim layer (120 native NTFS hardlink <code>.exe</code> shims, <code>0 MB vmmemWSL</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="win-deb-shims" hidden></span></td>
+          </tr>
+          <tr>
+            <th scope="row">Rollback</th>
+            <td class="us">Optional Btrfs Snapper snapshots + GRUB rollback</td>
+            <td>Atomic pre-apply snapshot + full silent uninstall/rollback back to stock <code>explorer.exe</code> <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="security">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Zero Security Compromises <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></p>
+        <h2>Half the background noise. 100% of Windows security.</h2>
+        <p class="intro">No modified ISOs, no disabled antivirus, and no elevated shell. Every official Windows 11 defence stays active and verifiable via <code>obuntu-win audit</code>.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="../security/">Linux security baseline</a>
+    </div>
+
+    <div class="bento bento-3">
+      <article class="cell hi">
+        <span class="cell-k">CORE DEFENCES STAY ON <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>Defender, Firewall &amp; Update intact</h3>
+        <p>Windows Defender Real-Time + PUA protection, Windows Firewall across all three profiles (Domain, Private, Public), UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0, Windows Hello/PIN and Windows Update remain 100% ON. Cyber Essentials Plus friendly — IT scanners see unmodified Windows 11 defences.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">LEASTPRIVILEGE SHELL ISOLATION <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>Medium-IL shell &amp; Owner-only pipes</h3>
+        <p>Installs into Admin-owned <code>C:\Program Files\Obuntu\</code> and runs the desktop shell strictly unprivileged (<code>TokenIsElevated=0</code>, <code>Medium</code> integrity) with Owner-only named pipes and on-demand UAC elevation only when you explicitly request admin action (e.g. DNS presets or Run as administrator).</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">TELEMETRY &amp; FORCED AI STRIPPED <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></span>
+        <h3>Copilot, Recall &amp; ads removed</h3>
+        <p>Strips Copilot, Windows Recall, Click to Do, Start menu ads and telemetry loggers while keeping genuine Windows tools you actually use (local <code>Win+V</code> clipboard, <code>Win+.</code> emoji, Control Panel and Windows Firewall).</p>
+      </article>
+    </div>
+
+    <div class="term" style="margin-top:14px"><pre id="win-page-audit">obuntu-win audit   # verifies Defender Real-Time + PUA, Firewall, UAC, BitLocker, Secure Boot, Windows Update, telemetry &amp; Medium-IL shell</pre><button class="copy" type="button" data-copy="win-page-audit">Copy</button></div>
+    <p class="small" style="margin-top:10px"><code>obuntu-win audit</code> reports local machine posture; it does not certify Cyber Essentials Plus or any other compliance standard.</p>
+  </section>
+
+  <section class="sec" id="install">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Download &amp; Install · v0.2.0 Preview</p>
+        <h2>Install on Windows 11, revert in one click</h2>
+        <p class="intro">Choose the native GUI installer, run the PowerShell TUI from source, or watch for upstream <code>winget</code> availability. Every path records an atomic pre-apply snapshot first.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="https://github.com/obuntu-os/obuntu-windows/releases/tag/win-latest">Release notes (win-latest)</a>
+    </div>
+
+    <div class="dl-hero-box">
+      <div style="flex:1 1 420px;min-width:0">
+        <strong style="font-size:17px">Native GUI Setup Installer (Windows 11 x64) <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></strong>
+        <p>Inno Setup 6 installer (<code>ObuntuWindows-Setup-v0.2.0-x64.exe</code>) from the live <code>win-latest</code> release. Bundles Nerd Font icons, 12 wallpapers, atomic pre-apply snapshot and full silent uninstall/rollback back to <code>explorer.exe</code>.</p>
+      </div>
+      <a class="btn" href="https://github.com/obuntu-os/obuntu-windows/releases/tag/win-latest">Download Setup .exe <span class="sz">v0.2.0</span></a>
+    </div>
+
+    <div class="grid-3">
+      <article class="card featured">
+        <span class="card-k">GUI INSTALLER · RECOMMENDED <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></span>
+        <h3><code>ObuntuWindows-Setup-v0.2.0-x64.exe</code></h3>
+        <p>Guided Inno Setup 6 wizard installing to Admin-owned <code>C:\Program Files\Obuntu\</code>. Takes an atomic snapshot before changing anything and restores Explorer in one click.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:8px">
+          <a class="btn btn-sm" href="https://github.com/obuntu-os/obuntu-windows/releases/tag/win-latest">GitHub Releases</a>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-k">POWERSHELL TUI &amp; AUDIT CLI <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>Interactive PowerShell TUI</h3>
+        <p>Run straight from <a href="https://github.com/obuntu-os/obuntu-windows"><code>obuntu-os/obuntu-windows</code></a> to configure profiles, install Ghostty, run <code>obuntu-win audit</code>, toggle opt-in <code>.deb</code> shims, or restore Explorer.</p>
+        <div class="term" style="margin-top:auto"><pre id="win-page-tui" style="white-space:pre;overflow-x:auto;word-break:normal">git clone https://github.com/obuntu-os/obuntu-windows.git
+cd obuntu-windows
+.\obuntu-win.ps1</pre><button class="copy" type="button" data-copy="win-page-tui">Copy</button></div>
+      </article>
+      <article class="card">
+        <span class="card-k">WINGET (UPCOMING) <span class="fs-badge fs-experimental" data-feature="win-winget" title="Shipped but not yet tested end to end">Experimental</span></span>
+        <h3><code>winget</code> Manifests Validated</h3>
+        <p><code>winget-pkgs</code> 1.9.0 manifests are already shipped and validated with <code>winget validate</code>. Once published upstream in Microsoft's catalog, install via:</p>
+        <div class="term" style="margin-top:auto"><pre id="win-page-winget" style="white-space:pre;overflow-x:auto;word-break:normal">winget install Obuntu.ObuntuWindows</pre><button class="copy" type="button" data-copy="win-page-winget">Copy</button></div>
+      </article>
+    </div>
+
+    <div class="bento bento-2" style="margin-top:16px">
+      <article class="cell">
+        <span class="cell-k">REVERSIBLE ANYTIME <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></span>
+        <h3>Atomic snapshot &amp; full rollback</h3>
+        <p>Obuntu for Windows snapshots your stock Windows shell and policy state before applying, and supports full silent uninstall/rollback back to stock Windows Explorer in one click without touching personal files.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">OPTIONAL ZERO-WSL .DEB SHIMS <span class="fs-badge fs-tested fs-hidden" data-feature="win-deb-shims" hidden></span></span>
+        <h3>Opt-in, 1-click undoable <code>.deb</code> layer</h3>
+        <p>Off by default. Enables 120 native NTFS hardlink <code>.exe</code> shims with <code>0 MB vmmemWSL</code> and never touches existing WSL2 distros. Undo in one click whenever you like.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec" id="repos">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Open Source Repositories</p>
+        <h2>Three native Windows repos, live now</h2>
+        <p class="intro">Everything behind Obuntu for Windows v0.2.0 is open source and merged on each repository's default branch.</p>
+      </div>
+    </div>
+    <div class="bento bento-3">
+      <article class="cell">
+        <span class="cell-k">DESKTOP, WM &amp; INSTALLER</span>
+        <h3><code>obuntu-os/obuntu-windows</code></h3>
+        <p>Native Rust tiling WM (<code>obuntu-win-wm.exe</code>), COM <code>AppsFolder</code> indexing, live Windows theme sync, Ghostty/Noctty helper, WinRT lock screen, <code>obuntu-win audit</code>, atomic rollback, opt-in <code>.deb</code> shims and Inno Setup 6 installer.</p>
+        <div class="cell-foot"><a class="cell-link" href="https://github.com/obuntu-os/obuntu-windows">View repository &rarr;</a></div>
+      </article>
+      <article class="cell">
+        <span class="cell-k">QT6 / QML + DIRECT3D 11 RHI</span>
+        <h3><code>obuntu-os/quickshell</code></h3>
+        <p>Native Windows port of Quickshell running unmodified upstream Obuntu <code>.qml</code> panels directly on Qt6 and Direct3D 11 RHI with bundled Nerd Font loading and Win32 network, audio and DNS integration.</p>
+        <div class="cell-foot"><a class="cell-link" href="https://github.com/obuntu-os/quickshell">View repository &rarr;</a></div>
+      </article>
+      <article class="cell">
+        <span class="cell-k">GPUI + DIRECT3D 11</span>
+        <h3><code>obuntu-os/flea</code></h3>
+        <p>Native Windows port of the Flea 0.6.0 file manager (<code>flea-gui.exe</code> + <code>flea.exe</code>) built on GPUI and Direct3D 11 — <code>0.000%</code> idle CPU and <code>4.54&times;</code> faster bulk deletes.</p>
+        <div class="cell-foot"><a class="cell-link" href="https://github.com/obuntu-os/flea">View repository &rarr;</a></div>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec faq" id="faq">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">FAQ</p>
+        <h2>Good questions</h2>
+      </div>
+    </div>
+    <details open>
+      <summary>Should I run Obuntu Linux or Obuntu for Windows?</summary>
+      <p>Obuntu Linux on Ubuntu 26.04 LTS is our flagship operating system and gives you the full Linux experience (Hyprland on Wayland, LUKS2 encryption, native APT, Trivy + USN scanning, local AI Hub and Enterprise Center). Choose Obuntu for Windows when a work laptop or Windows-only app requires you to stay on Windows 11.</p>
+    </details>
+    <details>
+      <summary>Does it use WSL, a VM, or a modified Windows ISO?</summary>
+      <p>No. Everything runs natively on genuine Windows 11 via Win32 and Direct3D 11 with <code>0 MB vmmemWSL</code> and <code>0 MB explorer.exe</code>. Existing WSL2 distros are never touched.</p>
+    </details>
+    <details>
+      <summary>How were the benchmark figures measured?</summary>
+      <p>Controlled before/after benchmarks ran in a clean QEMU/KVM VM (Windows 11 Enterprise Evaluation 26H2 build <code>26300.10251</code>, 4 vCPU, 8 GB RAM, no GPU, Memory Integrity off) using identical <code>measure.ps1</code> 10-minute settle + 5-minute cold-boot sampling (9-boot Stock Rule B median; 4-boot Rule A <code>2,065 MB</code> RAM / <code>3.31%</code> CPU vs 4-of-5 cold-boot Obuntu v0.2.0 strict Rule A &amp; B identical median, with Defender RT, Firewall, Secure Boot, TPM 2.0, UAC and Windows Update ON on both sides). Separate physical-laptop checks ran on a Windows 11 Home 26H2 laptop (Intel i5-8350U, 16 GB RAM). Check <a href="../status/#area-windows">Windows feature status</a> for the full breakdown.</p>
+    </details>
+  </section>
+
+  <section class="sec">
+    <div class="cta-band">
+      <div>
+        <h2>Ready for the full Linux OS?</h2>
+        <p>Daily-drive Obuntu Linux on genuine Ubuntu 26.04 LTS — offline-ready ISO, LUKS2 encryption, Hyprland, local AI Hub and zero telemetry.</p>
+      </div>
+      <div class="actions">
+        <a class="btn" href="../download/">Download Obuntu Linux &rarr;</a>
+        <a class="btn btn-ghost" href="../status/#area-windows">Windows feature status</a>
+      </div>
+    </div>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <div class="share-strip">
+      <div class="share-strip-copy"><strong>Stuck on Windows 11 for work?</strong> Share Obuntu for Windows or inspect the open-source repos.</div>
+      <div class="share-btns">
+        <a class="sbtn hi" href="https://github.com/obuntu-os/obuntu-windows">GitHub</a>
+        <button class="sbtn" type="button" data-share-page>Share</button>
+        <button class="sbtn" type="button" data-copy-page>Copy link</button>
+      </div>
+    </div>
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="../desktop/">Desktop &amp; AI</a>
+        <a href="./">Windows</a>
+        <a href="../security/">Security</a>
+        <a href="../enterprise/">Enterprise</a>
+        <a href="../status/">Feature status</a>
+        <a href="../hardware/">Hardware</a>
+        <a href="../download/">Download</a>
+        <a href="../share/">Share</a>
+        <a href="../try/?boot=1">Try live</a>
+        <a href="../about/">About</a>
+        <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
+      </div>
+      <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Microsoft, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+</body>
+</html>

@@ -21,6 +21,7 @@ STYLE_CSS = ROOT / "site" / "style.css"
 MARKETING_PAGES = [
     "site/index.html",
     "site/desktop/index.html",
+    "site/windows/index.html",
     "site/security/index.html",
     "site/enterprise/index.html",
     "site/download/index.html",
