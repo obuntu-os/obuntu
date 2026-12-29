@@ -124,7 +124,8 @@ h1 .dim{color:var(--ink-2);font-weight:760}
 .shot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px;margin-top:18px}
 .shot-grid.wide{grid-template-columns:1fr}
 .shot-tile{margin:0;border-radius:var(--r-lg);border:1px solid var(--rule-hi);background:var(--surface);padding:6px;overflow:hidden}
-.shot-tile img{display:block;width:100%;height:auto;border-radius:8px;background:#080c14}
+.shot-tile img,.shot-tile video{display:block;width:100%;height:auto;border-radius:8px;background:#080c14}
+.shot-tile video{aspect-ratio:16/9}
 .shot-tile figcaption{padding:9px 6px 3px;font-size:13px;color:var(--ink-2)}
 .shot-tile figcaption strong{color:var(--ink);font-weight:650}
 

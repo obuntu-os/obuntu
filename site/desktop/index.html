@@ -59,7 +59,7 @@
 <nav class="top" aria-label="Main"><div class="top-in">
   <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
   <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
-  <div class="links" id="site-links"><a href="../desktop/" aria-current="page">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+  <div class="links" id="site-links"><a href="../desktop/" aria-current="page">Desktop</a><a href="../windows/">Windows</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
 </div></nav>
 
 <div class="wrap">
@@ -71,6 +71,7 @@
       <a class="btn" href="../download/#try-native">Try Obuntu native</a>
       <a class="btn btn-ghost" href="../try/?boot=1">Boot Obuntu in browser</a>
       <a class="btn btn-ghost" href="../benchmarks/">Repeatable speed tests</a>
+      <a class="btn btn-ghost" href="../windows/">Also on Windows 11</a>
     </div>
   </header>
 
@@ -261,6 +262,68 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <section class="sec" id="two-os">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Linux &amp; Windows 11 Parity <span class="fs-badge fs-tested fs-hidden" data-feature="win-desktop-shell" hidden></span></p>
+        <h2>Same desktop, two operating systems</h2>
+        <p class="intro">Obuntu Linux on Ubuntu 26.04 LTS is our flagship desktop. When a work laptop keeps you on Windows 11, <a href="../windows/">Obuntu for Windows</a> reuses the exact same 72 Quickshell <code>.qml</code> panels, 27 themes, <code>~/.config/</code> layout, Hyprland-style tiling UX and real GPUI Flea natively on Win32 and Direct3D 11.</p>
+      </div>
+      <a class="btn btn-sm" href="../windows/">Obuntu for Windows &rarr;</a>
+    </div>
+
+    <div class="cmp-wrap">
+      <table class="cmp">
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col" class="us">Obuntu Linux (Ubuntu 26.04 LTS)</th>
+            <th scope="col">Obuntu for Windows v0.2.0 (Windows 11)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Window manager</th>
+            <td class="us">Hyprland (Wayland) with Dwindle, Master and workspace tiling</td>
+            <td>Native Rust tiling WM (<code>obuntu-win-wm.exe</code>) — Dwindle, Master, 9 workspaces, zero-flicker <kbd>Super</kbd>+<kbd>D</kbd>, per-app Keep-Awake <span class="fs-badge fs-tested fs-hidden" data-feature="win-desktop-shell" hidden></span></td>
+          </tr>
+          <tr>
+            <th scope="row">Desktop shell</th>
+            <td class="us">Quickshell Qt6/QML: bar, 36px dock, drop-down panels, launcher</td>
+            <td>Unmodified upstream Obuntu <code>.qml</code> panels on <a href="https://github.com/obuntu-os/quickshell">Quickshell Windows</a> (Qt6 + Direct3D 11 RHI), <code>45 MB</code> shell Private WS (<code>quickshell.exe</code> <code>9.7 MB</code>, &minus;81.3%), <code>0 MB explorer.exe</code></td>
+          </tr>
+          <tr>
+            <th scope="row">File manager</th>
+            <td class="us">Flea (native Rust/GPUI) with SMB, SFTP, archives &amp; Tailscale peers</td>
+            <td>Native <a href="https://github.com/obuntu-os/flea">GPUI + Direct3D 11 Flea 0.6.0</a> (<code>flea-gui.exe</code> + <code>flea.exe</code>): <code>0.000%</code> idle CPU, <code>56–70 MB</code> RAM, <code>4.54&times;</code> faster 2,000-file delete (<code>176.5 ms</code>), <code>2,647 MiB/s</code> large copy <span class="fs-badge fs-tested fs-hidden" data-feature="win-flea" hidden></span></td>
+          </tr>
+          <tr>
+            <th scope="row">Themes &amp; integration</th>
+            <td class="us">27 live themes + 12 wallpapers, Ghostty default, <code>~/.config/</code> layout</td>
+            <td>Same 27 live themes + live <code>WM_SETTINGCHANGE</code> Dark/Light &amp; Accent sync, COM <code>AppsFolder</code> MSIX/Store indexing, right-click Run as admin &amp; optional Ghostty/Noctty <span class="fs-badge fs-tested fs-hidden" data-feature="win-native-integration" hidden></span></td>
+          </tr>
+          <tr>
+            <th scope="row">Bar, dock &amp; lock</th>
+            <td class="us">Live Wi-Fi, audio, DNS presets, speed test, App Center &amp; Hyprlock</td>
+            <td>Live Wi-Fi, 5 DNS presets (on-demand UAC), Win32 Core Audio, native apps preferred over web-apps, clean WinRT lock screen + optional Credential Provider (Windows Hello/PIN intact)</td>
+          </tr>
+          <tr>
+            <th scope="row">Linux tooling &amp; <code>.deb</code></th>
+            <td class="us">Native Ubuntu 26.04 LTS kernel and APT packages</td>
+            <td>Optional, 1-click undoable zero-WSL <code>.deb</code> shim layer (120 native NTFS hardlink <code>.exe</code> shims, <code>0 MB vmmemWSL</code>) <span class="fs-badge fs-tested fs-hidden" data-feature="win-deb-shims" hidden></span></td>
+          </tr>
+          <tr>
+            <th scope="row">Rollback</th>
+            <td class="us">Optional Btrfs Snapper snapshots + GRUB rollback</td>
+            <td>Atomic pre-apply snapshot + full silent uninstall/rollback back to stock <code>explorer.exe</code> <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="small" style="margin-top:14px">See the dedicated <a href="../windows/">Obuntu for Windows page</a> for the narrated real Windows 11 26H2 walkthrough video, controlled benchmarks, security audit and v0.2.0 installer.</p>
   </section>
 
   <section class="sec" id="ai-dev">

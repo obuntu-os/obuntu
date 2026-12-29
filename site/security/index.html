@@ -60,7 +60,7 @@
 <nav class="top" aria-label="Main"><div class="top-in">
   <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
   <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
-  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/" aria-current="page">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../windows/">Windows</a><a href="../ai/">AI</a><a href="../security/" aria-current="page">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
 </div></nav>
 
 <div class="wrap">
@@ -70,6 +70,7 @@
     <p class="lede">Every promise on this page comes with the command that checks it. Scroll through them, or run one in a real Obuntu right here.</p>
     <div class="page-actions">
       <a class="btn" href="#live-verify">Verify Obuntu live</a>
+      <a class="btn btn-ghost" href="#windows-security">Windows 11 security</a>
       <a class="btn btn-ghost" href="../status/">See feature status</a>
     </div>
   </header>
@@ -268,6 +269,38 @@ obuntu-trivy mode watch          # modes: on-demand, boot, daily, watch, always 
       <p>Choose <strong>Btrfs with snapshots</strong> in the guided installer (ext4 on LVM stays the default). Obuntu then lays the drive out as <code>@</code>, <code>@home</code> and <code>@snapshots</code> (inside LUKS2 when encrypted) with an ext4 <code>/boot</code>. Snapper takes a snapshot before and after every <code>apt</code> change; each one appears in the GRUB menu and boots read-only with your changes kept in memory, and <code>obuntu-recovery os-rollback N</code> makes it the system again after a restart. Your home folder is never rolled back. Hibernation isn't available on this layout.</p>
       <p><code>obuntu-recovery</code> still keeps config snapshots, and tells you plainly when the root filesystem is not Btrfs. See the full <a href="../status/">feature status</a>.</p>
     </div>
+  </section>
+
+  <section class="sec" id="windows-security">
+    <div class="sec-head">
+      <div class="sec-head-copy">
+        <p class="eyebrow">Obuntu for Windows · Zero Security Compromises <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></p>
+        <h2>Genuine Windows 11 security, 100% intact</h2>
+        <p class="intro">No modified ISOs, no disabled antivirus, and no elevated desktop shell. Obuntu for Windows strips Copilot, Recall, Click to Do, ads and telemetry while keeping every official Windows 11 defence active and verifiable.</p>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="../windows/#security">Obuntu for Windows &rarr;</a>
+    </div>
+
+    <div class="bento bento-3">
+      <article class="cell hi">
+        <span class="cell-k">CORE DEFENCES ON <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>Defender, Firewall &amp; Update stay on</h3>
+        <p>Windows Defender Real-Time + PUA protection, Windows Firewall across all three profiles (Domain, Private, Public), UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0, Windows Hello/PIN and Windows Update remain 100% enabled. Cyber Essentials Plus friendly — endpoint scanners see unmodified Windows 11 controls.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">LEASTPRIVILEGE ISOLATION <span class="fs-badge fs-tested fs-hidden" data-feature="win-security-audit" hidden></span></span>
+        <h3>Medium-IL shell &amp; hardened pipes</h3>
+        <p>The desktop shell runs strictly as a standard user (<code>TokenIsElevated=0</code>, <code>Medium</code> integrity) from Admin-owned <code>C:\Program Files\Obuntu\</code>, using Owner-only named pipes and on-demand UAC elevation only when you explicitly request elevation (DNS presets or Run as administrator). No browser or app inherits admin tokens.</p>
+      </article>
+      <article class="cell">
+        <span class="cell-k">ZERO TELEMETRY &amp; ROLLBACK <span class="fs-badge fs-tested fs-hidden" data-feature="win-installer-rollback" hidden></span></span>
+        <h3>Copilot &amp; Recall out, rollback ready</h3>
+        <p>Strips Copilot, Windows Recall, Click to Do, Start menu ads and telemetry loggers while preserving genuine Windows utilities (local <code>Win+V</code> clipboard, <code>Win+.</code> emoji, Control Panel and Firewall). Captures an atomic pre-apply snapshot for full silent rollback to stock Windows Explorer.</p>
+      </article>
+    </div>
+
+    <div class="term" style="margin-top:14px"><pre id="win-audit-cmd">obuntu-win audit   # verifies Defender Real-Time + PUA, Firewall, UAC, BitLocker, Secure Boot, Windows Update, telemetry &amp; Medium-IL shell</pre><button class="copy" type="button" data-copy="win-audit-cmd">Copy</button></div>
+    <p class="small" style="margin-top:10px">Verified in controlled Windows 11 26H2 VM cold boots and on a physical Windows 11 Home 26H2 laptop (Intel i5-8350U, 16 GB RAM). <code>obuntu-win audit</code> reports local machine posture; it does not certify Cyber Essentials Plus or any other standard. Source: <a href="https://github.com/obuntu-os/obuntu-windows"><code>obuntu-os/obuntu-windows</code></a>.</p>
   </section>
 </div>
 

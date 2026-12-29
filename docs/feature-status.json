@@ -4,7 +4,8 @@
   "updated": "2026-12-29",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
-    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
+    "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)",
+    "win11-26h2-laptop": "Windows 11 laptop + controlled 26H2 VM (Windows 11 Home 26H2 Intel Core i5-8350U 16 GB RAM; QEMU/KVM Windows 11 Enterprise Evaluation 26H2 build 26300.10251, 4 P-cores, 8 GB RAM, no GPU, Memory Integrity off)"
   },
   "areas": [
     "Desktop",
@@ -15,7 +16,8 @@
     "Security",
     "Install",
     "System",
-    "Developer"
+    "Developer",
+    "Windows"
   ],
   "features": [
     {
@@ -2646,6 +2648,87 @@
       "name": "Run macOS apps natively (Mac AOT engine)",
       "description": "Installs macOS apps (.app, .dmg, .pkg, .zip, Homebrew) and runs them as native Linux processes: Apple Silicon code is translated to x86_64 once at install time, and Apple frameworks (Darwin, Foundation, ObjC, Swift, AppKit, SwiftUI, CoreGraphics, Metal/Vulkan, CoreAudio/PipeWire, WebKit/QuickJS) are implemented natively on Linux. No VM or Wine.",
       "area": "Apps",
+      "status": "experimental"
+    },
+    {
+      "id": "win-desktop-shell",
+      "name": "Obuntu for Windows v0.2.0 desktop shell (Rust WM + upstream Quickshell QML)",
+      "description": "Native Windows 11 desktop shell from obuntu-os/obuntu-windows (v0.2.0) and obuntu-os/quickshell: native Rust tiling WM (obuntu-win-wm.exe, Dwindle/Master, 9 workspaces, zero-flicker Super+D, per-app Keep-Awake), unmodified upstream Obuntu Quickshell .qml panels on Qt6 + Direct3D 11 RHI with bundled Nerd Font and 12 wallpapers, 27 themes, identical ~/.config/ layout, 0 MB explorer.exe and 0 MB vmmemWSL.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Controlled QEMU/KVM VM (Windows 11 26H2 build 26300.10251, 4 vCPU, 8 GB RAM, no GPU, Memory Integrity off; identical measure.ps1 10m settle + 5m sample; Stock 9-boot Rule B median [4-boot Rule A: 2,065 MB RAM, 3.31% CPU] vs Obuntu v0.2.0 obuntu-max 4-of-5 cold-boot strict Rule A & B identical median, range 1,381-1,392 MB; Defender RT, Firewall, Secure Boot, TPM 2.0, UAC & Windows Update 100% ON on both sides): RAM in use 2,068 -> 1,388 MB (-680 MB / -32.9%, excl. Modified 1,958 -> 1,199 MB / -38.8%), committed 1,753 -> 1,139 MB (-35.0%), desktop shell Private WS 241 -> 45 MB (-81.3%, quickshell.exe = 9.7 MB, explorer.exe = 0 MB), idle CPU busy 4.00% (3.31% Rule A) -> 1.01% (98.99% CPU idle, -74.8% / 4.0x lower; 48.0 -> 12.1 core-s / 5 min), context switches 410 -> 186 /s (-54.6%), processes 120 -> 62 (-48.3%), threads 1,191 -> 582 (-51.1%), handles 47,897 -> 22,929 (-52.1%), svchost 67 -> 28 (-58.2%), services 82 -> 56 (-31.7%), C: disk 28.58 -> 19.20 GiB (-9.38 GiB / -32.8%, CompactOS + WinSxS /ResetBase). On the physical Windows 11 laptop, the 4-process Obuntu stack averaged 0.026% idle CPU total and v0.2.0 quickshell cut -55% WS / -45% Private / -76% threads (55 -> 13) vs v0.1.0."
+    },
+    {
+      "id": "win-native-integration",
+      "name": "Deep native Windows 11 integration (COM AppsFolder, theme sync, Ghostty, WinRT lock)",
+      "description": "Direct COM FOLDERID_AppsFolder MSIX/Store app & icon indexing, live WM_SETTINGCHANGE Dark/Light & Accent sync for native Windows apps, right-click Run as administrator across Launcher/App Center/Dock/Desktop menu, native Windows apps preferred over browser web-apps (Teams, Notion, WhatsApp, Slack, Discord, Spotify), optional Ghostty/Noctty terminal with live theme sync (obuntu-win terminal install ghostty), and clean WinRT Obuntu lock screen across Home, Pro & Enterprise.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Verified live in the clean Windows 11 26H2 v0.2.0 VM and physical laptop: COM FOLDERID_AppsFolder indexed Win32/MSIX/Store apps & icons, live theme hot-reload broadcast WM_SETTINGCHANGE Dark/Light & Accent to native Windows apps, Run as administrator worked from Launcher/Dock/App Center, and the WinRT lock screen ran cleanly."
+    },
+    {
+      "id": "win-flea",
+      "name": "Flea 0.6.0 file manager for Windows (GPUI + Direct3D 11)",
+      "description": "Native Windows build of Flea 0.6.0 (obuntu-os/flea, flea-gui.exe + flea.exe) rendered with GPUI on Direct3D 11.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-25",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Measured live on the Windows 11 Home 26H2 laptop: 0.000% idle CPU, 56-70 MB RAM, 4.54x faster 2,000-file delete (176.5 ms vs cmd /c rmdir 801.4 ms), 1.20x faster 2,000-file copy (955 ms vs robocopy /E /MT:16 1,147 ms) and 2,647 MiB/s large copy."
+    },
+    {
+      "id": "win-security-audit",
+      "name": "Obuntu for Windows security baseline (obuntu-win audit)",
+      "description": "Keeps genuine Windows 11 security 100% on (Defender Real-Time + PUA, Windows Firewall across all 3 profiles, UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0, Windows Hello/PIN and Windows Update) while stripping Copilot, Recall, Click to Do, Start menu ads and telemetry. Shell runs at LeastPrivilege (TokenIsElevated=0, Medium integrity) from Admin-owned C:\\Program Files\\Obuntu\\ with Owner-only named pipes and on-demand UAC.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Verified in controlled Windows 11 26H2 VM cold boots and on the physical Windows 11 Home 26H2 laptop: TokenIsElevated=0 (Medium integrity), Defender Real-Time + PUA (even running its routine idle scan), Firewall, UAC Secure Desktop, BitLocker, Secure Boot, TPM 2.0 and Windows Update confirmed active."
+    },
+    {
+      "id": "win-installer-rollback",
+      "name": "Windows v0.2.0 GUI installer, atomic snapshot & full rollback to Explorer",
+      "description": "Inno Setup 6 GUI installer (ObuntuWindows-Setup-v0.2.0-x64.exe from the win-latest release) plus PowerShell TUI that bundles Nerd Font icons and 12 wallpapers, captures an atomic pre-apply snapshot before applying changes and supports full silent uninstall/rollback back to stock Windows Explorer.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Verified end to end on virgin Windows 11 26H2 VM and physical laptop: ObuntuWindows-Setup-v0.2.0-x64.exe installed cleanly to C:\\Program Files\\Obuntu\\, cold-booted with zero tofu boxes, and silently uninstalled/rolled back to stock explorer.exe cleanly."
+    },
+    {
+      "id": "win-deb-shims",
+      "name": "Optional zero-WSL .deb shim layer for Windows",
+      "description": "Opt-in, 1-click undoable zero-WSL .deb shim layer providing 120 native NTFS hardlink .exe shims with 0 MB vmmemWSL overhead and without touching existing WSL2 distros.",
+      "area": "Windows",
+      "status": "tested",
+      "tested_on": "2026-12-25",
+      "hardware": "win11-26h2-laptop",
+      "verified": "Verified live on the Windows 11 Home 26H2 laptop: enabled and undid 120 native NTFS hardlink .exe shims cleanly in one click with 0 MB vmmemWSL."
+    },
+    {
+      "id": "win-credential-provider",
+      "name": "Optional Windows Credential Provider (ObuntuCredentialProvider.dll)",
+      "description": "Optional custom Windows Credential Provider DLL that integrates Obuntu styling on the Windows sign-in screen while preserving Windows Hello, PIN and Password 100%.",
+      "area": "Windows",
+      "status": "experimental"
+    },
+    {
+      "id": "win-winget",
+      "name": "Obuntu for Windows via winget",
+      "description": "winget-pkgs 1.9.0 manifests for Obuntu.ObuntuWindows validated locally with winget validate; upstream Microsoft winget-pkgs catalog publication and end-to-end winget install pending.",
+      "area": "Windows",
+      "status": "experimental"
+    },
+    {
+      "id": "win-multi-hardware",
+      "name": "Obuntu for Windows multi-hardware & edition matrix (Preview)",
+      "description": "Verified in a controlled Windows 11 Enterprise Evaluation 26H2 VM and on one physical Windows 11 Home 26H2 laptop (Intel i5-8350U, 16 GB RAM) so far. Additional GPUs, multi-monitor high-DPI setups and domain-joined enterprise hardware are in public preview.",
+      "area": "Windows",
       "status": "experimental"
     }
   ]
