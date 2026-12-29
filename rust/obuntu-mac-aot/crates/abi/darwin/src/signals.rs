@@ -227,7 +227,7 @@ extern "C" fn arrive(linux: c_int, info: *const u8, uctx: *mut u8) {
     if fault_hook(linux, info, uctx) {
         return;
     }
-    if is_fault(linux) && std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
+    if (is_fault(linux) || linux == 6) && std::env::var_os("OBUNTU_MAC_TRACE_CRASH").is_some() {
         return unsafe { leave_to_engine(linux, info, uctx) };
     }
     let errno = crate::darwin_error();

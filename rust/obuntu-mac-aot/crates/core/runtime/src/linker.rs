@@ -87,7 +87,16 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
         }
     }
     if sig == 6 {
-        abort_backtrace_without_malloc();
+        abort_report_without_malloc(rip, rsp);
+        unsafe {
+            extern "C" {
+                fn _exit(code: c_int) -> !;
+            }
+            _exit(134);
+        }
+    }
+    if std::env::var_os("OBUNTU_MAC_TRACE_ABORT").is_some() {
+        abort_report_without_malloc(rip, rsp);
     }
     eprintln!("[obuntu-mac-aot] CRASH sig={sig} rip={rip:#018x} ret0={ret0_imm:#018x} si_addr={si_addr:#018x} rsp={rsp:#018x} r14={r14:#018x} r15={r15:#018x}");
     if let Ok(imgs) = loaded_img_info().try_lock() {
@@ -100,10 +109,11 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             static etext: u8;
         }
         let (start, end) = (&raw const __executable_start as u64, &raw const etext as u64);
-        let found = (0..192usize)
+        // Values of nested types are copied by functions that call each other deep down.
+        let found = (0..1536usize)
             .map(|k| unsafe { *((rsp as *const u64).add(k)) })
             .filter(|w| (start..end).contains(w))
-            .take(24)
+            .take(120)
             .map(|w| format!("{:#x}", w - start))
             .collect::<Vec<_>>();
         eprintln!("[obuntu-mac-aot]   host stack: {}", found.join(" "));
@@ -252,6 +262,7 @@ extern "C" fn crash_sigsegv_handler(sig: c_int, info: *const u8, uctx: *const u8
             eprintln!("[obuntu-mac-aot]   {}", v.join("  "));
         }
         eprintln!("[obuntu-mac-aot]   called from {}", describe_pc(x[30]));
+        tell_last_calls();
     }
     if let Ok(reg) = arm64_reg().try_lock() {
         for r in reg.iter() {
@@ -289,40 +300,67 @@ impl std::fmt::Write for StackFmt {
     }
 }
 
-/// Prints the aborting thread's DWARF backtrace (guest Mach-O images by unslid VA, host
-/// objects by file offset) without touching the heap.
-fn abort_backtrace_without_malloc() {
+/// Prints the aborting thread's host stack frames and recent ARM64 library calls without
+/// touching the heap (glibc holds the arena lock during `free()` corruption aborts).
+fn abort_report_without_malloc(rip: u64, rsp: u64) {
     use std::fmt::Write as _;
-    #[repr(C)]
-    struct DlInfo { fname: *const c_char, fbase: *mut c_void, sname: *const c_char, saddr: *mut c_void }
     extern "C" {
-        fn backtrace(buf: *mut *mut c_void, size: c_int) -> c_int;
-        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+        static __executable_start: u8;
+        static etext: u8;
         fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
     }
-    let mut frames = [std::ptr::null_mut::<c_void>(); 40];
-    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as c_int) }.max(0) as usize;
-    let imgs = loaded_img_info().try_lock().ok();
-    for (i, pc) in frames.iter().take(n).enumerate() {
-        let pc = *pc as u64;
+    let emit = |f: &StackFmt| unsafe {
+        let _ = write(2, f.buf.as_ptr().cast(), f.len);
+    };
+    let mut f = StackFmt { buf: [0; 512], len: 0 };
+    let _ = writeln!(f, "[obuntu-mac-aot] ABORT sig=6 rip={rip:#018x} rsp={rsp:#018x}");
+    emit(&f);
+    if rsp >= 0x1000 {
+        let (start, end) = (&raw const __executable_start as u64, &raw const etext as u64);
         let mut f = StackFmt { buf: [0; 512], len: 0 };
-        let _ = write!(f, "[obuntu-mac-aot]   abort#{i} {pc:#x}");
-        let guest = imgs.as_ref().and_then(|v| {
-            v.iter().find(|(_, base, span, _)| pc >= *base as u64 && pc < (*base + *span) as u64)
-        });
-        if let Some((name, _, _, slide)) = guest {
-            let short = name.rsplit('/').next().unwrap_or(name);
-            let _ = write!(f, " {short} unslid_va={:#x}", pc.wrapping_sub(*slide as u64));
-        } else {
-            let mut dli = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
-            if unsafe { dladdr(pc as *const c_void, &mut dli) } != 0 && !dli.fname.is_null() {
-                let fname = unsafe { std::ffi::CStr::from_ptr(dli.fname) }.to_str().unwrap_or("?");
-                let _ = write!(f, " {fname}+{:#x}", pc.wrapping_sub(dli.fbase as u64));
+        let _ = write!(f, "[obuntu-mac-aot]   host stack:");
+        let mut found = 0usize;
+        for k in 0..512usize {
+            let w = unsafe { *((rsp as *const u64).add(k)) };
+            if (start..end).contains(&w) {
+                let _ = write!(f, " {:#x}", w - start);
+                found += 1;
+                if found >= 24 {
+                    break;
+                }
             }
         }
         let _ = f.write_str("\n");
-        unsafe { write(2, f.buf.as_ptr().cast(), f.len) };
+        emit(&f);
     }
+    if let Some(x) = crate::arm64_nest::registers() {
+        let mut f = StackFmt { buf: [0; 512], len: 0 };
+        let _ = writeln!(f, "[obuntu-mac-aot]   arm64 lr={:#x} x0={:#x} x1={:#x} x2={:#x}", x[30], x[0], x[1], x[2]);
+        emit(&f);
+        tell_last_calls_no_malloc();
+    }
+}
+
+fn tell_last_calls_no_malloc() {
+    use std::fmt::Write as _;
+    extern "C" {
+        fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+    }
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        let regs = arm64_reg().try_lock().ok();
+        for k in n.saturating_sub(LAST)..n {
+            let (name, x) = unsafe { (*l.calls.get())[k % LAST] };
+            let mut f = StackFmt { buf: [0; 512], len: 0 };
+            let _ = write!(f, "[obuntu-mac-aot]   called {name}({:#x}, {:#x}, {:#x}, {:#x}) from ", x[0], x[1], x[2], x[3]);
+            if let Some(r) = regs.as_ref().and_then(|v| v.iter().find(|r| (r.va_start..r.va_end).contains(&x[4]))) {
+                let _ = writeln!(f, "img{} + {:#x}", r.image_id, x[4] - r.guest_base);
+            } else {
+                let _ = writeln!(f, "{:#x}", x[4]);
+            }
+            unsafe { write(2, f.buf.as_ptr().cast(), f.len) };
+        }
+    });
 }
 
 /// `OBUNTU_MAC_SAMPLE_MAIN_AT=<secs>[,<secs>...]`: at each time, prints where the main thread
@@ -2774,7 +2812,37 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
     }
 }
 
+/// The last library functions arm64 code called, for when it crashes: name, first four
+/// arguments and where from. A thread can be cut off at any point of writing one.
+const LAST: usize = 32;
+struct LastCalls {
+    at: std::cell::Cell<usize>,
+    calls: std::cell::UnsafeCell<[(&'static str, [u64; 5]); LAST]>,
+}
+thread_local! {
+    static LAST_CALLS: LastCalls = const { LastCalls { at: std::cell::Cell::new(0), calls: std::cell::UnsafeCell::new([("", [0; 5]); LAST]) } };
+}
+fn remember_call(c: &Arm64Context, symbol: &str) {
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        // SAFETY: only this thread's own code writes here; the name is only read as long as the
+        // image it is in is loaded, which it is while its code runs.
+        unsafe { (*l.calls.get())[n % LAST] = (std::mem::transmute::<&str, &'static str>(symbol), [c.x[0], c.x[1], c.x[2], c.x[3], c.x[30]]) };
+        l.at.set(n + 1);
+    });
+}
+fn tell_last_calls() {
+    let _ = LAST_CALLS.try_with(|l| {
+        let n = l.at.get();
+        for k in n.saturating_sub(LAST)..n {
+            let (name, x) = unsafe { (*l.calls.get())[k % LAST] };
+            eprintln!("[obuntu-mac-aot]   called {name}({:#x}, {:#x}, {:#x}, {:#x}) from {}", x[0], x[1], x[2], x[3], describe_pc(x[4]));
+        }
+    });
+}
+
 fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
+    remember_call(c, symbol);
     if obuntu_abi_darwin::marks::is_on() {
         obuntu_abi_darwin::marks::caller(c.x[30]);
     }

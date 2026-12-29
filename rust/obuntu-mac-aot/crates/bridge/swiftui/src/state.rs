@@ -200,9 +200,9 @@ impl Location {
     }
 }
 
-/// Persistent state storage: `(host, view path, field offset)` → location object.
-fn storage() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize), usize>> {
-    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize), usize>>> = OnceLock::new();
+/// Persistent state storage: `(host, view path, owner type, field offset, value type)` → location object.
+fn storage() -> &'static Mutex<HashMap<(u64, Vec<u32>, usize, usize, usize), usize>> {
+    static M: OnceLock<Mutex<HashMap<(u64, Vec<u32>, usize, usize, usize), usize>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -232,11 +232,11 @@ pub fn link_state(host: u64, path: &[u32], ptr: usize, meta: usize) {
             continue;
         }
         if type_of(field_meta) == Some(crate::observed::STATE_OBJECT) {
-            crate::observed::link_state_object(host, path, offset, ptr + offset);
+            crate::observed::link_state_object(host, path, meta, offset, ptr + offset);
             continue;
         }
         if type_of(field_meta) == Some(LAZY_STATE) {
-            link_lazy_state(host, path, offset, ptr + offset, arg(field_meta, 0));
+            link_lazy_state(host, path, meta, offset, ptr + offset, arg(field_meta, 0));
             continue;
         }
         let is_focus = type_of(field_meta) == Some(FOCUS_STATE);
@@ -247,7 +247,7 @@ pub fn link_state(host: u64, path: &[u32], ptr: usize, meta: usize) {
         let offs = crate::core_types::field_offsets(field_meta);
         let (value_off, loc_off) = (offs[0], offs[1]);
         let state_ptr = ptr + offset;
-        let key = (host, path.to_vec(), offset);
+        let key = (host, path.to_vec(), meta, offset, value_type);
         let loc = {
             let mut st = storage().lock().unwrap();
             *st.entry(key).or_insert_with(|| {
@@ -300,12 +300,12 @@ fn lazy_loc_slot(ptr: usize, value_type: usize) -> usize {
     ptr + offs[1]
 }
 
-fn link_lazy_state(host: u64, path: &[u32], offset: usize, ptr: usize, value_type: usize) {
+fn link_lazy_state(host: u64, path: &[u32], owner_meta: usize, offset: usize, ptr: usize, value_type: usize) {
     let loc_slot = lazy_loc_slot(ptr, value_type);
     if unsafe { *(loc_slot as *const usize) } != 0 {
         return;
     }
-    let key = (host, path.to_vec(), offset);
+    let key = (host, path.to_vec(), owner_meta, offset, value_type);
     let loc = {
         let existing = storage().lock().unwrap().get(&key).copied();
         match existing {
@@ -696,11 +696,7 @@ extern "C" fn bindable_projected(f: &mut SwiftFrame) {
     f.write_indirect_u64(obj as u64);
 }
 
-/// `ObservedObject.Wrapper[dynamicMember:]` / `Bindable[dynamicMember:]` getter: a binding
-/// to a property of the model object. Key path, then the wrapper by value, which is just the
-/// object. The key path carries the types, so none are passed.
-extern "C" fn object_member_binding(f: &mut SwiftFrame) {
-    let (kp, object) = (f.arg(0) as usize, f.arg(1) as usize);
+fn make_object_member_binding(f: &mut SwiftFrame, kp: usize, object: usize) {
     let Some(value_type) = obuntu_abi_swift::keypath::leaf_type(kp) else {
         eprintln!("[obuntu-mac-aot] SwiftUI: key path {kp:#x} for a binding has no resolvable value type");
         std::process::abort()
@@ -710,6 +706,19 @@ extern "C" fn object_member_binding(f: &mut SwiftFrame) {
     let obj = new_box(Location::ObjectMember { object, keypath: kp, value_type });
     make_binding(f.indirect as usize, value_type, obj);
     crate::swift::release_object(obj);
+}
+
+/// `ObservedObject.Wrapper[dynamicMember:]` getter: `@frozen` wrapper arrives by value
+/// (`arg(0)` = key path, `arg(1)` = model object). The key path carries the types.
+extern "C" fn object_member_binding(f: &mut SwiftFrame) {
+    make_object_member_binding(f, f.arg(0) as usize, f.arg(1) as usize);
+}
+
+/// `Bindable[dynamicMember:]` getter: resilient `Bindable<Value>` arrives by address in
+/// `f.self_` (`arg(0)` = key path, `arg(1)` = `Value.Type`, `*f.self_` = model object).
+extern "C" fn bindable_member_binding(f: &mut SwiftFrame) {
+    let object = if f.self_ >= 0x1000 { unsafe { *(f.self_ as *const usize) } } else { f.self_ as usize };
+    make_object_member_binding(f, f.arg(0) as usize, object);
 }
 
 /// `Binding[dynamicMember:]` getter: a binding to part of this binding's value. Key path
@@ -1099,7 +1108,7 @@ crate::swift_fns! {
     "_$s7SwiftUI8BindableVAARlzC11Observation10ObservableRzlE12wrappedValueACyxGx_tcfC" => obuntu_sui_bindable_init: bindable_init,
     "_$s7SwiftUI8BindableV12wrappedValuexvg" => obuntu_sui_bindable_get: bindable_get,
     "_$s7SwiftUI8BindableV14projectedValueACyxGvg" => obuntu_sui_bindable_projected: bindable_projected,
-    "_$s7SwiftUI8BindableVAARlzClE13dynamicMemberAA7BindingVyqd__Gs24ReferenceWritableKeyPathCyxqd__G_tcluig" => obuntu_sui_bindable_member: object_member_binding,
+    "_$s7SwiftUI8BindableVAARlzClE13dynamicMemberAA7BindingVyqd__Gs24ReferenceWritableKeyPathCyxqd__G_tcluig" => obuntu_sui_bindable_member: bindable_member_binding,
     "_$s7SwiftUI12ScaledMetricV12wrappedValueACyxGx_tcfC" => obuntu_sui_scaled_init: scaled_metric_init,
     "_$s7SwiftUI12ScaledMetricV12wrappedValue10relativeToACyxGx_AA4FontV9TextStyleOtcfC" => obuntu_sui_scaled_init_rel: scaled_metric_init_rel,
     "_$s7SwiftUI12ScaledMetricV12wrappedValuexvg" => obuntu_sui_scaled_get: first_generic_field_get,

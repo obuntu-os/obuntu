@@ -394,6 +394,8 @@ fn handle_in(win: usize, height: f64, ev: &WaylandEvent) {
                 let s = base(FLAGS_CHANGED, st.pointer, flags);
                 drop(st);
                 post(s);
+                let told = FLAGS_HEARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                told.iter().for_each(|f| f());
             }
         }
         WaylandEvent::RepeatInfo { rate, delay } => {
@@ -645,6 +647,14 @@ fn trace_delivery(ty: usize, at: (f64, f64), target: *mut c_void) {
     }
 }
 
+static FLAGS_HEARD: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+/// Has `f` called on the main thread when other modifier keys are held down than before.
+pub fn on_flags_changed(f: fn()) {
+    let mut all = FLAGS_HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    if !all.iter().any(|&g| std::ptr::fn_addr_eq(g, f)) {
+        all.push(f);
+    }
+}
 pub fn current_flags() -> usize {
     state().lock().unwrap().flags
 }
@@ -737,6 +747,14 @@ extern "C-unwind" fn win_make_first_responder(win: *mut c_void, _: *const c_char
     if let Some(ws) = crate::window::windows().lock().unwrap().get_mut(&(win as usize)) {
         ws.first_responder = new as usize;
     }
+    if std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some() {
+        let cname = |p: *mut c_void| -> String {
+            if p.is_null() { return "nil".into(); }
+            let n = obuntu_abi_objc::runtime::class_getName(object_getClass(p as *const c_void));
+            if n.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(n) }.to_string_lossy().into_owned() }
+        };
+        eprintln!("[input] makeFirstResponder({win:p}, {} {resp:p}) -> {} {new:p}", cname(resp), cname(new));
+    }
     // A field gives the keys to what it is written in.
     let editor = if new == resp && !resp.is_null() { crate::field_editor::of(resp) } else { std::ptr::null_mut() };
     if !editor.is_null() {
@@ -793,7 +811,11 @@ extern "C-unwind" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut
         KEY_DOWN if offers_key_equivalent(win, ev) && (view_perform_key_equivalent_in(win, ev) || main_menu_performs(ev)) => {}
         KEY_DOWN | KEY_UP | FLAGS_CHANGED => {
             let r = first_responder(win);
-            send(if r.is_null() { win } else { r }, sel, ev as usize);
+            let target = if r.is_null() { win } else { r };
+            if ty == KEY_DOWN {
+                trace_delivery(ty, (0.0, 0.0), target);
+            }
+            send(target, sel, ev as usize);
         }
         LEFT_MOUSE_DOWN | RIGHT_MOUSE_DOWN | OTHER_MOUSE_DOWN | SCROLL_WHEEL => {
             let frame_view = frame_view(win);

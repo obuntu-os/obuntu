@@ -304,7 +304,8 @@ fn draw_inner(ctx: &mut CGContext, items: &[Item], mut host: Option<&mut HostDra
             | Item::Disappear(_)
             | Item::Tooltip { .. }
             | Item::Shortcut { .. }
-            | Item::Hover { .. } => {}
+            | Item::Hover { .. }
+            | Item::Geometry { .. } => {}
         }
     }
     for _ in 0..depth {

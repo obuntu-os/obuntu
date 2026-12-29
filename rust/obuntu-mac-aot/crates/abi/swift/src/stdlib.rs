@@ -27,7 +27,6 @@ use std::sync::{Mutex, OnceLock};
 extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
     fn malloc(size: usize) -> *mut c_void;
-    fn free(ptr: *mut c_void);
 }
 
 // --- Static Aligned Immortal Empty Collection Singletons ---
@@ -151,10 +150,7 @@ pub extern "C" fn swift_slowAlloc(bytes: usize, align_mask: usize) -> *mut c_voi
 
 pub extern "C" fn swift_slowDealloc(ptr: *mut c_void, _bytes: usize, _align_mask: usize) {
     if !ptr.is_null() && slow_allocs().lock().unwrap().remove(&(ptr as usize)) {
-        obuntu_abi_darwin::marks::take(ptr as usize);
-        unsafe {
-            free(ptr);
-        }
+        obuntu_abi_darwin::marks::free(ptr as usize);
     }
 }
 
@@ -1179,6 +1175,10 @@ pub struct ExternalStdlib {
     pub unknown_retain: u64,
     pub unknown_release: u64,
     pub has_concurrency: bool,
+    pub task_create: u64,
+    pub task_cancel: u64,
+    pub task_main_executor: u64,
+    pub void_meta: u64,
     pub string_from_cstr: u64,
     pub alloc_uninit_array: u64,
     pub empty_array_storage: u64,
@@ -1299,6 +1299,10 @@ pub fn adopt_external_stdlib(mut lookup: impl FnMut(&str) -> Option<u64>) {
         unknown_retain: lookup("_swift_unknownObjectRetain").unwrap_or(0),
         unknown_release: lookup("_swift_unknownObjectRelease").unwrap_or(0),
         has_concurrency: lookup("_swift_task_create").is_some(),
+        task_create: lookup("_swift_task_create").unwrap_or(0),
+        task_cancel: lookup("_swift_task_cancel").unwrap_or(0),
+        task_main_executor: lookup("_swift_task_getMainExecutor").unwrap_or(0),
+        void_meta: lookup("_$sytN").unwrap_or(0),
         string_from_cstr: lookup("_$sSS7cStringSSSPys5UInt8VG_tcfC").unwrap_or(0),
         alloc_uninit_array: lookup("_$ss27_allocateUninitializedArrayySayxG_BptBwlF").unwrap_or(0),
         empty_array_storage: lookup("__swiftEmptyArrayStorage").unwrap_or(0),

@@ -2,6 +2,8 @@
 //! they store their arguments in Apple's layout.
 
 use crate::core_types::{field_offsets, BACKGROUND, CONDITIONAL_STORAGE, MODIFIED};
+use crate::lifetimes::TaskSpec;
+use crate::swift::{Closure, Value};
 use crate::types::generic;
 use obuntu_abi_swift::swiftcc::SwiftFrame;
 use std::ffi::c_void;
@@ -57,14 +59,41 @@ extern "C" fn modified_content_init(f: &mut SwiftFrame) {
     obuntu_abi_swift::metadata::value_take(m_ty as *const c_void, (d + offs[1]) as *mut u8, f.arg(1) as *mut u8);
 }
 
-/// `_TaskModifier2` / `_TaskValueModifier2`: resilient 1-word object
-/// returned via `f.indirect` (and `f.ret[0]`).
-extern "C" fn task_modifier_init(f: &mut SwiftFrame) {
-    let obj = crate::boxes::new_box(crate::eval::ModSpec::Inert) as u64;
+/// An `async` closure and a priority (by address), as an init is given them: its own to keep.
+fn task_spec(f: &SwiftFrame, priority: usize, action: usize, id: Option<(Value, usize)>) -> u64 {
+    let action = Closure::new(f.arg(action) as usize, f.arg(action + 1) as usize);
+    crate::swift::release_object(action.ctx);
+    let priority = match f.arg(priority) {
+        at if at >= 0x1000 => unsafe { *(at as *const u8) },
+        _ => 0,
+    };
+    crate::boxes::new_box(crate::eval::ModSpec::Task(std::rc::Rc::new(TaskSpec { action, priority, id }))) as u64
+}
+fn ret_object(f: &mut SwiftFrame, o: u64) {
     if f.indirect >= 0x1000 {
-        unsafe { *(f.indirect as *mut u64) = obj };
+        unsafe { *(f.indirect as *mut u64) = o };
     }
-    f.ret1(obj);
+    f.ret1(o);
+}
+/// `_TaskModifier2(name:executorPreference:priority:action:)`: a name for debuggers (`0..2`), an
+/// executor of the app's own (`2..4`), priority, action.
+extern "C" fn task_modifier_init(f: &mut SwiftFrame) {
+    obuntu_abi_swift::heap::swift_bridgeObjectRelease(f.arg(1) as *mut c_void);
+    crate::swift::release_object(f.arg(2) as usize);
+    let o = task_spec(f, 4, 5, None);
+    ret_object(f, o);
+}
+/// The same with the value to start over for in front, and its type and witnesses at the end.
+extern "C" fn task_id_modifier_init(f: &mut SwiftFrame) {
+    obuntu_abi_swift::heap::swift_bridgeObjectRelease(f.arg(2) as *mut c_void);
+    crate::swift::release_object(f.arg(3) as usize);
+    let id = Value::take_from(f.arg(8) as usize, f.arg(0) as usize);
+    let o = task_spec(f, 5, 6, Some((id, f.arg(9) as usize)));
+    ret_object(f, o);
+}
+/// `_GeometryActionModifier(value:action:)`: two closures, returned as they are.
+extern "C" fn geometry_action_init(f: &mut SwiftFrame) {
+    f.ret4(f.arg(0), f.arg(1), f.arg(2), f.arg(3));
 }
 
 /// `_TaskValueModifier(value:priority:action:)`: `@frozen` `{ action, priority, value }`.
@@ -88,5 +117,6 @@ crate::swift_fns! {
     "_$s7SwiftUI15ModifiedContentV7content8modifierACyxq_Gx_q_tcfC" => obuntu_sui_mod_content_init: modified_content_init,
     "_$s7SwiftUI14_TaskModifier2V4name18executorPreference8priority6actionACSS_Sch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_mod2_init: task_modifier_init,
     "_$s7SwiftUI18_TaskValueModifierV5value8priority6actionACyxGx_ScPyyYaYbctcfC" => obuntu_sui_task_val_mod_init: task_value_modifier_init,
-    "_$s7SwiftUI19_TaskValueModifier2V2id4name18executorPreference8priority6actionACyxGx_SSSch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_val_mod2_init: task_modifier_init,
+    "_$s7SwiftUI19_TaskValueModifier2V2id4name18executorPreference8priority6actionACyxGx_SSSch_pSgScPyyYaYAcntcfC" => obuntu_sui_task_val_mod2_init: task_id_modifier_init,
+    "_$s7SwiftUI23_GeometryActionModifierV5value6actionACyxGxAA0C5ProxyVc_yxctcfC" => obuntu_sui_geometry_action_init: geometry_action_init,
 }

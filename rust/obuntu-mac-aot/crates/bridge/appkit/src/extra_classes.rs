@@ -222,6 +222,13 @@ pub(crate) fn wc_mark_window_loaded(wc: usize, loaded: bool) {
 }
 
 extern "C-unwind" fn vc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if obj.is_null() {
+        return std::ptr::null_mut();
+    }
+    objc_msgSend(obj, intern_sel("initWithNibName:bundle:"), 0, 0, 0, 0)
+}
+
+extern "C-unwind" fn vc_init_coder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !obj.is_null() {
         extra().lock().unwrap().vc_state.entry(obj as usize).or_default();
     }
@@ -521,7 +528,18 @@ extern "C-unwind" fn noop_method(_: *mut c_void, _: *const c_char, _: usize, _: 
     std::ptr::null_mut()
 }
 
+extern "C-unwind" fn panel_can_become_main(_: *mut c_void, _: *const c_char) -> bool {
+    false
+}
+
 extern "C-unwind" fn wc_init(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+    if obj.is_null() {
+        return std::ptr::null_mut();
+    }
+    objc_msgSend(obj, intern_sel("initWithWindow:"), 0, 0, 0, 0)
+}
+
+extern "C-unwind" fn wc_init_coder(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     if !obj.is_null() {
         extra().lock().unwrap().wc_state.entry(obj as usize).or_default();
     }
@@ -1045,7 +1063,7 @@ pub fn register_extra_classes(
 
     let view_controller = reg_class("NSViewController", responder);
     add_method(view_controller, "init", vc_init as *const c_void);
-    add_method(view_controller, "initWithCoder:", vc_init as *const c_void);
+    add_method(view_controller, "initWithCoder:", vc_init_coder as *const c_void);
     add_method(view_controller, "initWithNibName:bundle:", vc_init_nib as *const c_void);
     add_method(view_controller, "nibName", vc_nib_name as *const c_void);
     add_method(view_controller, "nibBundle", vc_nib_bundle as *const c_void);
@@ -1080,7 +1098,7 @@ pub fn register_extra_classes(
     let window_controller = reg_class("NSWindowController", responder);
     add_method(window_controller, ".cxx_destruct", wc_destruct as *const c_void);
     add_method(window_controller, "init", wc_init as *const c_void);
-    add_method(window_controller, "initWithCoder:", wc_init as *const c_void);
+    add_method(window_controller, "initWithCoder:", wc_init_coder as *const c_void);
     add_method(window_controller, "initWithWindow:", wc_init_window as *const c_void);
     add_method(window_controller, "initWithWindowNibName:", wc_init_window_nib_name as *const c_void);
     add_method(window_controller, "initWithWindowNibName:owner:", wc_init_window_nib_name_owner as *const c_void);
@@ -1160,6 +1178,7 @@ pub fn register_extra_classes(
     let appearance = objc_getClass(c"NSAppearance".as_ptr());
 
     let panel = reg_class("NSPanel", ns_window);
+    add_method(panel, "canBecomeMainWindow", panel_can_become_main as *const c_void);
     use obuntu_abi_foundation::props::{property, Kind};
     for key in ["becomesKeyOnlyIfNeeded", "worksWhenModal"] {
         property(panel, key, Kind::Int, None, 0);
@@ -1297,4 +1316,78 @@ pub fn register_extra_classes(
         ("NSStatusItem", status_item),
         ("NSRunningApplication", running_app),
     ]
+}
+
+#[cfg(test)]
+mod init_forwarding_tests {
+    use super::*;
+    use obuntu_abi_objc::runtime::{class_addMethod, objc_allocateClassPair, objc_registerClassPair};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn vc_and_wc_init_forward_to_designated_initializers() {
+        let _ = crate::init_appkit_classes();
+
+        static VC_NIB_CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C-unwind" fn sub_vc_init_nib(
+            obj: *mut c_void,
+            _: *const c_char,
+            nib: usize,
+            bundle: usize,
+            _: usize,
+            _: usize,
+        ) -> *mut c_void {
+            assert_eq!(nib, 0);
+            assert_eq!(bundle, 0);
+            VC_NIB_CALLS.fetch_add(1, Ordering::Relaxed);
+            vc_init_nib(obj, std::ptr::null(), nib, bundle, 0, 0)
+        }
+        let vc_base = objc_getClass(b"NSViewController\0".as_ptr() as *const c_char);
+        let vc_sub = objc_allocateClassPair(vc_base, c"ObuntuTestInitFwdVC".as_ptr(), 0);
+        class_addMethod(vc_sub, intern_sel("initWithNibName:bundle:"), sub_vc_init_nib as *const c_void, std::ptr::null());
+        objc_registerClassPair(vc_sub);
+
+        let a = objc_msgSend(vc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let vc = objc_msgSend(a, intern_sel("init"), 0, 0, 0, 0);
+        assert!(!vc.is_null());
+        assert_eq!(VC_NIB_CALLS.load(Ordering::Relaxed), 1);
+
+        // initWithCoder: is a separate designated initializer and must not call initWithNibName:bundle:.
+        let b = objc_msgSend(vc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let vc_coder = objc_msgSend(b, intern_sel("initWithCoder:"), 0, 0, 0, 0);
+        assert!(!vc_coder.is_null());
+        assert_eq!(VC_NIB_CALLS.load(Ordering::Relaxed), 1);
+
+        static WC_WIN_CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C-unwind" fn sub_wc_init_win(
+            obj: *mut c_void,
+            _: *const c_char,
+            win: usize,
+            _: usize,
+            _: usize,
+            _: usize,
+        ) -> *mut c_void {
+            assert_eq!(win, 0);
+            WC_WIN_CALLS.fetch_add(1, Ordering::Relaxed);
+            wc_init_window(obj, std::ptr::null(), win, 0, 0, 0)
+        }
+        let wc_base = objc_getClass(b"NSWindowController\0".as_ptr() as *const c_char);
+        let wc_sub = objc_allocateClassPair(wc_base, c"ObuntuTestInitFwdWC".as_ptr(), 0);
+        class_addMethod(wc_sub, intern_sel("initWithWindow:"), sub_wc_init_win as *const c_void, std::ptr::null());
+        objc_registerClassPair(wc_sub);
+
+        let c = objc_msgSend(wc_sub as *mut c_void, intern_sel("alloc"), 0, 0, 0, 0);
+        let wc = objc_msgSend(c, intern_sel("init"), 0, 0, 0, 0);
+        assert!(!wc.is_null());
+        assert_eq!(WC_WIN_CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn panel_cannot_become_main_window() {
+        let _ = crate::init_appkit_classes();
+        let panel_cls = objc_getClass(c"NSPanel".as_ptr()) as *mut c_void;
+        let panel = objc_msgSend(objc_msgSend(panel_cls, intern_sel("alloc"), 0, 0, 0, 0), intern_sel("init"), 0, 0, 0, 0);
+        let can_main = objc_msgSend(panel, intern_sel("canBecomeMainWindow"), 0, 0, 0, 0) as usize & 0xff;
+        assert_eq!(can_main, 0);
+    }
 }

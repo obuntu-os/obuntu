@@ -91,6 +91,24 @@ fn results() -> &'static Mutex<HashMap<usize, Vec<NSRange>>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Default)]
+pub struct CheckingPayload {
+    pub orthography: crate::support::Held,
+    pub url: crate::support::Held,
+    pub phone: crate::support::Held,
+    pub date: crate::support::Held,
+}
+
+struct CheckingMeta {
+    kind: u64,
+    payload: CheckingPayload,
+}
+
+fn result_meta() -> &'static Mutex<HashMap<usize, CheckingMeta>> {
+    static M: OnceLock<Mutex<HashMap<usize, CheckingMeta>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// An open ICU matcher for one pattern.
 struct Matcher {
     re: *mut c_void,
@@ -342,9 +360,59 @@ extern "C-unwind" fn result_number_of_ranges(this: *mut c_void, _: *const c_char
     result_ranges(this).len()
 }
 
-/// `NSTextCheckingTypeRegularExpression`.
-extern "C-unwind" fn result_type(_: *mut c_void, _: *const c_char) -> u64 {
-    1 << 10
+/// `NSTextCheckingResult` type (defaults to `NSTextCheckingTypeRegularExpression`).
+extern "C-unwind" fn result_type(this: *mut c_void, _: *const c_char) -> u64 {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(1 << 10, |m| m.kind)
+}
+
+extern "C-unwind" fn result_orthography(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.orthography.get())
+}
+
+extern "C-unwind" fn result_url(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.url.get())
+}
+
+extern "C-unwind" fn result_phone(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.phone.get())
+}
+
+extern "C-unwind" fn result_date(this: *mut c_void, _: *const c_char) -> *mut c_void {
+    result_meta().lock().unwrap().get(&(this as usize)).map_or(std::ptr::null_mut(), |m| m.payload.date.get())
+}
+
+pub(crate) fn result_first_range(this: *mut c_void) -> NSRange {
+    result_ranges(this).first().copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
+}
+
+extern "C-unwind" fn spell_checking_result(_: *mut c_void, _: *const c_char, range: NSRange) -> *mut c_void {
+    make_checking_result(1 << 1, range, std::ptr::null_mut())
+}
+
+extern "C-unwind" fn orthography_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, orth: *mut c_void) -> *mut c_void {
+    make_checking_result(1 << 0, range, orth)
+}
+
+extern "C-unwind" fn link_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, url: *mut c_void) -> *mut c_void {
+    make_checking_result_full(1 << 5, range, CheckingPayload { url: crate::support::Held::new(url), ..Default::default() })
+}
+
+extern "C-unwind" fn phone_checking_result(_: *mut c_void, _: *const c_char, range: NSRange, phone: *mut c_void) -> *mut c_void {
+    make_checking_result_full(1 << 11, range, CheckingPayload { phone: crate::support::Held::new(phone), ..Default::default() })
+}
+
+/// Builds an autoreleased `NSTextCheckingResult` with arbitrary typed payload.
+pub fn make_checking_result_full(kind: u64, range: NSRange, payload: CheckingPayload) -> *mut c_void {
+    let cls = get_class("NSTextCheckingResult");
+    let obj = objc_alloc_init(cls);
+    results().lock().unwrap().insert(obj as usize, vec![range]);
+    result_meta().lock().unwrap().insert(obj as usize, CheckingMeta { kind, payload });
+    obuntu_abi_objc::dispatch::objc_autorelease(obj)
+}
+
+/// Builds an autoreleased `NSTextCheckingResult` for spelling/orthography/grammar checks.
+pub fn make_checking_result(kind: u64, range: NSRange, orthography: *mut c_void) -> *mut c_void {
+    make_checking_result_full(kind, range, CheckingPayload { orthography: crate::support::Held::new(orthography), ..Default::default() })
 }
 
 pub fn register() {
@@ -364,10 +432,18 @@ pub fn register() {
     add_method(regex, "options", options as *const c_void);
     add_method(regex, "numberOfCaptureGroups", number_of_capture_groups as *const c_void);
     let result = define_class::<u8>("NSTextCheckingResult", ns_obj);
+    add_class_method(result, "spellCheckingResultWithRange:", spell_checking_result as *const c_void);
+    add_class_method(result, "orthographyCheckingResultWithRange:orthography:", orthography_checking_result as *const c_void);
+    add_class_method(result, "linkCheckingResultWithRange:URL:", link_checking_result as *const c_void);
+    add_class_method(result, "phoneNumberCheckingResultWithRange:phoneNumber:", phone_checking_result as *const c_void);
     add_method(result, "range", result_range as *const c_void);
     add_method(result, "rangeAtIndex:", result_range_at as *const c_void);
     add_method(result, "numberOfRanges", result_number_of_ranges as *const c_void);
     add_method(result, "resultType", result_type as *const c_void);
+    add_method(result, "orthography", result_orthography as *const c_void);
+    add_method(result, "URL", result_url as *const c_void);
+    add_method(result, "phoneNumber", result_phone as *const c_void);
+    add_method(result, "date", result_date as *const c_void);
 }
 
 #[cfg(test)]

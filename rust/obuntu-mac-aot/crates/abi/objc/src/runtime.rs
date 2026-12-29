@@ -934,8 +934,9 @@ pub extern "C" fn class_createInstance(cls: *const ObjcClass, extra_bytes: usize
     // Keep 16-byte alignment + 16-byte tail slack inside the raw heap allocation while `cls.instance_size` stays exact.
     let alloc_size = (size.max(16).saturating_add(16) + 15) & !15;
     extern "C" { fn calloc(nmemb: usize, size: usize) -> *mut c_void; }
-    let ptr = unsafe { calloc(1, alloc_size) } as *mut u8;
+    let ptr = unsafe { calloc(1, obuntu_abi_darwin::marks::room(alloc_size)) } as *mut u8;
     if ptr.is_null() { return std::ptr::null_mut(); }
+    obuntu_abi_darwin::marks::put(ptr as usize, alloc_size, "an objc object");
     // Whatever was here before is not.
     obuntu_abi_darwin::counted::leave(ptr.cast());
     unsafe {
@@ -1010,8 +1011,7 @@ pub extern "C" fn object_dispose(obj: *mut c_void) -> *mut c_void {
         if (flags & FLAG_IMMORTAL) == 0 {
             unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
             if (flags & FLAG_ALLOCATED) != 0 {
-                extern "C" { fn free(ptr: *mut c_void); }
-                unsafe { free(obj); }
+                obuntu_abi_darwin::marks::free(obj as usize);
             }
         }
     }

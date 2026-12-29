@@ -125,7 +125,15 @@ pub(crate) fn fit(v: Id) {
     }
     let (p, i) = (laid_out(v), inset(v));
     let (least, most) = sizes(v, |s| (s.least, s.most));
-    let up = view(s.superview as Id).filter(|_| is_a(s.superview as Id, "NSClipView")).map_or(CGSize::default(), |c| c.frame.size);
+    let up = view(s.superview as Id)
+        .filter(|_| is_a(s.superview as Id, "NSClipView"))
+        .map_or(CGSize::default(), |c| {
+            let [top, left, bottom, right] = crate::scrolling::insets_of(s.superview as Id);
+            CGSize {
+                width: (c.frame.size.width - left - right).max(0.0),
+                height: (c.frame.size.height - top - bottom).max(0.0),
+            }
+        });
     let most = most.unwrap_or(CGSize { width: 1e7, height: 1e7 });
     let mut size = s.frame.size;
     if yes(v, "isVerticallyResizable") {
@@ -133,6 +141,8 @@ pub(crate) fn fit(v: Id) {
     }
     if yes(v, "isHorizontallyResizable") {
         size.width = (p.lines.width + 2.0 * (p.padding + i.width)).max(least.width).max(up.width).min(most.width.max(least.width));
+    } else if up.width > 0.0 && yes(container(v), "widthTracksTextView") {
+        size.width = up.width;
     }
     if (size.width - s.frame.size.width).abs() > 0.01 || (size.height - s.frame.size.height).abs() > 0.01 {
         set_view_frame(v, CGRect { origin: s.frame.origin, size });
@@ -439,6 +449,42 @@ extern "C-unwind" fn tv_put_back(this: Id, _: Sel, d: Id) {
 }
 extern "C-unwind" fn tv_may_change(this: Id, _: Sel, r: NSRange, new: Id) -> bool {
     may_change(this, r, new)
+}
+extern "C-unwind" fn tv_may_change_ranges(this: Id, _: Sel, ranges: Id, strings: Id) -> bool {
+    if !yes(this, "isEditable") {
+        return false;
+    }
+    let d = send(this, "delegate", &[]);
+    if !editor(this, |e| std::mem::replace(&mut e.began, true)) {
+        if responds(d, "textShouldBeginEditing:") && !asks(d, "textShouldBeginEditing:", &[this as usize]) {
+            editor(this, |e| e.began = false);
+            return false;
+        }
+        tell(this, "NSTextDidBeginEditingNotification", "textDidBeginEditing:");
+    }
+    let plural = "textView:shouldChangeTextInRanges:replacementStrings:";
+    if responds(d, plural) {
+        return asks(d, plural, &[this as usize, ranges as usize, strings as usize]);
+    }
+    if ranges.is_null() {
+        return true;
+    }
+    let count = number(ranges, "count");
+    let str_count = if strings.is_null() { 0 } else { number(strings, "count") };
+    for i in 0..count {
+        let val = send(ranges, "objectAtIndex:", &[i]);
+        let r: NSRange = if val.is_null() {
+            range(0, 0)
+        } else {
+            let f: extern "C-unwind" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(method(val, "rangeValue")) };
+            f(val, obuntu_abi_objc::selector::intern_sel("rangeValue"))
+        };
+        let s = if i < str_count { send(strings, "objectAtIndex:", &[i]) } else { NIL };
+        if !may_change(this, r, s) {
+            return false;
+        }
+    }
+    true
 }
 extern "C-unwind" fn tv_changed(this: Id, _: Sel) {
     crate::bindings::typed(this);
@@ -1145,6 +1191,7 @@ pub fn register() {
         ("scrollRangeToVisible:", tv_show as P),
         ("characterIndexForInsertionAtPoint:", tv_index as P),
         ("shouldChangeTextInRange:replacementString:", tv_may_change as P),
+        ("shouldChangeTextInRanges:replacementStrings:", tv_may_change_ranges as P),
         ("didChangeText", tv_changed as P),
         ("insertText:replacementRange:", tv_insert as P),
         ("insertText:", tv_insert_plain as P),
@@ -1268,5 +1315,17 @@ mod tests {
             std::hint::black_box(junk * std::hint::black_box(1.0));
             assert_eq!(asks_real(tv_font(v, std::ptr::null()), "pointSize"), 12.0);
         }
+    }
+
+    #[test]
+    fn should_change_text_in_ranges_respects_editable() {
+        let v = new();
+        send(v, "setString:", &[text("hello world") as usize]);
+        let r = send(class("NSValue"), "valueWithRange:", &[6, 5]);
+        let ranges = array(vec![r]);
+        let strings = array(vec![text("obuntu")]);
+        assert!(asks(v, "shouldChangeTextInRanges:replacementStrings:", &[ranges as usize, strings as usize]));
+        send(v, "setEditable:", &[0]);
+        assert!(!asks(v, "shouldChangeTextInRanges:replacementStrings:", &[ranges as usize, strings as usize]));
     }
 }

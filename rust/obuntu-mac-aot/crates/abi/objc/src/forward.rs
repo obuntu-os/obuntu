@@ -186,6 +186,21 @@ pub(crate) fn forwarding_imp(cls: *const ObjcClass, stret: bool) -> *const c_voi
     }
 }
 
+/// Exported addresses for `__objc_msgForward` and `__objc_msgForward_stret`.
+pub fn msg_forward_addr() -> usize {
+    #[cfg(target_arch = "x86_64")]
+    { obuntu_msg_forward as *const () as usize }
+    #[cfg(not(target_arch = "x86_64"))]
+    { 0 }
+}
+
+pub fn msg_forward_stret_addr() -> usize {
+    #[cfg(target_arch = "x86_64")]
+    { obuntu_msg_forward_stret as *const () as usize }
+    #[cfg(not(target_arch = "x86_64"))]
+    { 0 }
+}
+
 /// Another receiver the class offers for the message.
 fn forwarding_target(target: *mut c_void, sel: *const c_char) -> *mut c_void {
     let cls = object_getClass(target);

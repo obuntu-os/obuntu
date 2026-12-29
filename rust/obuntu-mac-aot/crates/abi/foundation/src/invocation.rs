@@ -573,10 +573,11 @@ extern "C-unwind" fn inv_args_retained(obj: *const c_void, _: *const c_char) -> 
     invocation(obj).is_some_and(|m| m.lock().unwrap().keeps_arguments)
 }
 
-/// Sends the frame's message, storing what comes back in it.
-fn send_frame(frame: &mut CallFrame, stret: bool) {
+/// Sends the frame's message, storing what comes back in it. `passed_on`: its receiver has no
+/// method for it, so that it is one of ours that takes it further.
+fn send_frame(frame: &mut CallFrame, stret: bool, passed_on: bool) {
     #[cfg(target_arch = "x86_64")]
-    if !guest_imps_are_hooked() {
+    if passed_on || !guest_imps_are_hooked() {
         let send = if stret {
             obuntu_abi_objc::dispatch::objc_msgSend_stret_x64_trampoline as *const c_void
         } else {
@@ -599,7 +600,7 @@ fn send_frame(frame: &mut CallFrame, stret: bool) {
 
 fn invoke(obj: *mut c_void) {
     let Some(m) = invocation(obj) else { return };
-    let g = m.lock().unwrap();
+    let mut g = m.lock().unwrap();
     let Some(sig) = signature(g.signature as *const c_void) else { return };
     let (mut frame, mut stack, stret) = match (&g.arrived, sig.typed) {
         // Our methods without types: the registers as they came, with the receiver changed.
@@ -627,11 +628,20 @@ fn invoke(obj: *mut c_void) {
         }
     };
     let typed = sig.typed;
-    if typed && guest_imps_are_hooked() {
+    let own_way = typed && guest_imps_are_hooked();
+    let to = if own_way {
         let (target, sel) = (word_of(&g.args[0]) as *mut c_void, word_of(&g.args[1]) as *const c_char);
         let args = g.args.clone();
         drop(g);
-        let Some(to) = obuntu_abi_objc::dispatch::destination(target, sel).filter(|d| !d.imp.is_null()) else { return send_frame(&mut frame, stret) };
+        let to = obuntu_abi_objc::dispatch::destination(target, sel).filter(|d| !d.imp.is_null()).map(|to| (to, sel, args));
+        g = m.lock().unwrap();
+        to
+    } else {
+        None
+    };
+    let passed_on = own_way && to.is_none();
+    if let Some((to, sel, args)) = to {
+        drop(g);
         let types: Vec<u8> = std::iter::once(&sig.result).chain(&sig.args).flat_map(|t| t.encoding.to_bytes().to_vec()).collect();
         let r = call_typed(to.receiver, sel, to.imp, &types, &args[2..]);
         m.lock().unwrap().result = r;
@@ -646,7 +656,7 @@ fn invoke(obj: *mut c_void) {
     (frame.stack, frame.stack_words) = (stack.as_mut_ptr(), stack.len());
     // The method may use this invocation.
     drop(g);
-    send_frame(&mut frame, stret);
+    send_frame(&mut frame, stret, passed_on);
     let mut g = m.lock().unwrap();
     g.result = if stret && typed {
         memory.iter().flat_map(|w| w.to_le_bytes()).take(result.size).collect()

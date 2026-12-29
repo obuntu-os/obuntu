@@ -32,6 +32,9 @@ pub const VARIADIC_TREE: &str = "7SwiftUI13_VariadicViewO4TreeV";
 pub const VSTACK_LAYOUT: &str = "7SwiftUI13_VStackLayoutV";
 pub const HSTACK_LAYOUT: &str = "7SwiftUI13_HStackLayoutV";
 pub const ZSTACK_LAYOUT: &str = "7SwiftUI13_ZStackLayoutV";
+pub const GRID: &str = "7SwiftUI4GridV";
+pub const GRID_ROW: &str = "7SwiftUI7GridRowV";
+pub const GRID_LAYOUT: &str = "7SwiftUI10GridLayoutV";
 pub const VIEW_MODIFIER_CONTENT: &str = "7SwiftUI21_ViewModifier_ContentV";
 /// The modifier type behind every runtime-implemented `View` modifier's `some View`.
 pub const OB_MODIFIER: &str = "7SwiftUI11_OBModifierV";
@@ -44,6 +47,7 @@ pub const FLEX_FRAME: &str = "7SwiftUI16_FlexFrameLayoutV";
 pub const OPACITY: &str = "7SwiftUI14_OpacityEffectV";
 pub const OPACITY_STYLE: &str = "7SwiftUI18_OpacityShapeStyleV";
 pub const BLEND_MODE: &str = "7SwiftUI16_BlendModeEffectV";
+pub const GEOMETRY_ACTION: &str = "7SwiftUI23_GeometryActionModifierV";
 pub const HOVER_REGION: &str = "7SwiftUI20_HoverRegionModifierV";
 pub const OFFSET: &str = "7SwiftUI13_OffsetEffectV";
 pub const SCALE: &str = "7SwiftUI12_ScaleEffectV";
@@ -86,6 +90,7 @@ pub const GRAYSCALE: &str = "7SwiftUI16_GrayscaleEffectV";
 pub const HUE_ROTATION: &str = "7SwiftUI18_HueRotationEffectV";
 pub const COLOR_INVERT: &str = "7SwiftUI18_ColorInvertEffectV";
 pub const COLOR_MULTIPLY: &str = "7SwiftUI20_ColorMultiplyEffectV";
+pub const FILL_VIEW: &str = "7SwiftUI13FillShapeViewV";
 pub const STROKE_VIEW: &str = "7SwiftUI15StrokeShapeViewV";
 pub const STROKE_STYLE: &str = "7SwiftUI11StrokeStyleV";
 pub const STROKED_SHAPE: &str = "7SwiftUI13_StrokedShapeV";
@@ -95,6 +100,12 @@ pub const ROUNDED_RECTANGLE: &str = "7SwiftUI16RoundedRectangleV";
 pub const CIRCLE: &str = "7SwiftUI6CircleV";
 pub const ELLIPSE: &str = "7SwiftUI7EllipseV";
 pub const CAPSULE: &str = "7SwiftUI7CapsuleV";
+pub const RECTANGLE_INSET: &str = "7SwiftUI9RectangleV6_InsetV";
+pub const ROUNDED_RECTANGLE_INSET: &str = "7SwiftUI16RoundedRectangleV6_InsetV";
+pub const CIRCLE_INSET: &str = "7SwiftUI6CircleV6_InsetV";
+pub const ELLIPSE_INSET: &str = "7SwiftUI7EllipseV6_InsetV";
+pub const CAPSULE_INSET: &str = "7SwiftUI7CapsuleV6_InsetV";
+pub const UNEVEN_ROUNDED_RECTANGLE_INSET: &str = "7SwiftUI22UnevenRoundedRectangleV6_InsetV";
 
 pub const EDGE_INSETS: &str = "7SwiftUI10EdgeInsetsV";
 pub const ALIGNMENT: &str = "7SwiftUI9AlignmentV";
@@ -184,14 +195,11 @@ const POD_RESILIENT_TYPES: &[(&str, &str, usize)] = &[
     ("7SwiftUI19TableForEachContentV", "TableForEachContent", 1),
     ("7SwiftUI20EmptyTableRowContentV", "EmptyTableRowContent", 1),
     ("7SwiftUI22_MatchedGeometryEffectV", "_MatchedGeometryEffect", 1),
-    ("7SwiftUI23_GeometryActionModifierV", "_GeometryActionModifier", 1),
     ("7SwiftUI24_TagTraitWritingModifierV", "_TagTraitWritingModifier", 1),
     ("7SwiftUI25_PreferenceActionModifierV", "_PreferenceActionModifier", 1),
     ("7SwiftUI26_PreferenceWritingModifierV", "_PreferenceWritingModifier", 1),
     ("7SwiftUI28NSApplicationDelegateAdaptorV", "NSApplicationDelegateAdaptor", 1),
     ("7SwiftUI30HierarchicalShapeStyleModifierV", "HierarchicalShapeStyleModifier", 1),
-    ("7SwiftUI4GridV", "Grid", 1),
-    ("7SwiftUI7GridRowV", "GridRow", 1),
     ("7SwiftUI7StepperV", "Stepper", 1),
     ("7SwiftUI8TableRowV", "TableRow", 1),
     ("7SwiftUI12MenuBarExtraV", "MenuBarExtra", 2),
@@ -205,7 +213,6 @@ const POD_RESILIENT_TYPES: &[(&str, &str, usize)] = &[
     ("7SwiftUI6SliderV", "Slider", 2),
     ("7SwiftUI7TabViewV", "TabView", 2),
     ("7SwiftUI8GroupBoxV", "GroupBox", 2),
-    ("7SwiftUI13FillShapeViewV", "FillShapeView", 3),
     ("7SwiftUI19NavigationSplitViewV", "NavigationSplitView", 3),
     ("7SwiftUI23TupleTableColumnContentV", "TupleTableColumnContent", 3),
     ("7SwiftUI24SliderTickContentForEachV", "SliderTickContentForEach", 3),
@@ -331,8 +338,11 @@ pub fn define_all() {
     define(ELLIPSE, "Ellipse", Layout::Pod(0, 1, 0));
     define(CAPSULE, "Capsule", Layout::Pod(1, 1, 0));
     define(ROUNDED_RECTANGLE, "RoundedRectangle", Layout::Fields(|| vec![pod(16, 8), pod(1, 1)]));
-    define("7SwiftUI9RectangleV6_InsetV", "_Inset", Layout::Pod(8, 8, 0));
-    define("7SwiftUI7CapsuleV6_InsetV", "_Inset", Layout::Fields(|| vec![cgfloat(), pod(1, 1)]));
+    define(RECTANGLE_INSET, "_Inset", Layout::Fields(|| vec![crate::types::meta(RECTANGLE), cgfloat()]));
+    define(CIRCLE_INSET, "_Inset", Layout::Fields(|| vec![crate::types::meta(CIRCLE), cgfloat()]));
+    define(ELLIPSE_INSET, "_Inset", Layout::Fields(|| vec![crate::types::meta(ELLIPSE), cgfloat()]));
+    define(CAPSULE_INSET, "_Inset", Layout::Fields(|| vec![crate::types::meta(CAPSULE), cgfloat()]));
+    define(ROUNDED_RECTANGLE_INSET, "_Inset", Layout::Fields(|| vec![crate::types::meta(ROUNDED_RECTANGLE), cgfloat()]));
     define(
         "7SwiftUI11StrokeStyleV",
         "StrokeStyle",
@@ -351,6 +361,11 @@ pub fn define_all() {
     define(ZSTACK_LAYOUT, "_ZStackLayout", Layout::Fields(|| vec![alignment_t()]));
     define("7SwiftUI12VStackLayoutV", "VStackLayout", Layout::Fields(|| vec![crate::types::meta(VSTACK_LAYOUT)]));
     define("7SwiftUI12HStackLayoutV", "HStackLayout", Layout::Fields(|| vec![crate::types::meta(HSTACK_LAYOUT)]));
+    define(GRID_LAYOUT, "GridLayout", Layout::Fields(|| vec![alignment_t(), opt_cgfloat(), opt_cgfloat()]));
+    define("7SwiftUI19_GridAnchorModifierV", "_GridAnchorModifier", Layout::Pod(16, 8, 0));
+    define("7SwiftUI21_GridCellSizeModifierV", "_GridCellSizeModifier", Layout::Pod(8, 8, 0));
+    define("7SwiftUI22_GridAlignmentModifierV", "_GridAlignmentModifier", Layout::Pod(8, 8, 0));
+    define("7SwiftUI24_GridUnsizedAxesModifierV", "_GridUnsizedAxesModifier", Layout::Pod(1, 1, 0));
 
     // Generic frozen containers.
     define(MODIFIED, "ModifiedContent", Layout::Generic(2, |a| vec![a[0], a[1]]));
@@ -360,6 +375,18 @@ pub fn define_all() {
     define(VSTACK, "VStack", Layout::Generic(1, |a| vec![crate::types::meta(VSTACK_LAYOUT), a[0]]));
     define(HSTACK, "HStack", Layout::Generic(1, |a| vec![crate::types::meta(HSTACK_LAYOUT), a[0]]));
     define(ZSTACK, "ZStack", Layout::Generic(1, |a| vec![crate::types::meta(ZSTACK_LAYOUT), a[0]]));
+    define(
+        GRID,
+        "Grid",
+        Layout::Generic(1, |a| vec![crate::types::generic(VARIADIC_TREE, &[crate::types::meta(GRID_LAYOUT), a[0]])]),
+    );
+    define(
+        GRID_ROW,
+        "GridRow",
+        Layout::Generic(1, |a| {
+            vec![make_optional_metadata(crate::types::meta(V_ALIGNMENT) as *const c_void) as usize, a[0]]
+        }),
+    );
     define(CONDITIONAL_STORAGE, "Storage", Layout::GenericEnum(2, |a| vec![a[0], a[1]], 0));
     define(
         CONDITIONAL,
@@ -378,10 +405,27 @@ pub fn define_all() {
     define(HUE_ROTATION, "_HueRotationEffect", Layout::Pod(8, 8, 0));
     define(COLOR_INVERT, "_ColorInvertEffect", Layout::Pod(0, 1, 0));
     define(COLOR_MULTIPLY, "_ColorMultiplyEffect", Layout::Fields(|| vec![color_t()]));
-    // Shape, stroke style, style, antialiasing, background view.
-    for (mangled, name) in [(STROKE_BORDER_VIEW, "StrokeBorderShapeView"), (STROKE_VIEW, "StrokeShapeView")] {
-        define(mangled, name, Layout::Generic(3, |a| vec![a[0], crate::types::meta(STROKE_STYLE), a[1], bool_t(), a[2]]));
-    }
+    // `@frozen` SwiftUI 5 shape views: `FillShapeView` and `StrokeShapeView` wrap a single
+    // `ModifiedContent<_ShapeView<…>, _BackgroundModifier<Background>>`; `StrokeBorderShapeView`
+    // also stores the original `Content` before the inset-and-stroked `ModifiedContent`.
+    define(FILL_VIEW, "FillShapeView", Layout::Generic(3, |a| {
+        let sv = crate::types::generic(SHAPE_VIEW, &[a[0], a[1]]);
+        let bg = crate::types::generic(BACKGROUND, &[a[2]]);
+        vec![crate::types::generic(MODIFIED, &[sv, bg])]
+    }));
+    define(STROKE_VIEW, "StrokeShapeView", Layout::Generic(3, |a| {
+        let stroked = crate::types::generic(STROKED_SHAPE, &[a[0]]);
+        let sv = crate::types::generic(SHAPE_VIEW, &[stroked, a[1]]);
+        let bg = crate::types::generic(BACKGROUND, &[a[2]]);
+        vec![crate::types::generic(MODIFIED, &[sv, bg])]
+    }));
+    define(STROKE_BORDER_VIEW, "StrokeBorderShapeView", Layout::Generic(3, |a| {
+        let inset = inset_shape_type(a[0]);
+        let stroked = crate::types::generic(STROKED_SHAPE, &[inset]);
+        let sv = crate::types::generic(SHAPE_VIEW, &[stroked, a[1]]);
+        let bg = crate::types::generic(BACKGROUND, &[a[2]]);
+        vec![a[0], crate::types::generic(MODIFIED, &[sv, bg])]
+    }));
     define(CLIP, "_ClipEffect", Layout::Generic(1, |a| vec![a[0], pod(2, 1)]));
     define(ENV_WRITER, "_EnvironmentKeyWritingModifier", Layout::Generic(1, |a| vec![object_t(), a[0]]));
     define(ENV_TRANSFORM, "_EnvironmentKeyTransformModifier", Layout::Generic(1, |_| vec![object_t(), closure_t()]));
@@ -400,6 +444,7 @@ pub fn define_all() {
     define(TRAIT_WRITER, "_TraitWritingModifier", Layout::Generic(1, |a| vec![trait_value_type(a[0])]));
     define("7SwiftUI13_TaskModifierV", "_TaskModifier", Layout::Fields(|| vec![closure_t(), pod(1, 1)]));
     define("7SwiftUI14_TaskModifier2V", "_TaskModifier2", Layout::Object);
+    define(GEOMETRY_ACTION, "_GeometryActionModifier", Layout::Generic(1, |_| vec![closure_t(), closure_t()]));
     define("7SwiftUI18_TaskValueModifierV", "_TaskValueModifier", Layout::Generic(1, |a| vec![closure_t(), pod(1, 1), a[0]]));
     define("7SwiftUI19_TaskValueModifier2V", "_TaskValueModifier2", Layout::Generic(1, |_| vec![object_t()]));
     // Frozen 3-field struct: `{ configuration: SymbolEffectConfiguration; options: SymbolEffectOptions; isActive: Bool }`.
@@ -428,7 +473,51 @@ pub fn define_all() {
             ]
         }),
     );
-    define("7SwiftUI16RoundedRectangleV6_InsetV", "_Inset", Layout::Pod(24, 8, 0));
+    define(
+        UNEVEN_ROUNDED_RECTANGLE_INSET,
+        "_Inset",
+        Layout::Fields(|| vec![crate::types::meta("7SwiftUI22UnevenRoundedRectangleV"), cgfloat()]),
+    );
+}
+
+/// The `InsetShape` associated type of an `InsettableShape` metadata.
+pub fn inset_shape_type(shape_meta: usize) -> usize {
+    match crate::types::type_of(shape_meta) {
+        Some(RECTANGLE) | Some(RECTANGLE_INSET) => crate::types::meta(RECTANGLE_INSET),
+        Some(ROUNDED_RECTANGLE) | Some(ROUNDED_RECTANGLE_INSET) => crate::types::meta(ROUNDED_RECTANGLE_INSET),
+        Some(CIRCLE) | Some(CIRCLE_INSET) => crate::types::meta(CIRCLE_INSET),
+        Some(ELLIPSE) | Some(ELLIPSE_INSET) => crate::types::meta(ELLIPSE_INSET),
+        Some(CAPSULE) | Some(CAPSULE_INSET) => crate::types::meta(CAPSULE_INSET),
+        Some("7SwiftUI22UnevenRoundedRectangleV") | Some(UNEVEN_ROUNDED_RECTANGLE_INSET) => {
+            crate::types::meta(UNEVEN_ROUNDED_RECTANGLE_INSET)
+        }
+        _ => {
+            let p = crate::protocols::protocols();
+            let proto = p.get("7SwiftUI15InsettableShapeP");
+            let wt = if proto != 0 && shape_meta >= 0x1000 {
+                obuntu_abi_swift::metadata::swift_conformsToProtocol(
+                    shape_meta as *const c_void,
+                    proto as *const c_void,
+                )
+            } else {
+                std::ptr::null()
+            };
+            if !wt.is_null() {
+                let inset = obuntu_abi_swift::metadata::swift_getAssociatedTypeWitness(
+                    0,
+                    wt,
+                    shape_meta as *const c_void,
+                    p.base(proto) as *const c_void,
+                    p.requirement("_$s10InsetShape7SwiftUI010InsettableB0PTl") as *const c_void,
+                )
+                .value as usize;
+                if inset >= 0x1000 {
+                    return inset;
+                }
+            }
+            shape_meta
+        }
+    }
 }
 
 /// Stored-property offsets of a struct metadata built by the type registry.
@@ -500,5 +589,32 @@ mod tests {
         let tvm = crate::types::generic("7SwiftUI18_TaskValueModifierV", &[bool_t()]);
         assert_eq!(field_offsets(tvm), vec![0, 16, 17]);
         assert_eq!(size("7SwiftUI4FontV6WeightV"), 8);
+        assert_eq!(size(ROUNDED_RECTANGLE_INSET), 32);
+        assert_eq!(field_offsets(crate::types::meta(ROUNDED_RECTANGLE_INSET)), vec![0, 24]);
+        assert_eq!(size(RECTANGLE_INSET), 8);
+        assert_eq!(field_offsets(crate::types::meta(RECTANGLE_INSET)), vec![0, 0]);
+        assert_eq!(size(CIRCLE_INSET), 8);
+        assert_eq!(field_offsets(crate::types::meta(CIRCLE_INSET)), vec![0, 0]);
+        let rr = crate::types::meta(ROUNDED_RECTANGLE);
+        let sep = crate::types::meta("7SwiftUI19SeparatorShapeStyleV");
+        let empty = crate::types::meta(EMPTY_VIEW);
+        let sbv = crate::types::generic(STROKE_BORDER_VIEW, &[rr, sep, empty]);
+        // `RoundedRectangle` (17 -> 24) + `ModifiedContent<_ShapeView<_StrokedShape<RoundedRectangle._Inset>, Separator>, _BackgroundModifier<EmptyView>>`
+        // (32 + 40 + 2 -> 80 + 16 = 96) => 120 bytes total, offsets [0, 24].
+        assert_eq!(field_offsets(sbv), vec![0, 24]);
+        assert_eq!(metadata_size(sbv as *const c_void), 120);
+        let sv = crate::types::generic(STROKE_VIEW, &[rr, sep, empty]);
+        assert_eq!(field_offsets(sv), vec![0]);
+        assert_eq!(metadata_size(sv as *const c_void), 88);
+        let fv = crate::types::generic(FILL_VIEW, &[rr, sep, empty]);
+        assert_eq!(field_offsets(fv), vec![0]);
+        assert_eq!(metadata_size(fv as *const c_void), 40);
+        assert_eq!(size(GRID_LAYOUT), 41);
+        let grid = crate::types::generic(GRID, &[text]);
+        assert_eq!(field_offsets(grid), vec![0]);
+        let grid_row = crate::types::generic(GRID_ROW, &[text]);
+        assert_eq!(field_offsets(grid_row), vec![0, 16]);
+        assert!(crate::resolve_symbol("_$sSS16CoreTransferable0B0AAMc").is_some());
+        assert!(crate::resolve_symbol("_$s10Foundation3URLV16CoreTransferable0D0ADMc").is_some());
     }
 }

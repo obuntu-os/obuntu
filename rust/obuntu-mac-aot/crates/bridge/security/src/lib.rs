@@ -20,6 +20,7 @@ mod secret;
 mod sha2;
 mod ssl;
 mod status;
+mod transform;
 mod trust;
 
 #[cfg(test)]
@@ -116,16 +117,22 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_SecKeychainGetStatus" => legacy::sec_keychain_get_status,
         "_SecKeychainUnlock" => legacy::sec_keychain_unlock,
         "_SecKeychainLock" => legacy::sec_keychain_lock,
+        "_SecKeychainOpen" => legacy::sec_keychain_open,
+        "_SecKeychainCreate" => legacy::sec_keychain_create,
+        "_SecKeychainDelete" => legacy::sec_keychain_delete,
+        "_SecKeychainSetSettings" => legacy::sec_keychain_set_settings,
         "_SecKeychainSetUserInteractionAllowed" => legacy::sec_keychain_set_user_interaction_allowed,
         "_SecKeychainGetUserInteractionAllowed" => legacy::sec_keychain_get_user_interaction_allowed,
         "_SecKeychainAddCallback" => legacy::sec_keychain_add_callback,
         "_SecKeychainRemoveCallback" => legacy::sec_keychain_remove_callback,
         "_SecKeychainAddGenericPassword" => legacy::sec_keychain_add_generic_password,
         "_SecKeychainFindGenericPassword" => legacy::sec_keychain_find_generic_password,
+        "_SecKeychainFindInternetPassword" => legacy::sec_keychain_find_internet_password,
         "_SecKeychainItemFreeContent" => legacy::sec_keychain_item_free_content,
         "_SecKeychainItemFreeAttributesAndData" => legacy::sec_keychain_item_free_attributes_and_data,
         "_SecKeychainItemDelete" => legacy::sec_keychain_item_delete,
         "_SecKeychainItemCopyKeychain" => legacy::sec_keychain_item_copy_keychain,
+        "_SecKeychainItemCopyAccess" => legacy::sec_keychain_item_copy_access,
         "_SecKeychainItemCopyContent" => legacy::sec_keychain_item_copy_content,
         "_SecKeychainItemModifyContent" => legacy::sec_keychain_item_modify,
         "_SecKeychainItemModifyAttributesAndData" => legacy::sec_keychain_item_modify,
@@ -160,6 +167,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_SecCertificateCopyValues" => certificate::sec_certificate_copy_values,
 
         "_SecIdentityGetTypeID" => identity::sec_identity_get_type_id,
+        "_SecIdentityCreate" => identity::sec_identity_create,
         "_SecIdentityCopyCertificate" => identity::sec_identity_copy_certificate,
         "_SecIdentityCopyPrivateKey" => identity::sec_identity_copy_private_key,
         "_SecIdentityCopyPreferred" => identity::sec_identity_copy_preferred,
@@ -244,6 +252,16 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_AuthorizationRightSet" => authorization::authorization_right_set,
         "_AuthorizationRightRemove" => authorization::authorization_right_remove,
 
+        "_SecTransformCreateReadTransformWithReadStream" => transform::sec_transform_create_read_transform_with_read_stream,
+        "_SecDigestTransformCreate" => transform::sec_digest_transform_create,
+        "_SecVerifyTransformCreate" => transform::sec_verify_transform_create,
+        "_SecSignTransformCreate" => transform::sec_sign_transform_create,
+        "_SecTransformCreateGroupTransform" => transform::sec_transform_create_group_transform,
+        "_SecTransformConnectTransforms" => transform::sec_transform_connect_transforms,
+        "_SecTransformSetAttribute" => transform::sec_transform_set_attribute,
+        "_SecTransformGetAttribute" => transform::sec_transform_get_attribute,
+        "_SecTransformExecute" => transform::sec_transform_execute,
+
         "_SSLContextGetTypeID" => ssl::ssl_context_get_type_id,
         "_SSLCreateContext" => ssl::ssl_create_context,
         "_SSLSetIOFuncs" => ssl::ssl_set_io_funcs,
@@ -268,6 +286,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_SSLHandshake" => ssl::ssl_handshake,
         "_SSLGetSessionState" => ssl::ssl_get_session_state,
         "_SSLRead" => ssl::ssl_read,
+        "_SSLGetBufferedReadSize" => ssl::ssl_get_buffered_read_size,
         "_SSLWrite" => ssl::ssl_write,
         "_SSLClose" => ssl::ssl_close,
         "_SSLCopyPeerTrust" => ssl::ssl_copy_peer_trust,

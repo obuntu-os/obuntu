@@ -196,6 +196,26 @@ const TABLE: &[(&str, &str)] = &[
     ("_kSecOIDX509V1SerialNumber", "X509V1SerialNumber"),
     ("_kSecOIDX509V1ValidityNotAfter", "X509V1ValidityNotAfter"),
     ("_kSecOIDX509V1ValidityNotBefore", "X509V1ValidityNotBefore"),
+
+    ("_kSecTransformInputAttributeName", "INPUT"),
+    ("_kSecTransformOutputAttributeName", "OUTPUT"),
+    ("_kSecTransformAbortAttributeName", "ABORT"),
+    ("_kSecTransformDebugAttributeName", "DEBUG"),
+    ("_kSecDigestTypeAttribute", "DigestType"),
+    ("_kSecDigestLengthAttribute", "DigestLength"),
+    ("_kSecDigestHMACKeyAttribute", "HMACKey"),
+    ("_kSecDigestMD2", "MD2"),
+    ("_kSecDigestMD4", "MD4"),
+    ("_kSecDigestMD5", "MD5"),
+    ("_kSecDigestSHA1", "SHA1"),
+    ("_kSecDigestSHA2", "SHA2"),
+    ("_kSecDigestHMACMD5", "HMACMD5"),
+    ("_kSecDigestHMACSHA1", "HMACSHA1"),
+    ("_kSecDigestHMACSHA2", "HMACSHA2"),
+    ("_kSecInputIsAttributeName", "InputIs"),
+    ("_kSecInputIsPlainText", "PlainText"),
+    ("_kSecInputIsDigest", "Digest"),
+    ("_kSecInputIsRaw", "Raw"),
 ];
 
 /// The address of a cell holding a constant CFString with `value`.

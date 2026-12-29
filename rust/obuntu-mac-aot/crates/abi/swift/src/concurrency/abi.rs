@@ -163,7 +163,6 @@ crate::swift_entry!(obuntu_aot_async_after_call, body_after_call);
 
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut std::ffi::c_void;
-    fn free(p: *mut std::ffi::c_void);
 }
 
 /// `swift_task_alloc`: memory for the current task, 16-byte aligned.
@@ -177,8 +176,7 @@ pub extern "C" fn task_alloc(size: usize) -> u64 {
     p
 }
 pub extern "C" fn task_dealloc(p: u64) {
-    obuntu_abi_darwin::marks::take(p as usize);
-    unsafe { free(p as *mut std::ffi::c_void) };
+    obuntu_abi_darwin::marks::free(p as usize);
 }
 
 /// The `…Tu` symbol of a runtime async function whose code is at `code`.

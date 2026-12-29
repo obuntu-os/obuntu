@@ -143,10 +143,11 @@ extern "C-unwind" fn cl_set_document(this: Id, _: Sel, d: Id) {
         view_add_subview(this, d);
         watch(this, d);
         let b = view_bounds_rect(this as usize);
-        // The beginning of the document is shown first.
+        let [top, left, _, _] = insets(this);
+        // The beginning of the document is shown first, respecting any content insets.
         let f = frame(d);
-        let y = if view_is_flipped(this as usize) { f.origin.y } else { f.origin.y + f.size.height - b.size.height };
-        scroll_to(this, CGPoint { x: f.origin.x, y });
+        let y = if view_is_flipped(this as usize) { f.origin.y - top } else { f.origin.y + f.size.height + top - b.size.height };
+        scroll_to(this, CGPoint { x: f.origin.x - left, y });
     }
     retile(this);
 }
@@ -195,11 +196,39 @@ extern "C-unwind" fn cl_seen(this: Id, _: Sel) -> CGRect {
     seen(this)
 }
 extern "C-unwind" fn set_edges(this: Id, _: Sel, v: Insets) {
-    set_insets(this, v);
+    let apply_clip = |c: Id| {
+        let [old_t, old_l, old_b, _] = insets(c);
+        set_insets(c, v);
+        let [new_t, new_l, new_b, _] = v.0;
+        let b = view_bounds_rect(c as usize);
+        let flip = view_is_flipped(c as usize);
+        let (old_y, new_y) = if flip { (old_t, new_t) } else { (old_b, new_b) };
+        let d = document(c);
+        if is_a(d, "NSTextView") {
+            crate::text_view::fit(d);
+        }
+        let f = frame(d);
+        let at_left = (b.origin.x - (f.origin.x - old_l)).abs() < 1.0;
+        let at_top = if flip {
+            (b.origin.y - (f.origin.y - old_y)).abs() < 1.0
+        } else {
+            (b.origin.y - (f.origin.y + f.size.height + old_t - b.size.height)).abs() < 1.0
+        };
+        let nx = if at_left { f.origin.x - new_l } else { b.origin.x };
+        let ny = if at_top {
+            if flip { f.origin.y - new_y } else { f.origin.y + f.size.height + new_t - b.size.height }
+        } else {
+            b.origin.y
+        };
+        scroll_to(c, CGPoint { x: nx, y: ny });
+    };
     if is_a(this, "NSScrollView") {
-        set_insets(clip(this), v);
-        let c = clip(this);
-        scroll_to(c, view_bounds_rect(c as usize).origin);
+        set_insets(this, v);
+        apply_clip(clip(this));
+    } else if is_a(this, "NSClipView") {
+        apply_clip(this);
+    } else {
+        set_insets(this, v);
     }
 }
 extern "C-unwind" fn edges(this: Id, _: Sel) -> Insets {
@@ -411,6 +440,21 @@ fn scroller(this: Id, vertical: bool) -> Id {
 }
 /// The pieces fill the scroll view: what is scrolled has all of it, less a border.
 extern "C-unwind" fn sv_tile(this: Id, _: Sel) {
+    thread_local! {
+        static TILING: std::cell::RefCell<std::collections::HashSet<usize>> = std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    if !TILING.with(|t| t.borrow_mut().insert(this as usize)) {
+        return;
+    }
+    struct Guard(usize);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            TILING.with(|t| {
+                t.borrow_mut().remove(&self.0);
+            });
+        }
+    }
+    let _guard = Guard(this as usize);
     let c = clip(this);
     let s = frame(this).size;
     let line = if number(this, "borderType") == 0 { 0.0 } else { 1.0 };
@@ -420,9 +464,13 @@ extern "C-unwind" fn sv_tile(this: Id, _: Sel) {
     let y = |from_top: f64, tall: f64| if flip { from_top } else { s.height - from_top - tall };
     let room = CGRect::new(line, y(line + top, h - top), w, (h - top).max(0.0));
     if frame(c) != room {
-        set_view_frame(c, room);
-        crate::table::seen_through_resized(document(c));
-        crate::collection::scrolled(document(c));
+        crate::views::change_view_frame(c, room);
+        let doc = document(c);
+        crate::table::seen_through_resized(doc);
+        crate::collection::scrolled(doc);
+        if is_a(doc, "NSTextView") {
+            crate::text_view::fit(doc);
+        }
         scroll_to(c, view_bounds_rect(c as usize).origin);
     }
     if !across.is_null() {
@@ -914,5 +962,36 @@ mod tests {
         magnify(s, 2.0, Some(CGPoint { x: 50.0, y: 175.0 }));
         assert_eq!(sv_magnification(s, std::ptr::null()), 2.0);
         assert_eq!(view_bounds_rect(clip(s) as usize), CGRect::new(25.0, 162.5, 50.0, 25.0));
+    }
+
+    #[test]
+    fn tile_invokes_clip_view_set_frame_override_and_fits_text_view() {
+        use obuntu_abi_objc::runtime::{class_addMethod, objc_allocateClassPair, objc_registerClassPair};
+        crate::init_appkit_classes();
+
+        extern "C-unwind" fn inset_clip_set_frame(this: Id, _: Sel, r: CGRect) {
+            let shrunk = CGRect::new(r.origin.x + 20.0, r.origin.y, (r.size.width - 40.0).max(0.0), r.size.height);
+            set_view_frame(this, shrunk);
+        }
+        let base = class("NSClipView") as *const obuntu_abi_objc::runtime::ObjcClass;
+        let sub = objc_allocateClassPair(base, c"ObuntuTestInsetClipView".as_ptr(), 0);
+        class_addMethod(sub, intern_sel("setFrame:"), inset_clip_set_frame as *const std::ffi::c_void, std::ptr::null());
+        objc_registerClassPair(sub);
+
+        let s = new_view("NSScrollView", CGRect::new(0.0, 0.0, 200.0, 80.0));
+        let custom_clip = send(send(sub as Id, "alloc", &[]), "init", &[]);
+        store().lock().unwrap().views.insert(custom_clip as usize, ViewState::new(ViewKind::Plain, CGRect::new(0.0, 0.0, 10.0, 10.0)));
+        send(s, "setContentView:", &[custom_clip as usize]);
+        let tv = send(send(class("NSTextView"), "alloc", &[]), "init", &[]);
+        send(tv, "setVerticallyResizable:", &[1]);
+        send(s, "setDocumentView:", &[tv as usize]);
+        send(s, "tile", &[]);
+
+        let cf = frame(custom_clip);
+        assert_eq!(cf.origin.x, 20.0);
+        assert_eq!(cf.size.width, 160.0);
+        let tf = frame(tv);
+        assert_eq!(tf.size.width, 160.0);
+        assert!(tf.size.height >= 80.0);
     }
 }

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod appearance;
 pub mod appkit_ext;
+mod appkit_more;
 pub mod color;
 pub mod constants;
 pub mod cursor;
@@ -24,6 +25,7 @@ mod scrolling;
 pub(crate) static KEY_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod sheets;
 mod solver;
+mod spell_checker;
 pub mod drawing;
 pub mod effects;
 pub mod events;
@@ -158,6 +160,8 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         sheets::register();
         chooser_panels::register();
         file_panel::register();
+        spell_checker::register();
+        appkit_more::register_classes();
         gestures::register();
         small_calls::register();
         documents::register();
@@ -208,6 +212,7 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSImage", "_OBJC_CLASS_$_NSImage", "_OBJC_METACLASS_$_NSImage"),
     ("NSImageRep", "_OBJC_CLASS_$_NSImageRep", "_OBJC_METACLASS_$_NSImageRep"),
     ("NSBitmapImageRep", "_OBJC_CLASS_$_NSBitmapImageRep", "_OBJC_METACLASS_$_NSBitmapImageRep"),
+    ("NSSpellChecker", "_OBJC_CLASS_$_NSSpellChecker", "_OBJC_METACLASS_$_NSSpellChecker"),
     ("NSViewController", "_OBJC_CLASS_$_NSViewController", "_OBJC_METACLASS_$_NSViewController"),
     ("NSWindowController", "_OBJC_CLASS_$_NSWindowController", "_OBJC_METACLASS_$_NSWindowController"),
     ("NSScreen", "_OBJC_CLASS_$_NSScreen", "_OBJC_METACLASS_$_NSScreen"),
@@ -313,6 +318,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     processes::register(syms);
     syms.insert("_CGSSetWindowAlpha", effects::cgs_set_alpha as *const () as usize);
     carbon_more::symbols(syms);
+    appkit_more::register_symbols(syms);
     for &(name, cls_sym, meta_sym) in APPKIT_CLASS_SYMBOLS {
         let cname = CString::new(name).unwrap();
         let cls = objc_getClass(cname.as_ptr() as *const c_char);

@@ -787,6 +787,7 @@ pub(crate) fn block_copy(block: *mut c_void) -> *mut c_void {
     if !is_valid_ptr(block) {
         return std::ptr::null_mut();
     }
+    crate::marks::used(block as usize, "sync-copied", |_| String::new());
     let flags_atomic = unsafe { &*((block as *const u8).add(8) as *const AtomicI32) };
     let flags = flags_atomic.load(Ordering::Acquire);
     if (flags & BLOCK_IS_GLOBAL) != 0 {
@@ -813,8 +814,9 @@ pub(crate) fn block_copy(block: *mut c_void) -> *mut c_void {
     if is_valid_ptr(blk.descriptor as *const c_void) {
         let desc = unsafe { &*blk.descriptor };
         if desc.size >= 32 && desc.size <= 1_048_576 {
-            let dst = unsafe { malloc(desc.size) };
+            let dst = unsafe { malloc(crate::marks::room(desc.size)) };
             if !dst.is_null() {
+                crate::marks::put(dst as usize, desc.size, "a block");
                 unsafe { std::ptr::copy_nonoverlapping(block as *const u8, dst as *mut u8, desc.size); }
                 let new_flags = (flags & !(BLOCK_REFCOUNT_MASK | BLOCK_DEALLOCATING))
                     | BLOCK_NEEDS_FREE
@@ -842,6 +844,7 @@ pub(crate) fn block_release(block: *mut c_void) {
     if !is_valid_ptr(block) {
         return;
     }
+    crate::marks::used(block as usize, "sync-released", |_| String::new());
     let flags_atomic = unsafe { &*((block as *const u8).add(8) as *const AtomicI32) };
     let initial = flags_atomic.load(Ordering::Acquire);
     if (initial & BLOCK_IS_GLOBAL) != 0 || (initial & BLOCK_NEEDS_FREE) == 0 {
@@ -866,7 +869,7 @@ pub(crate) fn block_release(block: *mut c_void) {
                         crate::queues::call(dispose_fn as *const () as usize, block as usize);
                     }
                 }
-                unsafe { free(block); }
+                crate::marks::free(block as usize);
                 return;
             }
         } else if flags_atomic

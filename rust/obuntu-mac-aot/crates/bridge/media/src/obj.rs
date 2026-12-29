@@ -26,11 +26,15 @@ pub enum Kind {
     DecompressionSession,
     CompressionSession,
     PixelTransferSession,
+    MemoryPool,
+    PixelRotationSession,
+    MultiPassStorage,
 }
 
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 12] = [
     "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMClock", "CMTimebase", "CMSimpleQueue",
     "VTDecompressionSession", "VTCompressionSession", "VTPixelTransferSession",
+    "CMMemoryPool", "VTPixelRotationSession", "VTMultiPassStorage",
 ];
 /// First `CFTypeID` of this module's types, clear of CoreFoundation's own small numbers.
 const FIRST_TYPE_ID: usize = 0x4d00;

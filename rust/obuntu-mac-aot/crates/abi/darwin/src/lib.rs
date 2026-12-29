@@ -28,6 +28,8 @@ pub mod fs_events;
 pub mod notify;
 pub mod signals;
 pub mod xpc;
+pub mod xar;
+pub mod darwin_misc;
 pub mod gs_tls;
 pub mod guest_call;
 pub mod io_ax;
@@ -375,6 +377,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     power::register(syms);
     io_policy::register(syms);
     system_more::register(syms);
+    xar::register(syms);
+    darwin_misc::register(syms);
     programs::register(syms);
     terminals::register(syms);
     fs_events::register(syms);

@@ -80,6 +80,10 @@ const METAL_OBJC_CLASSES: &[&str] = &[
     "MTLRenderPipelineColorAttachmentDescriptor",
     "MTLComputePipelineDescriptor",
     "MTLComputePassDescriptor",
+    "MTLBlitPassDescriptor",
+    "MTLCommandQueueDescriptor",
+    "MTLLogStateDescriptor",
+    "MTLStageInputOutputDescriptor",
     "MTLDepthStencilDescriptor",
     "MTLStencilDescriptor",
     "MTLSharedEventListener",
@@ -2363,6 +2367,11 @@ pub fn register_metal_objc_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_MTLCommonCounterTimestamp", (&globals.counter_timestamp as *const usize) as usize);
     syms.insert("_MTLDeviceRemovalRequestedNotification", (&globals.device_removal_requested as *const usize) as usize);
     syms.insert("_MTLDeviceWasRemovedNotification", (&globals.device_was_removed as *const usize) as usize);
+    static MTK_SRGB: OnceLock<usize> = OnceLock::new();
+    let mtk_srgb = MTK_SRGB.get_or_init(|| {
+        obuntu_abi_foundation::strings::nsstring_from_str("MTKTextureLoaderOptionSRGB") as usize
+    });
+    syms.insert("_MTKTextureLoaderOptionSRGB", mtk_srgb as *const usize as usize);
     for &(name, cls, meta) in init_metal_objc_classes() {
         let c_key: &'static str = Box::leak(format!("_OBJC_CLASS_$_{name}").into_boxed_str());
         let m_key: &'static str = Box::leak(format!("_OBJC_METACLASS_$_{name}").into_boxed_str());

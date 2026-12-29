@@ -159,6 +159,11 @@ fn whole(s: &str) -> String {
 
 // ---------------------------------------------------------------- `String(localized:)` and resources
 
+/// Resolves a `String.LocalizationValue` by address (used by `AttributedString(localized:...)`).
+pub(crate) fn resolve_localization_value(val_ptr: u64, table: Option<&str>, bundle: u64) -> String {
+    resolve_value(None, &read(val_ptr), table, bundle as Id)
+}
+
 /// `String(localized: LocalizationValue, table:bundle:locale:comment:)`.
 extern "C" fn b_localized(f: &mut SwiftFrame) {
     let s = resolve_value(None, &read(f.arg(0)), maybe_string(f, 1).as_deref(), f.arg(3) as Id);

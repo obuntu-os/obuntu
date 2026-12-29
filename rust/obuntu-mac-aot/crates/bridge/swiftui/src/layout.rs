@@ -104,6 +104,7 @@ pub enum Item {
     Shortcut { key: String, modifiers: u64, target: HitTarget },
     /// An area reporting the pointer entering and leaving it.
     Hover { rect: Rect, action: Rc<crate::swift::Closure> },
+    Geometry { rect: Rect, spec: Rc<crate::lifetimes::GeometrySpec> },
 }
 
 #[derive(Clone)]
@@ -589,6 +590,7 @@ pub fn item_kind(i: &Item) -> &'static str {
         Item::Tooltip { .. } => "tooltip",
         Item::Shortcut { .. } => "shortcut",
         Item::Hover { .. } => "hover",
+        Item::Geometry { .. } => "geometry",
     }
 }
 
@@ -596,7 +598,7 @@ pub fn item_kind(i: &Item) -> &'static str {
 fn is_interactive(i: &Item) -> bool {
     matches!(
         i,
-        Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } | Item::Shortcut { .. } | Item::Hover { .. }
+        Item::Platform { .. } | Item::TextInput { .. } | Item::Hit { .. } | Item::Appear(_) | Item::Disappear(_) | Item::Tooltip { .. } | Item::Shortcut { .. } | Item::Hover { .. } | Item::Geometry { .. }
     )
 }
 
@@ -712,6 +714,10 @@ fn place_modified(content: &Node, m: &Modifier, r: Rect, env: &Env, out: &mut Ve
         Modifier::OnHover(action) => {
             place(content, r, &env2, out);
             out.push(Item::Hover { rect: r, action: action.clone() });
+        }
+        Modifier::OnGeometry(spec) => {
+            place(content, r, &env2, out);
+            out.push(Item::Geometry { rect: r, spec: spec.clone() });
         }
         Modifier::KeyboardShortcut(key, modifiers) => {
             let start = out.len();

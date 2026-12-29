@@ -8,6 +8,7 @@
 use crate::model::Node;
 use crate::eval::Evaluator;
 use crate::layout::{layout, HitTarget, Item, Rect};
+use crate::lifetimes::Running;
 use crate::swift::Value;
 use obuntu_abi_objc::runtime::{
     class_addMethod, class_createInstance, objc_allocateClassPair, objc_getClass, objc_msgSend, objc_registerClassPair,
@@ -32,8 +33,14 @@ struct Host {
     fields: Vec<(usize, String)>,
     platform: HashSet<usize>,
     appeared: HashSet<usize>,
-    /// The values `onChange` modifiers watch, by position, as of the last evaluation.
-    watched: HashMap<Vec<u32>, Value>,
+    /// The values `onChange` modifiers watch, by `(position, value type)`, as of the last evaluation.
+    watched: HashMap<(Vec<u32>, usize), Value>,
+    /// Whether one of them watches the modifier keys.
+    watches_keys: bool,
+    tasks: HashMap<Vec<u32>, Running>,
+    presentations: HashMap<Vec<u32>, crate::present::Presented>,
+    /// What `onGeometryChange` measured last, by position.
+    measured: HashMap<Vec<u32>, Value>,
     /// Per native text field with a focus binding: (had focus, focus state wanted it) at
     /// the last sync.
     focus: HashMap<usize, (bool, bool)>,
@@ -50,6 +57,11 @@ struct Host {
 
 thread_local! {
     static HOSTS: std::cell::RefCell<HashMap<usize, Host>> = std::cell::RefCell::new(HashMap::new());
+    static NEXT_DISMISS_TOKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// Active SwiftUI presentations (from `NSWindow.beginSheet`, `.sheet`, `.popover`)
+    /// that `@Environment(\.dismiss)` can close.
+    static DISMISS_STACK: std::cell::RefCell<Vec<(u64, Box<dyn FnOnce()>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn with_host<R>(view: usize, f: impl FnOnce(&mut Host) -> R) -> Option<R> {
@@ -72,6 +84,18 @@ pub fn invalidate_all() {
     for v in views {
         schedule_update(v as u64);
     }
+}
+
+/// Other modifier keys are held down than before: views that watch those look again.
+pub fn keys_changed() {
+    let views: Vec<usize> = HOSTS.with(|h| h.borrow().iter().filter(|(_, h)| h.watches_keys).map(|(&v, _)| v).collect());
+    views.into_iter().for_each(|v| schedule_update(v as u64));
+}
+
+/// `EventModifiers` for `NSEventModifierFlags`: caps lock 1, shift 2, control 4, option 8,
+/// command 16, number pad 32, function 64.
+pub fn event_modifiers(flags: u64) -> u64 {
+    [16u32, 17, 18, 19, 20, 21, 23].iter().enumerate().fold(0, |m, (i, at)| m | (flags >> at & 1) << i)
 }
 
 // --- Classes ---
@@ -256,6 +280,10 @@ fn install_root(view: usize, root: Value) {
                 platform: HashSet::new(),
                 appeared: HashSet::new(),
                 watched: HashMap::new(),
+                watches_keys: false,
+                tasks: HashMap::new(),
+                presentations: HashMap::new(),
+                measured: HashMap::new(),
                 focus: HashMap::new(),
                 hovered: HashSet::new(),
                 tracking: false,
@@ -589,11 +617,22 @@ fn update_inner(view: usize, allow_resize: bool) {
     let items = layout(&below(node, safe_top(view)), size.0, size.1);
     // Views that are gone are forgotten, so that they start afresh when they come back.
     let mut before = with_host(view, |h| std::mem::take(&mut h.watched)).unwrap_or_default();
-    let changes: Vec<Box<dyn FnOnce()>> = ev.watched.iter().filter_map(|w| w.call(before.remove(&w.path))).collect();
-    let now = ev.watched.into_iter().map(|w| (w.path, w.value)).collect();
+    let changes: Vec<Box<dyn FnOnce()>> = ev
+        .watched
+        .iter()
+        .filter_map(|w| w.call(before.remove(&(w.path.clone(), w.value.meta))))
+        .collect();
+    let watches_keys = ev.watches_keys;
+    let wanted = std::mem::take(&mut ev.tasks);
+    let wanted_presentations = std::mem::take(&mut ev.presentations);
+    let measured = with_host(view, |h| std::mem::take(&mut h.measured)).unwrap_or_default();
+    let (measured, measurements) = crate::lifetimes::measure(&items, &measured);
+    let now = ev.watched.into_iter().map(|w| ((w.path, w.value.meta), w.value)).collect();
     let appear: Vec<std::rc::Rc<crate::swift::Closure>> = with_host(view, |h| {
         h.dirty = false;
         h.watched = now;
+        h.watches_keys = watches_keys;
+        h.measured = measured;
         h.size = size;
         let mut fresh = Vec::new();
         for it in &items {
@@ -615,6 +654,17 @@ fn update_inner(view: usize, allow_resize: bool) {
         }
         c.call0();
     }
+    let tasks = with_host(view, |h| std::mem::take(&mut h.tasks)).unwrap_or_default();
+    let tasks = crate::lifetimes::settle(tasks, wanted);
+    // Without a host any more they are called off here.
+    let mut tasks = Some(tasks);
+    with_host(view, |h| h.tasks = tasks.take().unwrap_or_default());
+    drop(tasks);
+    let prev_pres = with_host(view, |h| std::mem::take(&mut h.presentations)).unwrap_or_default();
+    let mut next_pres = Some(crate::present::settle(view, prev_pres, wanted_presentations));
+    with_host(view, |h| h.presentations = next_pres.take().unwrap_or_default());
+    drop(next_pres);
+    measurements.into_iter().for_each(|call| call());
     for (i, call) in changes.into_iter().enumerate() {
         if crate::trace() {
             eprintln!("[swiftui] change {view:#x}: #{i}");
@@ -655,6 +705,31 @@ fn sync_items(view: usize, items: &[Item], field_index: &mut usize) {
                     obuntu_bridge_appkit::views::view_add_subview(view as *mut c_void, *sub as *mut c_void);
                 }
                 obuntu_bridge_appkit::views::set_view_frame(*sub as *mut c_void, CGRect::new(rect.x, rect.y, rect.w, rect.h));
+                if crate::trace() {
+                    let st = store().lock().unwrap();
+                    let cls_name = |p: usize| -> String {
+                        let c = obuntu_abi_objc::runtime::object_getClass(p as *const c_void);
+                        if c.is_null() {
+                            return "nil".into();
+                        }
+                        let n = obuntu_abi_objc::runtime::class_getName(c);
+                        if n.is_null() { "?".into() } else { unsafe { std::ffi::CStr::from_ptr(n) }.to_string_lossy().into_owned() }
+                    };
+                    let mut desc = format!("{}({sub:#x}) rect=({:.1},{:.1},{:.1},{:.1})", cls_name(*sub), rect.x, rect.y, rect.w, rect.h);
+                    if let Some(v) = st.views.get(sub) {
+                        for &c1 in &v.subviews {
+                            if let Some(cv) = st.views.get(&c1) {
+                                desc.push_str(&format!(" -> {}({c1:#x} f={:?} m={:#x})", cls_name(c1), (cv.frame.origin.x, cv.frame.origin.y, cv.frame.size.width, cv.frame.size.height), cv.autoresizing_mask));
+                                for &c2 in &cv.subviews {
+                                    if let Some(dv) = st.views.get(&c2) {
+                                        desc.push_str(&format!(" -> {}({c2:#x} f={:?} m={:#x})", cls_name(c2), (dv.frame.origin.x, dv.frame.origin.y, dv.frame.size.width, dv.frame.size.height), dv.autoresizing_mask));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    eprintln!("[swiftui] platform: {desc}");
+                }
             }
             Item::TextInput { rect, binding, prompt, focus, .. } => {
                 let idx = *field_index;
@@ -831,30 +906,8 @@ fn local_point(view: usize, ev: *mut c_void) -> (f64, f64) {
         ))
     };
     let p = f(ev, intern_sel("locationInWindow"));
-    let st = store().lock().unwrap();
-    let mut chain = vec![view];
-    while let Some(sup) = st.views.get(chain.last().unwrap()).map(|v| v.superview).filter(|&s| s != 0) {
-        chain.push(sup);
-        if chain.len() > 64 {
-            break;
-        }
-    }
-    chain.reverse();
-    // Bottom-left of each view in window coordinates, from the content view down.
-    let (mut ox, mut oy) = (0.0, 0.0);
-    for pair in chain.windows(2) {
-        let (parent, child) = (pair[0], pair[1]);
-        let (Some(pv), Some(cv)) = (st.views.get(&parent), st.views.get(&child)) else { break };
-        let parent_flipped = parent == view || objc_class_is_hosting(parent);
-        ox += cv.frame.origin.x;
-        oy += if parent_flipped { pv.frame.size.height - cv.frame.origin.y - cv.frame.size.height } else { cv.frame.origin.y };
-    }
-    let h = st.views.get(&view).map(|v| v.frame.size.height).unwrap_or(0.0);
-    (p.x - ox, h - (p.y - oy))
-}
-
-fn objc_class_is_hosting(view: usize) -> bool {
-    HOSTS.with(|h| h.borrow().contains_key(&view))
+    let q = obuntu_bridge_appkit::views::convert_point(p, 0, view);
+    (q.x, q.y)
 }
 
 fn hit_at(view: usize, x: f64, y: f64) -> Option<(usize, HitTarget)> {
@@ -937,10 +990,7 @@ extern "C-unwind" fn host_perform_key_equivalent(view: *mut c_void, _sel: *const
     let key = obuntu_abi_foundation::strings::nsstring_to_string(chars).unwrap_or_default().to_lowercase();
     let flags = objc_msgSend(ev, intern_sel("modifierFlags"), 0, 0, 0, 0) as u64;
     // `EventModifiers`: shift 2, control 4, option 8, command 16.
-    let held = [(1u64 << 17, 2u64), (1 << 18, 4), (1 << 19, 8), (1 << 20, 16)]
-        .iter()
-        .filter(|(ns, _)| flags & ns != 0)
-        .fold(0, |m, (_, sw)| m | sw);
+    let held = event_modifiers(flags) & 0x1e;
     let target = with_host(view, |h| {
         h.items.iter().find_map(|it| match it {
             Item::Shortcut { key: k, modifiers, target } if k.to_lowercase() == key && modifiers & 0x1e == held => Some(target.clone()),
@@ -1020,7 +1070,94 @@ pub fn rect_of(item: &Item) -> Option<Rect> {
     }
 }
 
+/// Registers a presentation's dismiss handler so `@Environment(\.dismiss)` can close it.
+pub(crate) fn register_dismiss(action: Box<dyn FnOnce()>) -> u64 {
+    let token = NEXT_DISMISS_TOKEN.with(|n| {
+        let v = n.get();
+        n.set(v + 1);
+        v
+    });
+    DISMISS_STACK.with(|s| s.borrow_mut().push((token, action)));
+    token
+}
+
+/// Removes a dismiss handler when a presentation is dismissed programmatically.
+pub(crate) fn unregister_dismiss(token: u64) {
+    DISMISS_STACK.with(|s| {
+        let mut stack = s.borrow_mut();
+        if let Some(pos) = stack.iter().rposition(|(t, _)| *t == token) {
+            let _ = stack.remove(pos);
+        }
+    });
+}
+
+/// Dismisses the topmost SwiftUI presentation (sheet or popover), or the key window's
+/// AppKit sheet if presented directly via AppKit.
+pub fn dismiss_current() {
+    let popped = DISMISS_STACK.with(|s| s.borrow_mut().pop());
+    if let Some((_, action)) = popped {
+        action();
+        return;
+    }
+    let app = objc_msgSend(objc_getClass(c"NSApplication".as_ptr()) as *mut c_void, intern_sel("sharedApplication"), 0, 0, 0, 0);
+    if !app.is_null() {
+        let key = objc_msgSend(app, intern_sel("keyWindow"), 0, 0, 0, 0);
+        if !key.is_null() {
+            let parent = objc_msgSend(key, intern_sel("sheetParent"), 0, 0, 0, 0);
+            if !parent.is_null() {
+                objc_msgSend(parent, intern_sel("endSheet:"), key as usize, 0, 0, 0);
+            }
+        }
+    }
+}
+
+/// `NSWindow.beginSheet(content:completionHandler:) -> HostingSheetRepresentation<Content>`.
+/// arg0 = content_fn, arg1 = content_ctx, arg2 = completion_fn, arg3 = completion_ctx,
+/// arg4 = Content.Type, arg5 = Content: View, self_ = NSWindow.
+extern "C" fn window_begin_sheet(f: &mut SwiftFrame) {
+    let parent = f.self_ as usize;
+    let content_fn = f.arg(0) as usize;
+    let content_ctx = f.arg(1) as usize;
+    let comp_fn = f.arg(2) as usize;
+    let comp_ctx = f.arg(3) as usize;
+    let content_ty = f.arg(4) as usize;
+    let completion = (comp_fn >= 0x1000).then(|| crate::swift::Closure::new(comp_fn, comp_ctx));
+    let mut sheet_win = 0usize;
+    if parent >= 0x1000 && content_fn >= 0x1000 && content_ty >= 0x1000 {
+        let root = Value::init_with(content_ty, |buf| {
+            crate::swift::call(content_fn, content_ctx, buf, &[]);
+        });
+        let hv = make_hosting_view(root);
+        if !hv.is_null() {
+            let ideal = with_host(hv as usize, |h| h.last_ideal).unwrap_or((320.0, 120.0));
+            let w = ideal.0.max(240.0);
+            let h = ideal.1.max(80.0);
+            let ns_win = objc_getClass(c"NSWindow".as_ptr()) as *mut c_void;
+            let raw = objc_msgSend(ns_win, intern_sel("alloc"), 0, 0, 0, 0);
+            let win = objc_msgSend(raw, intern_sel("init"), 0, 0, 0, 0);
+            if !win.is_null() {
+                obuntu_bridge_appkit::views::set_view_frame(hv, CGRect::new(0.0, 0.0, w, h));
+                objc_msgSend(win, intern_sel("setContentView:"), hv as usize, 0, 0, 0);
+                if let Some(ws) = obuntu_bridge_appkit::window::windows().lock().unwrap().get_mut(&(win as usize)) {
+                    ws.frame.size.width = w;
+                    ws.frame.size.height = h;
+                }
+                sheet_win = win as usize;
+                register_dismiss(Box::new(move || {
+                    objc_msgSend(parent as *mut c_void, intern_sel("endSheet:"), sheet_win, 0, 0, 0);
+                    if let Some(cb) = completion {
+                        cb.call(0, &[], &[]);
+                    }
+                }));
+                objc_msgSend(parent as *mut c_void, intern_sel("beginSheet:completionHandler:"), sheet_win, 0, 0, 0);
+            }
+        }
+    }
+    f.ret1(crate::boxes::new_box((parent, sheet_win)) as u64);
+}
+
 crate::swift_fns! {
+    "_$sSo8NSWindowC7SwiftUIE10beginSheet7content17completionHandlerAbCE07HostingE14RepresentationCy_xGxyXE_yycSgtAC4ViewRzlF" => obuntu_sui_win_begin_sheet: window_begin_sheet,
     "_$s7SwiftUI13NSHostingViewC04rootD0ACyxGx_tcfC" => obuntu_sui_hv_init_alloc: hv_init_alloc,
     "_$s7SwiftUI13NSHostingViewC04rootD0ACyxGx_tcfc" => obuntu_sui_hv_init_instance: hv_init_instance,
     "_$s7SwiftUI13NSHostingViewC5coder04rootD0ACyxGSgSo7NSCoderC_xtcfC" => obuntu_sui_hv_init_coder_alloc: hv_init_coder,
@@ -1062,4 +1199,15 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s7SwiftUI19NSHostingControllerCMn", controller_desc);
     syms.insert("_$s7SwiftUI13NSHostingViewCMa", ma_hosting_view as *const () as usize);
     syms.insert("_$s7SwiftUI19NSHostingControllerCMa", ma_hosting_controller as *const () as usize);
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn modifier_flags_become_event_modifiers() {
+        let of = super::event_modifiers;
+        assert_eq!((of(1 << 16), of(1 << 17), of(1 << 18), of(1 << 19), of(1 << 20)), (1, 2, 4, 8, 16));
+        assert_eq!((of(1 << 21), of(1 << 22), of(1 << 23)), (32, 0, 64));
+        assert_eq!(of(1 << 17 | 1 << 20 | 0x108), 18);
+    }
 }

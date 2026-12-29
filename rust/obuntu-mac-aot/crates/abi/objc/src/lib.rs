@@ -27,6 +27,40 @@ use std::collections::HashMap;
 #[repr(C, align(16))]
 pub struct ObjcEmptyCache([usize; 2]);
 pub static OBJC_EMPTY_CACHE: ObjcEmptyCache = ObjcEmptyCache([0, 0]);
+pub static OBJC_EMPTY_VTABLE: usize = 0;
+
+extern "C" fn class_get_ivar_layout(_cls: *const runtime::ObjcClass) -> *const std::ffi::c_char {
+    std::ptr::null()
+}
+
+extern "C" fn objc_load_classref(cls_ref: *mut *const runtime::ObjcClass) -> *const runtime::ObjcClass {
+    if cls_ref.is_null() {
+        return std::ptr::null();
+    }
+    unsafe { *cls_ref }
+}
+
+extern "C" fn objc_initialize_class_pair(
+    superclass: *const runtime::ObjcClass,
+    name: *const std::ffi::c_char,
+    _cls: *mut runtime::ObjcClass,
+    _meta: *mut runtime::ObjcClass,
+) -> *mut runtime::ObjcClass {
+    runtime::objc_allocateClassPair(superclass, name, 0)
+}
+
+fn ensure_root_subclass(name: &std::ffi::CStr) -> (*const runtime::ObjcClass, *const runtime::ObjcClass) {
+    let existing = runtime::objc_getClass(name.as_ptr());
+    if !existing.is_null() {
+        return (existing, runtime::objc_getMetaClass(name.as_ptr()));
+    }
+    let ns_obj = runtime::ns_object_class();
+    let cls = runtime::objc_allocateClassPair(ns_obj, name.as_ptr(), 0);
+    if !cls.is_null() {
+        runtime::objc_registerClassPair(cls);
+    }
+    (cls as *const runtime::ObjcClass, runtime::objc_getMetaClass(name.as_ptr()))
+}
 
 pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     obuntu_abi_darwin::queues::set_autorelease_pools(dispatch::objc_autoreleasePoolPush, dispatch::objc_autoreleasePoolPop);
@@ -147,6 +181,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
             { dispatch::objc_msgSendSuper2_stret as *const () as usize }
         }),
         ("__objc_empty_cache", (&OBJC_EMPTY_CACHE as *const ObjcEmptyCache) as usize),
+        ("__objc_empty_vtable", (&OBJC_EMPTY_VTABLE as *const usize) as usize),
+        ("__objc_msgForward", forward::msg_forward_addr()),
+        ("__objc_msgForward_stret", forward::msg_forward_stret_addr()),
+        ("_class_getIvarLayout", class_get_ivar_layout as *const () as usize),
+        ("_objc_loadClassref", objc_load_classref as *const () as usize),
+        ("_objc_initializeClassPair", objc_initialize_class_pair as *const () as usize),
         ("_objc_retain", runtime::objc_retain as *const () as usize),
         ("_objc_release", runtime::objc_release as *const () as usize),
         ("_objc_retainBlock", sync_eh::objc_retainBlock as *const () as usize),
@@ -202,6 +242,24 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     introspection::register(syms);
     reflect::register(syms);
     blocks::register_block_classes();
+    for (cname, csym, msym) in [
+        (c"_TtCs12_SwiftObject", "_OBJC_CLASS_$__TtCs12_SwiftObject", "_OBJC_METACLASS_$__TtCs12_SwiftObject"),
+        (c"OS_object", "_OBJC_CLASS_$_OS_object", "_OBJC_METACLASS_$_OS_object"),
+        (c"OS_dispatch_queue", "_OBJC_CLASS_$_OS_dispatch_queue", "_OBJC_METACLASS_$_OS_dispatch_queue"),
+        (c"OS_dispatch_source", "_OBJC_CLASS_$_OS_dispatch_source", "_OBJC_METACLASS_$_OS_dispatch_source"),
+        (c"OS_dispatch_group", "_OBJC_CLASS_$_OS_dispatch_group", "_OBJC_METACLASS_$_OS_dispatch_group"),
+        (c"OS_dispatch_semaphore", "_OBJC_CLASS_$_OS_dispatch_semaphore", "_OBJC_METACLASS_$_OS_dispatch_semaphore"),
+        (c"OS_dispatch_data", "_OBJC_CLASS_$_OS_dispatch_data", "_OBJC_METACLASS_$_OS_dispatch_data"),
+        (c"OS_os_log", "_OBJC_CLASS_$_OS_os_log", "_OBJC_METACLASS_$_OS_os_log"),
+    ] {
+        let (cls, meta) = ensure_root_subclass(cname);
+        if !cls.is_null() {
+            syms.insert(csym, cls as usize);
+        }
+        if !meta.is_null() {
+            syms.insert(msym, meta as usize);
+        }
+    }
 }
 
 #[cfg(test)]

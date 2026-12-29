@@ -107,6 +107,10 @@ const MODIFIER_TYPES: &[&str] = &[
     "7SwiftUI30HierarchicalShapeStyleModifierV",
     "7SwiftUI31AccessibilityAttachmentModifierV",
     "7SwiftUI34_InsettableBackgroundShapeModifierV",
+    "7SwiftUI19_GridAnchorModifierV",
+    "7SwiftUI21_GridCellSizeModifierV",
+    "7SwiftUI22_GridAlignmentModifierV",
+    "7SwiftUI24_GridUnsizedAxesModifierV",
 ];
 
 const TRAIT_KEY_TYPES: &[&str] = &[
@@ -126,9 +130,12 @@ const SHAPE_TYPES: &[&str] = &[
     crate::core_types::STROKED_SHAPE,
     "7SwiftUI8AnyShapeV",
     "7SwiftUI22UnevenRoundedRectangleV",
-    "7SwiftUI9RectangleV6_InsetV",
-    "7SwiftUI7CapsuleV6_InsetV",
-    "7SwiftUI16RoundedRectangleV6_InsetV",
+    crate::core_types::RECTANGLE_INSET,
+    crate::core_types::CIRCLE_INSET,
+    crate::core_types::ELLIPSE_INSET,
+    crate::core_types::CAPSULE_INSET,
+    crate::core_types::ROUNDED_RECTANGLE_INSET,
+    crate::core_types::UNEVEN_ROUNDED_RECTANGLE_INSET,
 ];
 
 const INSETTABLE_SHAPE_TYPES: &[&str] = &[
@@ -138,9 +145,12 @@ const INSETTABLE_SHAPE_TYPES: &[&str] = &[
     crate::core_types::ELLIPSE,
     crate::core_types::CAPSULE,
     "7SwiftUI22UnevenRoundedRectangleV",
-    "7SwiftUI9RectangleV6_InsetV",
-    "7SwiftUI7CapsuleV6_InsetV",
-    "7SwiftUI16RoundedRectangleV6_InsetV",
+    crate::core_types::RECTANGLE_INSET,
+    crate::core_types::CIRCLE_INSET,
+    crate::core_types::ELLIPSE_INSET,
+    crate::core_types::CAPSULE_INSET,
+    crate::core_types::ROUNDED_RECTANGLE_INSET,
+    crate::core_types::UNEVEN_ROUNDED_RECTANGLE_INSET,
 ];
 
 const SHAPE_STYLE_TYPES: &[&str] = &[
@@ -166,6 +176,7 @@ const VARIADIC_ROOT_TYPES: &[&str] = &[
     crate::core_types::VSTACK_LAYOUT,
     crate::core_types::HSTACK_LAYOUT,
     crate::core_types::ZSTACK_LAYOUT,
+    crate::core_types::GRID_LAYOUT,
     "7SwiftUI11_LayoutRootV",
 ];
 
@@ -201,6 +212,10 @@ fn shape_style_witnesses(ty: u64) -> Vec<(usize, u64)> {
 
 fn variadic_root_witnesses(ty: u64) -> Vec<(usize, u64)> {
     protocol_witnesses(protocols().get("7SwiftUI18_VariadicView_RootP"), ty)
+}
+
+fn transferable_witnesses(ty: u64) -> Vec<(usize, u64)> {
+    protocol_witnesses(protocols().get("16CoreTransferable0B0P"), ty)
 }
 
 fn empty_witnesses(_ty: u64) -> Vec<(usize, u64)> {
@@ -277,6 +292,12 @@ pub fn conformance_symbol(sym: &str) -> Option<usize> {
     }
     if sym == "_$ss5NeverO7SwiftUI4ViewACMc" {
         return never_view_conformance();
+    }
+    if sym == "_$sSS16CoreTransferable0B0AAMc" {
+        return string_transferable_conformance();
+    }
+    if sym == "_$s10Foundation3URLV16CoreTransferable0D0ADMc" {
+        return url_transferable_conformance();
     }
     let (body, is_table) = if let Some(b) = sym.strip_suffix("Mc") {
         (b, false)
@@ -355,6 +376,40 @@ fn never_view_conformance() -> Option<usize> {
         let never_td = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(never_t() as *const c_void) as u64;
         if view_p != 0 && never_td >= 0x1000 {
             obuntu_abi_swift::conformance::define(never_td, view_p as u64, None, view_witnesses) as usize
+        } else {
+            0
+        }
+    });
+    (v >= 0x1000).then_some(v)
+}
+
+fn string_transferable_conformance() -> Option<usize> {
+    static STR_MC: OnceLock<usize> = OnceLock::new();
+    let v = *STR_MC.get_or_init(|| {
+        let proto = protocols().get("16CoreTransferable0B0P");
+        let meta = obuntu_abi_swift::rt::known_type("SS");
+        let td = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as u64;
+        if proto != 0 && td >= 0x1000 {
+            obuntu_abi_swift::conformance::define(td, proto as u64, None, transferable_witnesses) as usize
+        } else {
+            0
+        }
+    });
+    (v >= 0x1000).then_some(v)
+}
+
+fn url_transferable_conformance() -> Option<usize> {
+    static URL_MC: OnceLock<usize> = OnceLock::new();
+    let v = *URL_MC.get_or_init(|| {
+        let proto = protocols().get("16CoreTransferable0B0P");
+        let meta = lookup_known_mangled_type("10Foundation3URLV").map(|p| p as usize).unwrap_or(0);
+        let td = if meta >= 0x1000 {
+            obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as u64
+        } else {
+            0
+        };
+        if proto != 0 && td >= 0x1000 {
+            obuntu_abi_swift::conformance::define(td, proto as u64, None, transferable_witnesses) as usize
         } else {
             0
         }

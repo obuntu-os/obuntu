@@ -30,10 +30,11 @@ pub enum Kind {
     Requirement,
     Task,
     SslContext,
+    Transform,
 }
 
 impl Kind {
-    const ALL: [Kind; 16] = [
+    const ALL: [Kind; 17] = [
         Kind::Certificate,
         Kind::Key,
         Kind::Identity,
@@ -50,6 +51,7 @@ impl Kind {
         Kind::Requirement,
         Kind::Task,
         Kind::SslContext,
+        Kind::Transform,
     ];
 
     pub fn type_id(self) -> usize {

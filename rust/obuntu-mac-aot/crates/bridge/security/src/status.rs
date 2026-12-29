@@ -2,6 +2,7 @@
 
 pub const SUCCESS: i32 = 0;
 pub const UNIMPLEMENTED: i32 = -4;
+pub const IO: i32 = -36;
 pub const PARAM: i32 = -50;
 pub const ALLOCATE: i32 = -108;
 pub const USER_CANCELED: i32 = -128;
@@ -34,6 +35,7 @@ pub fn message(status: i32) -> String {
     let text = match status {
         SUCCESS => "No error.",
         UNIMPLEMENTED => "Function or operation not implemented.",
+        IO => "I/O error.",
         PARAM => "One or more parameters passed to a function were not valid.",
         ALLOCATE => "Failed to allocate memory.",
         USER_CANCELED => "User canceled the operation.",

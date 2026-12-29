@@ -215,27 +215,15 @@ crate::swift_entry!(obuntu_aot_req_modified_body, body_modified);
 
 // ---------------------------------------------------------------- URLSession, async
 
-/// A block that is called once, with up to three objects.
-#[repr(C)]
-struct OnceBlock {
-    isa: *const c_void,
-    flags: u32,
-    reserved: u32,
-    invoke: extern "C" fn(*mut OnceBlock, u64, u64, u64),
-    descriptor: *const [usize; 2],
-    body: Option<Box<dyn FnOnce([u64; 3]) + Send>>,
-}
-/// Copying and releasing it does nothing: it frees itself after the call.
-const IS_GLOBAL: u32 = 1 << 28;
-
-fn once_block(body: impl FnOnce([u64; 3]) + Send + 'static) -> u64 {
-    static DESCRIPTOR: [usize; 2] = [0, std::mem::size_of::<OnceBlock>()];
-    extern "C" fn invoke(block: *mut OnceBlock, a: u64, b: u64, c: u64) {
-        let mut block = unsafe { Box::from_raw(block) };
-        block.body.take().expect("called once")([a, b, c]);
-    }
-    let isa = obuntu_abi_objc::blocks::_NSConcreteGlobalBlock.as_ptr() as *const c_void;
-    Box::into_raw(Box::new(OnceBlock { isa, flags: IS_GLOBAL, reserved: 0, invoke, descriptor: &DESCRIPTOR, body: Some(Box::new(body)) })) as u64
+/// A heap-allocated, reference-counted block that invokes `body` at most once and stays
+/// valid until every owner calls `_Block_release` (never self-freeing inside `invoke`).
+fn once_block(body: impl FnOnce([u64; 3]) + Send + 'static) -> *mut c_void {
+    let body = std::sync::Mutex::new(Some(body));
+    obuntu_abi_objc::blocks::host_block(3, move |a| {
+        if let Some(f) = body.lock().unwrap().take() {
+            f([a[0], a[1], a[2]]);
+        }
+    })
 }
 
 /// What a transfer ended with: its data or file, the response and the error, each +1 or 0.
@@ -266,8 +254,9 @@ fn transfer(session: u64, message: &str, objects: [u64; 2], delegate: u64, after
             None => all.push((id, State::Over)),
         }
     });
-    let args = if objects[1] != 0 { vec![objects[0], objects[1], block] } else { vec![objects[0], block] };
+    let args = if objects[1] != 0 { vec![objects[0], objects[1], block as u64] } else { vec![objects[0], block as u64] };
     let transfer = retain(send(session, message, &args));
+    obuntu_abi_objc::blocks::block_release(block);
     objects.into_iter().for_each(release);
     if delegate != 0 {
         send(transfer, "setDelegate:", &[delegate]);
@@ -450,5 +439,32 @@ mod tests {
         });
         let (error, body, status) = answer.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
         assert_eq!((error, body.as_slice(), status), (0, &b"hello"[..], 200));
+    }
+
+    #[test]
+    fn once_block_stays_valid_until_released() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_in = Arc::clone(&seen);
+        let blk = once_block(move |args| {
+            seen_in.fetch_add((args[0] + args[1] + args[2]) as usize, Ordering::SeqCst);
+        });
+        let retained = obuntu_abi_objc::blocks::block_copy(blk);
+        assert_eq!(retained, blk);
+        // Caller releases its creation ref; `retained` still owns the block.
+        obuntu_abi_objc::blocks::block_release(blk);
+        let invoke: extern "C" fn(*mut c_void, u64, u64, u64) =
+            unsafe { std::mem::transmute(*((retained as *const usize).add(2))) };
+        invoke(retained, 10, 20, 30);
+        // Invoking must NOT have freed the block: a second call is a no-op and `block_release`
+        // still sees a valid refcounted malloc block (`BLOCK_NEEDS_FREE | rc=2`).
+        invoke(retained, 1, 2, 3);
+        let flags = unsafe { *((retained as *const u8).add(8) as *const i32) };
+        assert_ne!(flags & obuntu_abi_objc::blocks::BLOCK_NEEDS_FREE, 0);
+        assert_eq!(flags & obuntu_abi_objc::blocks::BLOCK_IS_GLOBAL, 0);
+        assert_eq!(flags & obuntu_abi_objc::blocks::BLOCK_REFCOUNT_MASK, 2);
+        obuntu_abi_objc::blocks::block_release(retained);
+        assert_eq!(seen.load(Ordering::SeqCst), 60);
     }
 }

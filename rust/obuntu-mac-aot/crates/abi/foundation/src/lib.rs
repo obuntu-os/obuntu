@@ -72,6 +72,13 @@ pub mod files;
 mod folders;
 pub mod volumes;
 pub mod cookies;
+pub mod decimal;
+pub mod data_detector;
+pub mod file_coordinator;
+pub mod host;
+pub mod notification_queue;
+pub mod orthography;
+pub mod xml;
 pub mod credentials;
 pub mod url_date;
 pub mod url_session;
@@ -147,6 +154,14 @@ pub fn init_foundation_classes() {
         common_calls::register();
         folders::register();
         volumes::register();
+        decimal::register();
+        data_detector::register();
+        file_coordinator::register();
+        host::register();
+        notification_queue::register();
+        orthography::register();
+        xml::parser::register();
+        xml::document::register();
         file_wrapper::register();
         apple_descriptor::register();
         archiver::register();
@@ -237,6 +252,11 @@ const CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSUnit", "_OBJC_CLASS_$_NSUnit", "_OBJC_METACLASS_$_NSUnit"),
     ("NSDimension", "_OBJC_CLASS_$_NSDimension", "_OBJC_METACLASS_$_NSDimension"),
     ("NSUnitTemperature", "_OBJC_CLASS_$_NSUnitTemperature", "_OBJC_METACLASS_$_NSUnitTemperature"),
+    ("NSUnitDuration", "_OBJC_CLASS_$_NSUnitDuration", "_OBJC_METACLASS_$_NSUnitDuration"),
+    ("NSUnitInformationStorage", "_OBJC_CLASS_$_NSUnitInformationStorage", "_OBJC_METACLASS_$_NSUnitInformationStorage"),
+    ("NSDataDetector", "_OBJC_CLASS_$_NSDataDetector", "_OBJC_METACLASS_$_NSDataDetector"),
+    ("NSHost", "_OBJC_CLASS_$_NSHost", "_OBJC_METACLASS_$_NSHost"),
+    ("NSNotificationQueue", "_OBJC_CLASS_$_NSNotificationQueue", "_OBJC_METACLASS_$_NSNotificationQueue"),
     ("NSNumberFormatter", "_OBJC_CLASS_$_NSNumberFormatter", "_OBJC_METACLASS_$_NSNumberFormatter"),
     ("NSPipe", "_OBJC_CLASS_$_NSPipe", "_OBJC_METACLASS_$_NSPipe"),
     ("NSFileHandle", "_OBJC_CLASS_$_NSFileHandle", "_OBJC_METACLASS_$_NSFileHandle"),
@@ -453,6 +473,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     text_converter::register(syms);
     cf_more::register(syms);
     volumes::register_symbols(syms);
+    decimal::register_symbols(syms);
     cf_strings::symbols(syms);
     login_items::symbols(syms);
     defaults::symbols(syms);

@@ -29,6 +29,13 @@ pub extern "C" fn sec_identity_get_type_id() -> usize {
     Kind::Identity.type_id()
 }
 
+pub extern "C" fn sec_identity_create(_allocator: CFRef, certificate: CFRef, private_key: CFRef) -> CFRef {
+    if !object::is(certificate, Kind::Certificate) || !object::is(private_key, Kind::Key) {
+        return std::ptr::null();
+    }
+    object(certificate, private_key)
+}
+
 pub extern "C" fn sec_identity_copy_certificate(identity: CFRef, out: *mut CFRef) -> i32 {
     let (Some(certificate), false) = (certificate_of(identity), out.is_null()) else { return status::PARAM };
     unsafe { *out = cf::retain(certificate) };

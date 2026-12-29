@@ -1132,6 +1132,66 @@ fn register_units_and_measurements() {
     add_class_method(ns_temp, "kelvin", unit_temp_kelvin as P);
     add_class_method(ns_temp, "baseUnit", unit_temp_kelvin as P);
 
+    macro_rules! dim_unit {
+        ($fn_name:ident, $cls:literal, $sym:literal, $coeff:expr) => {
+            extern "C-unwind" fn $fn_name(_: Id, _: Sel) -> Id {
+                static U: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                *U.get_or_init(|| make_unit($cls, $sym, $coeff, 0.0) as usize) as Id
+            }
+        };
+    }
+    dim_unit!(u_dur_hr, "NSUnitDuration", "hr", 3600.0);
+    dim_unit!(u_dur_min, "NSUnitDuration", "min", 60.0);
+    dim_unit!(u_dur_sec, "NSUnitDuration", "s", 1.0);
+    dim_unit!(u_dur_ms, "NSUnitDuration", "ms", 1e-3);
+    dim_unit!(u_dur_us, "NSUnitDuration", "µs", 1e-6);
+    dim_unit!(u_dur_ns, "NSUnitDuration", "ns", 1e-9);
+    dim_unit!(u_dur_ps, "NSUnitDuration", "ps", 1e-12);
+
+    let ns_dur = define_class::<Mutex<UnitInfo>>("NSUnitDuration", ns_dim);
+    add_class_method(ns_dur, "hours", u_dur_hr as P);
+    add_class_method(ns_dur, "minutes", u_dur_min as P);
+    add_class_method(ns_dur, "seconds", u_dur_sec as P);
+    add_class_method(ns_dur, "milliseconds", u_dur_ms as P);
+    add_class_method(ns_dur, "microseconds", u_dur_us as P);
+    add_class_method(ns_dur, "nanoseconds", u_dur_ns as P);
+    add_class_method(ns_dur, "picoseconds", u_dur_ps as P);
+    add_class_method(ns_dur, "baseUnit", u_dur_sec as P);
+
+    dim_unit!(u_is_bits, "NSUnitInformationStorage", "bit", 1.0);
+    dim_unit!(u_is_nibbles, "NSUnitInformationStorage", "nibble", 4.0);
+    dim_unit!(u_is_bytes, "NSUnitInformationStorage", "B", 8.0);
+    dim_unit!(u_is_kb, "NSUnitInformationStorage", "kB", 8e3);
+    dim_unit!(u_is_mb, "NSUnitInformationStorage", "MB", 8e6);
+    dim_unit!(u_is_gb, "NSUnitInformationStorage", "GB", 8e9);
+    dim_unit!(u_is_tb, "NSUnitInformationStorage", "TB", 8e12);
+    dim_unit!(u_is_pb, "NSUnitInformationStorage", "PB", 8e15);
+    dim_unit!(u_is_kib, "NSUnitInformationStorage", "KiB", 8.0 * 1024.0);
+    dim_unit!(u_is_mib, "NSUnitInformationStorage", "MiB", 8.0 * 1048576.0);
+    dim_unit!(u_is_gib, "NSUnitInformationStorage", "GiB", 8.0 * 1073741824.0);
+    dim_unit!(u_is_tib, "NSUnitInformationStorage", "TiB", 8.0 * 1099511627776.0);
+    dim_unit!(u_is_kbit, "NSUnitInformationStorage", "kbit", 1e3);
+    dim_unit!(u_is_mbit, "NSUnitInformationStorage", "Mbit", 1e6);
+    dim_unit!(u_is_gbit, "NSUnitInformationStorage", "Gbit", 1e9);
+
+    let ns_info = define_class::<Mutex<UnitInfo>>("NSUnitInformationStorage", ns_dim);
+    add_class_method(ns_info, "bits", u_is_bits as P);
+    add_class_method(ns_info, "nibbles", u_is_nibbles as P);
+    add_class_method(ns_info, "bytes", u_is_bytes as P);
+    add_class_method(ns_info, "kilobytes", u_is_kb as P);
+    add_class_method(ns_info, "megabytes", u_is_mb as P);
+    add_class_method(ns_info, "gigabytes", u_is_gb as P);
+    add_class_method(ns_info, "terabytes", u_is_tb as P);
+    add_class_method(ns_info, "petabytes", u_is_pb as P);
+    add_class_method(ns_info, "kibibytes", u_is_kib as P);
+    add_class_method(ns_info, "mebibytes", u_is_mib as P);
+    add_class_method(ns_info, "gibibytes", u_is_gib as P);
+    add_class_method(ns_info, "tebibytes", u_is_tib as P);
+    add_class_method(ns_info, "kilobits", u_is_kbit as P);
+    add_class_method(ns_info, "megabits", u_is_mbit as P);
+    add_class_method(ns_info, "gigabits", u_is_gbit as P);
+    add_class_method(ns_info, "baseUnit", u_is_bits as P);
+
     let ns_meas = define_class::<Mutex<MeasurementState>>("NSMeasurement", ns_object);
     add_method(ns_meas, "initWithDoubleValue:unit:", meas_init_value_unit as P);
     add_method(ns_meas, "doubleValue", meas_double_value as P);

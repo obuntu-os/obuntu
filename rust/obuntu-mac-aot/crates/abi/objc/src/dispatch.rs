@@ -1353,8 +1353,7 @@ pub(crate) extern "C-unwind" fn nsobject_release(obj: *mut c_void, _sel: *const 
             unsafe { (*(obj as *mut ObjcObject)).isa = std::ptr::null(); }
             std::sync::atomic::fence(Ordering::Release);
             if (flags & crate::runtime::FLAG_ALLOCATED) != 0 && (flags & crate::runtime::FLAG_IMMORTAL) == 0 {
-                extern "C" { fn free(ptr: *mut c_void); }
-                unsafe { free(obj); }
+                obuntu_abi_darwin::marks::free(obj as usize);
             }
         }
     } else {

@@ -340,16 +340,24 @@ struct SwiftDataTypes {
     attr_str_proto_mc: u64,
     attr_idx_desc: u64,
     attr_idx_meta: u64,
+    attr_idx_sq_mc: u64,
     attr_idx_sl_mc: u64,
+    attr_fmt_opts_desc: u64,
+    attr_fmt_opts_meta: u64,
     attr_container_box: BoxClass<u64>,
     attr_container_desc: u64,
     attr_container_meta: u64,
+    attr_builder_desc: u64,
     attr_sub_box: BoxClass<AttrSubState>,
     attr_sub_desc: u64,
     attr_sub_meta: u64,
+    attr_dynamic_lookup_desc: u64,
+    attr_scope_fnd_desc: u64,
+    attr_scope_appkit_desc: u64,
+    attr_scope_swiftui_desc: u64,
     p_attr_str_key: u64,
     p_attr_str_proto: u64,
-    scope_keys: Vec<(&'static str, &'static str, u64, u64)>,
+    scope_keys: Vec<(&'static str, &'static str, &'static str, u64, u64, u64)>,
 }
 
 static SD_TYPES: OnceLock<SwiftDataTypes> = OnceLock::new();
@@ -371,6 +379,10 @@ fn build_fetch_desc(desc: *const c_void, key: &[usize]) -> *const c_void {
 
 fn build_pred_generic(desc: *const c_void, key: &[usize]) -> *const c_void {
     build_box_generic(desc, key, sd_types().pred_box.md)
+}
+
+fn build_attr_builder(desc: *const c_void, key: &[usize]) -> *const c_void {
+    build_box_generic(desc, key, sd_types().attr_container_box.md)
 }
 
 fn resolve_create_backing_opaque(_desc: usize, args: &[usize], index: usize) -> Option<usize> {
@@ -568,7 +580,7 @@ fn sd_types() -> &'static SwiftDataTypes {
             8,
             attr_idx_desc as *const c_void,
         );
-        let _attr_idx_sq = conformance::define(attr_idx_desc, known_protocol("SQ"), None, |_| {
+        let attr_idx_sq_mc = conformance::define(attr_idx_desc, known_protocol("SQ"), None, |_| {
             vec![(slot("_$sSQ2eeoiySbx_xtFZTq"), crate::swift_entry_addr!(obuntu_aot_sd_pid_eq_w) as u64)]
         });
         let attr_idx_sl_mc = conformance::define(attr_idx_desc, known_protocol("SL"), None, |ty| {
@@ -581,6 +593,15 @@ fn sd_types() -> &'static SwiftDataTypes {
             ]
         });
 
+        let attr_fmt_opts_desc = alloc_nominal_descriptor(0x0000_0051, "FormattingOptions") as u64;
+        let (attr_fmt_opts_meta, _) = intern_mangled_type(
+            "10Foundation16AttributedStringV17FormattingOptionsV",
+            KIND_STRUCT,
+            8,
+            8,
+            attr_fmt_opts_desc as *const c_void,
+        );
+
         let attr_container_box = BoxClass::new("Foundation.AttributeContainerBox");
         let attr_container_desc = gtype::plain_descriptor(fnd_mod, "AttributeContainer", false);
         let attr_container_meta = crate::tuple_meta::host_struct_metadata(
@@ -589,6 +610,15 @@ fn sd_types() -> &'static SwiftDataTypes {
             &[attr_container_box.md as usize],
         ) as u64;
         metadata::register_mangled_type("10Foundation18AttributeContainerV", attr_container_meta as *const c_void);
+
+        let attr_builder_desc = gtype::struct_descriptor(
+            attr_container_desc,
+            "Builder",
+            1,
+            &[(0, p_attr_str_key as u64)],
+            1,
+            build_attr_builder,
+        );
 
         let attr_sub_box = BoxClass::new("Foundation.AttributedSubstringBox");
         let attr_sub_desc = gtype::plain_descriptor(fnd_mod, "AttributedSubstring", false);
@@ -599,35 +629,102 @@ fn sd_types() -> &'static SwiftDataTypes {
         ) as u64;
         metadata::register_mangled_type("10Foundation19AttributedSubstringV", attr_sub_meta as *const c_void);
 
-        let scope_specs: &[(&'static str, &'static str, &'static str)] = &[
+        let attr_dynamic_lookup_desc = gtype::plain_descriptor(fnd_mod, "AttributeDynamicLookup", true);
+        let _ = intern_mangled_type(
+            "10Foundation22AttributeDynamicLookupO",
+            KIND_ENUM,
+            0,
+            1,
+            attr_dynamic_lookup_desc as *const c_void,
+        );
+        let attr_scope_fnd_desc = gtype::plain_descriptor(fnd_mod, "FoundationAttributes", false);
+        let _ = intern_mangled_type(
+            "10Foundation15AttributeScopesO0A10AttributesV",
+            KIND_STRUCT,
+            0,
+            1,
+            attr_scope_fnd_desc as *const c_void,
+        );
+        let attr_scope_appkit_desc = gtype::plain_descriptor(fnd_mod, "AppKitAttributes", false);
+        let _ = intern_mangled_type(
+            "10Foundation15AttributeScopesO6AppKitE0dE10AttributesV",
+            KIND_STRUCT,
+            0,
+            1,
+            attr_scope_appkit_desc as *const c_void,
+        );
+        let attr_scope_swiftui_desc = gtype::plain_descriptor(fnd_mod, "SwiftUIAttributes", false);
+        let _ = intern_mangled_type(
+            "10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV",
+            KIND_STRUCT,
+            0,
+            1,
+            attr_scope_swiftui_desc as *const c_void,
+        );
+
+        let scope_specs: &[(&'static str, &'static str, &'static str, &'static str)] = &[
             (
+                "_$s10Foundation15AttributeScopesO0A10AttributesV024InlinePresentationIntentB0OMn",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV024InlinePresentationIntentB0ON",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV024InlinePresentationIntentB0OAA19AttributedStringKeyAAMc",
+                "InlinePresentationIntentAttribute",
+            ),
+            (
+                "_$s10Foundation15AttributeScopesO0A10AttributesV04LinkB0OMn",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV04LinkB0ON",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV04LinkB0OAA19AttributedStringKeyAAMc",
+                "LinkAttribute",
+            ),
+            (
+                "_$s10Foundation15AttributeScopesO0A10AttributesV09ByteCountB0OMn",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV09ByteCountB0ON",
+                "_$s10Foundation15AttributeScopesO0A10AttributesV09ByteCountB0OAA19AttributedStringKeyAAMc",
+                "ByteCountAttribute",
+            ),
+            (
+                "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015BackgroundColorB0OMn",
                 "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015BackgroundColorB0ON",
                 "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015BackgroundColorB0OAA19AttributedStringKeyADMc",
                 "BackgroundColorAttribute",
             ),
             (
+                "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015ForegroundColorB0OMn",
+                "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015ForegroundColorB0ON",
+                "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV015ForegroundColorB0OAA19AttributedStringKeyADMc",
+                "ForegroundColorAttribute",
+            ),
+            (
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV014UnderlineStyleB0OMn",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV014UnderlineStyleB0ON",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV014UnderlineStyleB0OAA19AttributedStringKeyADMc",
                 "UnderlineStyleAttribute",
             ),
             (
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015BackgroundColorB0OMn",
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015BackgroundColorB0ON",
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015BackgroundColorB0OAA19AttributedStringKeyADMc",
+                "BackgroundColorAttribute",
+            ),
+            (
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015ForegroundColorB0OMn",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015ForegroundColorB0ON",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV015ForegroundColorB0OAA19AttributedStringKeyADMc",
                 "ForegroundColorAttribute",
             ),
             (
+                "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV04FontB0OMn",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV04FontB0ON",
                 "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV04FontB0OAA19AttributedStringKeyADMc",
                 "FontAttribute",
             ),
         ];
         let mut scope_keys = Vec::new();
-        for &(n_sym, mc_sym, name) in scope_specs {
+        for &(mn_sym, n_sym, mc_sym, name) in scope_specs {
             let desc = alloc_nominal_descriptor(0x0000_0052, name) as u64;
             let mangled = n_sym.strip_prefix("_$s").unwrap().strip_suffix('N').unwrap();
             let (meta, _) = intern_mangled_type(mangled, KIND_ENUM, 0, 1, desc as *const c_void);
             let mc = conformance::define(desc, p_attr_str_key as u64, None, |_| Vec::new());
-            scope_keys.push((n_sym, mc_sym, meta as u64, mc));
+            scope_keys.push((mn_sym, n_sym, mc_sym, desc, meta as u64, mc));
         }
 
         SwiftDataTypes {
@@ -685,13 +782,21 @@ fn sd_types() -> &'static SwiftDataTypes {
             attr_str_proto_mc,
             attr_idx_desc,
             attr_idx_meta: attr_idx_meta as u64,
+            attr_idx_sq_mc,
             attr_idx_sl_mc,
+            attr_fmt_opts_desc,
+            attr_fmt_opts_meta: attr_fmt_opts_meta as u64,
             attr_container_box,
             attr_container_desc,
             attr_container_meta,
+            attr_builder_desc,
             attr_sub_box,
             attr_sub_desc,
             attr_sub_meta,
+            attr_dynamic_lookup_desc,
+            attr_scope_fnd_desc,
+            attr_scope_appkit_desc,
+            attr_scope_swiftui_desc,
             p_attr_str_key: p_attr_str_key as u64,
             p_attr_str_proto: p_attr_str_proto as u64,
             scope_keys,
@@ -799,6 +904,14 @@ extern "C" fn ma_attr_idx(_req: usize) -> MetadataResponse {
 }
 extern "C" fn ma_attr_container(_req: usize) -> MetadataResponse {
     MetadataResponse { value: sd_types().attr_container_meta as *const c_void, state: 0 }
+}
+
+extern "C" fn ma_attr_fmt_opts(_req: usize) -> MetadataResponse {
+    MetadataResponse { value: sd_types().attr_fmt_opts_meta as *const c_void, state: 0 }
+}
+
+extern "C" fn ma_attr_sub(_req: usize) -> MetadataResponse {
+    MetadataResponse { value: sd_types().attr_sub_meta as *const c_void, state: 0 }
 }
 
 // ============================================================================
@@ -1412,6 +1525,70 @@ extern "C" fn body_attr_str_init(f: &mut SwiftFrame) {
 }
 crate::swift_entry!(obuntu_aot_attr_str_init, body_attr_str_init);
 
+extern "C" fn body_attr_str_empty(f: &mut SwiftFrame) {
+    let boxed = sd_types().attr_str_box.make(Mutex::new(AttrStrState { text: String::new() }));
+    wr64(f.indirect, boxed);
+}
+crate::swift_entry!(obuntu_aot_attr_str_empty, body_attr_str_empty);
+
+// `AttributedString(localized:options:table:bundle:locale:comment:)`
+// arg(0) = &String.LocalizationValue, arg(1) = &FormattingOptions, arg(2..4) = table String?, arg(4) = bundle
+extern "C" fn body_attr_str_localized(f: &mut SwiftFrame) {
+    let table = if f.arg(2) == 0 && f.arg(3) == 0 {
+        None
+    } else {
+        Some(SwiftString { count_and_flags: f.arg(2), object: f.arg(3) }.to_utf8_string())
+    };
+    let text = crate::localized::resolve_localization_value(f.arg(0), table.as_deref(), f.arg(4));
+    let boxed = sd_types().attr_str_box.make(Mutex::new(AttrStrState { text }));
+    wr64(f.indirect, boxed);
+}
+crate::swift_entry!(obuntu_aot_attr_str_localized, body_attr_str_localized);
+
+extern "C" fn body_attr_str_concat(f: &mut SwiftFrame) {
+    let mut text = attr_str_text(f.arg(0));
+    text.push_str(&attr_str_text(f.arg(1)));
+    let boxed = sd_types().attr_str_box.make(Mutex::new(AttrStrState { text }));
+    wr64(f.indirect, boxed);
+}
+crate::swift_entry!(obuntu_aot_attr_str_concat, body_attr_str_concat);
+
+extern "C" fn body_attr_str_append_op(f: &mut SwiftFrame) {
+    let rhs = attr_str_text(f.arg(1));
+    if f.arg(0) >= 0x1000 {
+        if let Some(m) = sd_types().attr_str_box.get(rd64(f.arg(0))) {
+            m.lock().unwrap().text.push_str(&rhs);
+        }
+    }
+}
+crate::swift_entry!(obuntu_aot_attr_str_append_op, body_attr_str_append_op);
+
+extern "C" fn body_attr_str_append(f: &mut SwiftFrame) {
+    let rhs = attr_str_text(f.arg(0));
+    if f.self_ >= 0x1000 {
+        if let Some(m) = sd_types().attr_str_box.get(rd64(f.self_)) {
+            m.lock().unwrap().text.push_str(&rhs);
+        }
+    }
+}
+crate::swift_entry!(obuntu_aot_attr_str_append, body_attr_str_append);
+
+extern "C" fn body_attr_str_setting_attrs(f: &mut SwiftFrame) {
+    let text = attr_str_text(f.self_);
+    let boxed = sd_types().attr_str_box.make(Mutex::new(AttrStrState { text }));
+    wr64(f.indirect, boxed);
+}
+crate::swift_entry!(obuntu_aot_attr_str_setting_attrs, body_attr_str_setting_attrs);
+
+extern "C" fn body_attr_str_start_index(f: &mut SwiftFrame) {
+    if f.indirect >= 0x1000 {
+        wr64(f.indirect, 0);
+    } else {
+        f.ret1(0);
+    }
+}
+crate::swift_entry!(obuntu_aot_attr_str_start_index, body_attr_str_start_index);
+
 extern "C" fn body_attr_str_eq(f: &mut SwiftFrame) {
     f.ret1(u64::from(attr_str_text(f.arg(0)) == attr_str_text(f.arg(1))));
 }
@@ -1479,6 +1656,26 @@ extern "C" fn body_attr_container_init(f: &mut SwiftFrame) {
     wr64(f.indirect, boxed);
 }
 crate::swift_entry!(obuntu_aot_attr_container_init, body_attr_container_init);
+
+// `AttributeContainer[dynamicMember:]` (instance) & `AttributeContainer.Builder.callAsFunction(_:)`
+extern "C" fn body_attr_container_pass(f: &mut SwiftFrame) {
+    let boxed = if f.self_ >= 0x1000 {
+        let cur = rd64(f.self_);
+        if cur >= 0x1000 {
+            retain(cur);
+            cur
+        } else {
+            sd_types().attr_container_box.make(0)
+        }
+    } else {
+        sd_types().attr_container_box.make(0)
+    };
+    wr64(f.indirect, boxed);
+}
+crate::swift_entry!(obuntu_aot_attr_container_pass, body_attr_container_pass);
+
+extern "C" fn body_attr_scope_noop(_f: &mut SwiftFrame) {}
+crate::swift_entry!(obuntu_aot_attr_scope_noop, body_attr_scope_noop);
 
 // Coroutine resume for `AttributedString.subscript<R>(_ range: R) -> AttributedSubstring { _modify }`
 extern "C" fn attr_sub_modify_resume(buf: u64, _abort: u64) {
@@ -1637,18 +1834,74 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     syms.insert("_$s10Foundation16AttributedStringVSQAAMc", t.attr_str_sq_mc as usize);
     syms.insert("_$s10Foundation16AttributedStringVSHAAMc", t.attr_str_sh_mc as usize);
     syms.insert("_$s10Foundation16AttributedStringVAA0bC8ProtocolAAMc", t.attr_str_proto_mc as usize);
+    syms.insert("_$s10Foundation16AttributedStringVACycfC", addr!(obuntu_aot_attr_str_empty));
+    syms.insert("_$s10Foundation16AttributedStringV13stringLiteralACSS_tcfC", addr!(obuntu_aot_attr_str_init));
     syms.insert("_$s10Foundation16AttributedStringV_10attributesACSS_AA18AttributeContainerVtcfC", addr!(obuntu_aot_attr_str_init));
+    syms.insert("_$s10Foundation16AttributedStringV9localized7options5table6bundle6locale7commentACSSAAE17LocalizationValueV_AC17FormattingOptionsVSSSgSo8NSBundleCSgAA6LocaleVSgs06StaticC0VSgtcfC", addr!(obuntu_aot_attr_str_localized));
+    syms.insert("_$s10Foundation16AttributedStringV1poiyA2C_ACtFZ", addr!(obuntu_aot_attr_str_concat));
+    syms.insert("_$s10Foundation16AttributedStringV2peoiyyACz_ACtFZ", addr!(obuntu_aot_attr_str_append_op));
+    syms.insert("_$s10Foundation16AttributedStringV6appendyyxAA0bC8ProtocolRzlF", addr!(obuntu_aot_attr_str_append));
+    syms.insert("_$s10Foundation16AttributedStringV10startIndexAC0E0Vvg", addr!(obuntu_aot_attr_str_start_index));
+    syms.insert("_$s10Foundation16AttributedStringVy5ValueQzSgxmcAA0bC3KeyRzluis", addr!(obuntu_aot_attr_sub_key_set));
     syms.insert("_$s10Foundation16AttributedStringVyAA0B9SubstringVxcSXRzAC5IndexV5BoundRtzluiM", addr!(obuntu_aot_attr_str_sub_modify));
+    syms.insert("_$s10Foundation24AttributedStringProtocolPAAE17settingAttributesyAA0bC0VAA18AttributeContainerVF", addr!(obuntu_aot_attr_str_setting_attrs));
+    syms.insert("_$s10Foundation24AttributedStringProtocolPAAE19replacingAttributes_4withAA0bC0VAA18AttributeContainerV_AItF", addr!(obuntu_aot_attr_str_setting_attrs));
     syms.insert("_$s10Foundation16AttributedStringV5IndexVMa", ma_attr_idx as *const () as usize);
     syms.insert("_$s10Foundation16AttributedStringV5IndexVMn", t.attr_idx_desc as usize);
+    syms.insert("_$s10Foundation16AttributedStringV5IndexVSQAAMc", t.attr_idx_sq_mc as usize);
     syms.insert("_$s10Foundation16AttributedStringV5IndexVSLAAMc", t.attr_idx_sl_mc as usize);
     syms.insert("_$s10Foundation16AttributedStringV5IndexV_6withinAESgSSADV_xtcAA0bC8ProtocolRzlufC", addr!(obuntu_aot_attr_idx_init_within));
+    syms.insert("_$s10Foundation16AttributedStringV17FormattingOptionsVMa", ma_attr_fmt_opts as *const () as usize);
+    syms.insert("_$s10Foundation16AttributedStringV17FormattingOptionsVMn", t.attr_fmt_opts_desc as usize);
+    syms.insert("_$s10Foundation16AttributedStringV17FormattingOptionsVN", t.attr_fmt_opts_meta as usize);
+    crate::set_algebra::register_option_set(syms, "10Foundation16AttributedStringV17FormattingOptionsV");
     syms.insert("_$s10Foundation18AttributeContainerVMa", ma_attr_container as *const () as usize);
     syms.insert("_$s10Foundation18AttributeContainerVMn", t.attr_container_desc as usize);
     syms.insert("_$s10Foundation18AttributeContainerVACycfC", addr!(obuntu_aot_attr_container_init));
+    syms.insert("_$s10Foundation18AttributeContainerV7BuilderVMn", t.attr_builder_desc as usize);
+    syms.insert("_$s10Foundation18AttributeContainerV13dynamicMemberAC7BuilderVy_xGs7KeyPathCyAA0B13DynamicLookupOxG_tcAA016AttributedStringG0RzluigZ", addr!(obuntu_aot_attr_container_init));
+    syms.insert("_$s10Foundation18AttributeContainerV13dynamicMemberAC7BuilderVy_xGs7KeyPathCyAA0B13DynamicLookupOxG_tcAA016AttributedStringG0Rzluig", addr!(obuntu_aot_attr_container_pass));
+    syms.insert("_$s10Foundation18AttributeContainerV7BuilderV14callAsFunctionyAC5ValueQzF", addr!(obuntu_aot_attr_container_pass));
+    syms.insert("_$s10Foundation19AttributedSubstringVMa", ma_attr_sub as *const () as usize);
     syms.insert("_$s10Foundation19AttributedSubstringVMn", t.attr_sub_desc as usize);
     syms.insert("_$s10Foundation19AttributedSubstringVy5ValueQzSgxmcAA0B9StringKeyRzluis", addr!(obuntu_aot_attr_sub_key_set));
-    for &(n_sym, mc_sym, meta, mc) in &t.scope_keys {
+    syms.insert("_$s10Foundation22AttributeDynamicLookupOMn", t.attr_dynamic_lookup_desc as usize);
+    syms.insert("_$s10Foundation15AttributeScopesO0A10AttributesVMn", t.attr_scope_fnd_desc as usize);
+    syms.insert("_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesVMn", t.attr_scope_appkit_desc as usize);
+    syms.insert("_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesVMn", t.attr_scope_swiftui_desc as usize);
+    let plain_prop = &crate::keypath::PLAIN_PROPERTY as *const u32 as usize;
+    for sym in [
+        "_$s10Foundation15AttributeScopesO0A10AttributesV24inlinePresentationIntentAE06InlinefgB0OvpMV",
+        "_$s10Foundation15AttributeScopesO0A10AttributesV4linkAE04LinkB0OvpMV",
+        "_$s10Foundation15AttributeScopesO0A10AttributesV9byteCountAE04BytefB0OvpMV",
+        "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV15backgroundColorAF010BackgroundhB0OvpMV",
+        "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV15foregroundColorAF010ForegroundhB0OvpMV",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV14underlineStyleAF09UnderlinehB0OvpMV",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV15foregroundColorAF010ForegroundhB0OvpMV",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV4fontAF04FontB0OvpMV",
+        "_$s10Foundation22AttributeDynamicLookupO13dynamicMemberxs7KeyPathCyAA0B6ScopesO0A10AttributesVxG_tcAA016AttributedStringG0RzluipMV",
+        "_$s10Foundation22AttributeDynamicLookupO6AppKitE13dynamicMemberxs7KeyPathCyAA0B6ScopesOADE0eF10AttributesVxG_tcAA016AttributedStringI0RzluipMV",
+        "_$s10Foundation22AttributeDynamicLookupO7SwiftUIE13dynamicMemberxs7KeyPathCyAA0B6ScopesOADE0E12UIAttributesVxG_tcAA016AttributedStringI0RzluipMV",
+    ] {
+        syms.insert(sym, plain_prop);
+    }
+    for sym in [
+        "_$s10Foundation15AttributeScopesO0A10AttributesV24inlinePresentationIntentAE06InlinefgB0Ovg",
+        "_$s10Foundation15AttributeScopesO0A10AttributesV4linkAE04LinkB0Ovg",
+        "_$s10Foundation15AttributeScopesO0A10AttributesV9byteCountAE04BytefB0Ovg",
+        "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV15backgroundColorAF010BackgroundhB0Ovg",
+        "_$s10Foundation15AttributeScopesO6AppKitE0dE10AttributesV15foregroundColorAF010ForegroundhB0Ovg",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV14underlineStyleAF09UnderlinehB0Ovg",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV15foregroundColorAF010ForegroundhB0Ovg",
+        "_$s10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV4fontAF04FontB0Ovg",
+        "_$s10Foundation22AttributeDynamicLookupO13dynamicMemberxs7KeyPathCyAA0B6ScopesO0A10AttributesVxG_tcAA016AttributedStringG0Rzluig",
+        "_$s10Foundation22AttributeDynamicLookupO6AppKitE13dynamicMemberxs7KeyPathCyAA0B6ScopesOADE0eF10AttributesVxG_tcAA016AttributedStringI0Rzluig",
+        "_$s10Foundation22AttributeDynamicLookupO7SwiftUIE13dynamicMemberxs7KeyPathCyAA0B6ScopesOADE0E12UIAttributesVxG_tcAA016AttributedStringI0Rzluig",
+    ] {
+        syms.insert(sym, addr!(obuntu_aot_attr_scope_noop));
+    }
+    for &(mn_sym, n_sym, mc_sym, desc, meta, mc) in &t.scope_keys {
+        syms.insert(mn_sym, desc as usize);
         syms.insert(n_sym, meta as usize);
         syms.insert(mc_sym, mc as usize);
     }
@@ -1763,6 +2016,31 @@ mod tests {
         );
         let eq = call(crate::swift_entry_addr!(obuntu_aot_attr_str_eq) as u64, 0, 0, &[&raw const a1 as u64, &raw const a2 as u64]).ints[0];
         assert_eq!(eq, 1);
+
+        // Concatenate two AttributedStrings via `+` and verify resulting text.
+        let mut sum = 0u64;
+        call(
+            syms["_$s10Foundation16AttributedStringV1poiyA2C_ACtFZ"] as u64,
+            0,
+            &raw mut sum as u64,
+            &[&raw const a1 as u64, &raw const a2 as u64],
+        );
+        assert_eq!(attributed_string_text(&raw const sum as u64), "Hello MaccyHello Maccy");
+
+        // AttributeScopes descriptors must have interned metadata for KeyPath demangling.
+        for mangled in [
+            "10Foundation22AttributeDynamicLookupO",
+            "10Foundation15AttributeScopesO0A10AttributesV",
+            "10Foundation15AttributeScopesO6AppKitE0dE10AttributesV",
+            "10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV",
+        ] {
+            let meta = crate::metadata::lookup_known_mangled_type(mangled);
+            assert!(meta.is_some(), "missing interned metadata for {mangled}");
+        }
+        assert_ne!(syms["_$s10Foundation18AttributeContainerV7BuilderVMn"], 0);
+        assert_ne!(syms["_$s10Foundation16AttributedStringV17FormattingOptionsVMa"], 0);
+
+        release(sum);
         release(a1);
         release(a2);
         release(c);

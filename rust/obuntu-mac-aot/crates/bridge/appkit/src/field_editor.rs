@@ -19,7 +19,7 @@ fn number(o: Id, m: &str) -> usize {
 
 /// The text view a field is written in now, if it is.
 pub(crate) fn of(field: Id) -> Id {
-    props::load(field, "fieldEditor") as Id
+    props::load(field, "_obuntuFieldEditor") as Id
 }
 /// The window's own, or one the app's delegate has for this field.
 fn for_window(win: Id, field: Id) -> Id {
@@ -33,17 +33,17 @@ fn for_window(win: Id, field: Id) -> Id {
     send(win, "fieldEditor:forObject:", &[1, field as usize])
 }
 extern "C-unwind" fn w_editor(this: Id, _: Sel, make: bool, _: Id) -> Id {
-    let there = props::load(this, "fieldEditor") as Id;
+    let there = props::load(this, "_obuntuFieldEditor") as Id;
     if !there.is_null() || !make {
         return there;
     }
     let e = objc_autorelease(send(send(class("NSTextView"), "alloc", &[]), "init", &[]));
     props::store(e, "fieldEditor", Kind::Int, 1);
-    props::store(this, "fieldEditor", Kind::Strong, e as u64);
+    props::store(this, "_obuntuFieldEditor", Kind::Strong, e as u64);
     e
 }
 extern "C-unwind" fn w_end(this: Id, _: Sel, field: Id) {
-    let e = props::load(this, "fieldEditor") as Id;
+    let e = props::load(this, "_obuntuFieldEditor") as Id;
     if !e.is_null() && (field.is_null() || of(field) == e) && send(this, "firstResponder", &[]) == e {
         send(this, "makeFirstResponder:", &[this as usize]);
     }
@@ -97,7 +97,7 @@ pub(crate) fn begin(field: Id) -> bool {
     view_add_subview(clip, e);
     view_add_subview(field, clip);
     props::store(e, "delegate", Kind::Assign, field as u64);
-    props::store(field, "fieldEditor", Kind::Strong, e as u64);
+    props::store(field, "_obuntuFieldEditor", Kind::Strong, e as u64);
     props::store(field, "editorClip", Kind::Strong, clip as u64);
     send(e, "selectAll:", &[0]);
     mark_window_of_view_dirty(field as usize);
@@ -110,7 +110,7 @@ fn finish(field: Id) {
         return;
     }
     let e = Held::new(e);
-    props::store(field, "fieldEditor", Kind::Strong, 0);
+    props::store(field, "_obuntuFieldEditor", Kind::Strong, 0);
     if props::load(e.get(), "delegate") as Id == field {
         props::store(e.get(), "delegate", Kind::Assign, 0);
     }
@@ -427,5 +427,16 @@ mod tests {
         assert!(send(a, "currentEditor", &[]) == e && value(b) == "told");
         send(win, "makeFirstResponder:", &[0]);
         assert!(send(a, "currentEditor", &[]).is_null() && value(a) == "A new");
+    }
+
+    #[test]
+    fn is_field_editor_bool_does_not_collide_with_owner_slot() {
+        let _key = crate::KEY_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        crate::init_appkit_classes();
+        let tv = send(send(class("NSTextView"), "alloc", &[]), "init", &[]);
+        send(tv, "setFieldEditor:", &[1]);
+        assert!(asks(tv, "isFieldEditor", &[]));
+        // Must not treat the boolean `fieldEditor = 1` as an owner NSControl pointer.
+        assert!(of(tv).is_null());
     }
 }

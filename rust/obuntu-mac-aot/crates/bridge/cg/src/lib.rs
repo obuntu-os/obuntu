@@ -15,6 +15,7 @@ pub mod ca_transform;
 pub mod cg_colorspace;
 pub mod cg_drawing;
 pub mod cg_extra;
+mod cg_extras2;
 pub mod cg_path;
 pub mod cg_pdf;
 mod blend;
@@ -654,6 +655,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     ct_more::register(syms);
     font_catalog::register(syms);
     core_text::register_symbols(syms);
+    cg_extras2::register(syms);
 }
 
 #[cfg(test)]

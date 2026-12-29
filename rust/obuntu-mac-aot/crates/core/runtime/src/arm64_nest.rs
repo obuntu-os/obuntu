@@ -89,6 +89,9 @@ pub fn go_on(nest: usize, pc: u64) -> ! {
         eprintln!("[obuntu-mac-aot] no arm64 code at {pc:#x} to go on with");
         std::process::abort()
     });
+    // Stretches in other images share these registers, and what they return through has been
+    // skipped: a return that is not predicted would go to where the last of them was.
+    ctx.host_base = n.base;
     // SAFETY: `base` is where that stretch's stack begins, and it has not returned.
     unsafe { land(ctx, n.base, native) }
 }

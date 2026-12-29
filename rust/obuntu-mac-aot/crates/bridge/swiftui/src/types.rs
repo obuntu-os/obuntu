@@ -69,16 +69,20 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
     const OBSERVABLE: &str = "7Combine16ObservableObjectP";
     match mangled {
         "7SwiftUI13_VariadicViewO4TreeV" => &[(0, "7SwiftUI18_VariadicView_RootP")],
-        "7SwiftUI6VStackV" | "7SwiftUI6HStackV" | "7SwiftUI6ZStackV" | "7SwiftUI10LazyVStackV" | "7SwiftUI10LazyHStackV" => {
-            &[(0, VIEW)]
-        }
+        "7SwiftUI6VStackV"
+        | "7SwiftUI6HStackV"
+        | "7SwiftUI6ZStackV"
+        | "7SwiftUI10LazyVStackV"
+        | "7SwiftUI10LazyHStackV"
+        | "7SwiftUI4GridV"
+        | "7SwiftUI7GridRowV" => &[(0, VIEW)],
         "7SwiftUI21_ViewModifier_ContentV" => &[(0, "7SwiftUI12ViewModifierP")],
         "7SwiftUI19_BackgroundModifierV" | "7SwiftUI16_OverlayModifierV" | "7SwiftUI11_MaskEffectV" | "7SwiftUI20_MaskAlignmentEffectV" => {
             &[(0, VIEW)]
         }
         "7SwiftUI10_ShapeViewV" => &[(0, SHAPE), (1, STYLE)],
         "7SwiftUI13_StrokedShapeV" => &[(0, SHAPE)],
-        "7SwiftUI15StrokeShapeViewV" => &[(0, SHAPE), (1, STYLE), (2, VIEW)],
+        "7SwiftUI13FillShapeViewV" | "7SwiftUI15StrokeShapeViewV" => &[(0, SHAPE), (1, STYLE), (2, VIEW)],
         "7SwiftUI21StrokeBorderShapeViewV" => &[(0, "7SwiftUI15InsettableShapeP"), (1, STYLE), (2, VIEW)],
         "7SwiftUI11_ClipEffectV" | "7SwiftUI21_ContentShapeModifierV" => &[(0, SHAPE)],
         "7SwiftUI24_BackgroundStyleModifierV" | "7SwiftUI24_ForegroundStyleModifierV" | "7SwiftUI18_OpacityShapeStyleV" => {
@@ -87,6 +91,7 @@ fn key_requirements(mangled: &str) -> &'static [(usize, &'static str)] {
         "7SwiftUI18_AnimationModifierV"
         | "7SwiftUI20_ValueActionModifierV"
         | "7SwiftUI18_TaskValueModifierV"
+        | "7SwiftUI23_GeometryActionModifierV"
         | "7SwiftUI19_TaskValueModifier2V" => &[(0, EQUATABLE)],
         "7SwiftUI14ObservedObjectV" | "7SwiftUI11StateObjectV" | "7SwiftUI11StateObjectV7StorageO" => &[(0, OBSERVABLE)],
         "7SwiftUI10FocusStateV"
@@ -263,6 +268,19 @@ pub fn type_of(meta: usize) -> Option<&'static str> {
     let d = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
     let r = registry().lock().unwrap();
     r.by_desc.get(&d).map(|&i| r.entries[i].mangled)
+}
+
+/// How many types a type here is made with.
+pub fn generic_count(meta: usize) -> usize {
+    if meta < 0x1000 {
+        return 0;
+    }
+    let d = obuntu_abi_swift::metadata::swift_getTypeContextDescriptor(meta as *const c_void) as usize;
+    let r = registry().lock().unwrap();
+    match r.by_desc.get(&d).map(|&i| &r.entries[i].layout) {
+        Some(Layout::Generic(n, _) | Layout::GenericEnum(n, _, _) | Layout::GenericClass(n)) => *n,
+        _ => 0,
+    }
 }
 
 /// Generic argument `i` of a struct/enum metadata.

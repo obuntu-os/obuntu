@@ -128,6 +128,7 @@ pub extern "C" fn block_copy(block: *const c_void) -> *mut c_void {
     if !is_valid_aligned_ptr(block) {
         return std::ptr::null_mut();
     }
+    obuntu_abi_darwin::marks::used(block as usize, "copied", |_| String::new());
     let blk = unsafe { &*(block as *const BlockLiteral) };
     let flags = blk.flags.load(Ordering::Acquire);
     if (flags & BLOCK_IS_GLOBAL) != 0 {
@@ -142,10 +143,11 @@ pub extern "C" fn block_copy(block: *const c_void) -> *mut c_void {
     } else {
         unsafe { (*blk.descriptor).size.max(std::mem::size_of::<BlockLiteral>()) }
     };
-    let dst = unsafe { malloc(size) };
+    let dst = unsafe { malloc(obuntu_abi_darwin::marks::room(size)) };
     if dst.is_null() {
         return std::ptr::null_mut();
     }
+    obuntu_abi_darwin::marks::put(dst as usize, size, "a block");
     unsafe {
         std::ptr::copy_nonoverlapping(block as *const u8, dst as *mut u8, size);
         let d = &mut *(dst as *mut BlockLiteral);
@@ -166,6 +168,7 @@ pub extern "C" fn block_release(block: *mut c_void) {
     if !is_valid_aligned_ptr(block) {
         return;
     }
+    obuntu_abi_darwin::marks::used(block as usize, "released", |_| String::new());
     let blk = unsafe { &*(block as *const BlockLiteral) };
     let initial = blk.flags.load(Ordering::Acquire);
     if (initial & BLOCK_IS_GLOBAL) != 0 || (initial & BLOCK_NEEDS_FREE) == 0 {
@@ -178,7 +181,7 @@ pub extern "C" fn block_release(block: *mut c_void) {
                     obuntu_abi_darwin::guest_call::call_c(dispose_fn as usize, &[block as u64]);
                 }
             }
-            free(block);
+            obuntu_abi_darwin::marks::free(block as usize);
         }
     }
 }
@@ -853,10 +856,12 @@ pub fn host_block(arity: usize, f: impl Fn(&[u64]) + Send + Sync + 'static) -> *
         2 => host_invoke2 as *const c_void,
         _ => host_invoke3 as *const c_void,
     };
-    let mem = unsafe { malloc(std::mem::size_of::<HostBlock>()) } as *mut HostBlock;
+    let size = std::mem::size_of::<HostBlock>();
+    let mem = unsafe { malloc(obuntu_abi_darwin::marks::room(size)) } as *mut HostBlock;
     if mem.is_null() {
         return std::ptr::null_mut();
     }
+    obuntu_abi_darwin::marks::put(mem as usize, size, "a host block");
     let boxed: Box<dyn Fn(&[u64]) + Send + Sync> = Box::new(f);
     unsafe {
         mem.write(HostBlock {

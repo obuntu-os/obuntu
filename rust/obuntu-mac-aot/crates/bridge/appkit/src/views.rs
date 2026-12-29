@@ -1124,7 +1124,7 @@ fn view_to_window(view: usize) -> (Axis, Axis) {
     (x, y)
 }
 
-pub(crate) fn convert_point(p: CGPoint, from: usize, to: usize) -> CGPoint {
+pub fn convert_point(p: CGPoint, from: usize, to: usize) -> CGPoint {
     let ((fx, fy), (tx, ty)) = (view_to_window(from), view_to_window(to));
     CGPoint { x: tx.back(fx.out(p.x)), y: ty.back(fy.out(p.y)) }
 }

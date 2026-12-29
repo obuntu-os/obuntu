@@ -34,6 +34,7 @@ types! {
     FD "__xpc_type_fd" c"fd",
     ARRAY "__xpc_type_array" c"array",
     DICTIONARY "__xpc_type_dictionary" c"dictionary",
+    ENDPOINT "__xpc_type_endpoint" c"endpoint",
 }
 
 enum Value {

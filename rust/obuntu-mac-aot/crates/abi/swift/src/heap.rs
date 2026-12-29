@@ -50,7 +50,6 @@ fn is_valid_heap_ptr(obj: *const SwiftHeapObject) -> bool {
 
 extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
-    fn free(ptr: *mut c_void);
 }
 
 /// Verifies that the memory range `[ptr, ptr + 48)` is mapped in the Linux page tables before
@@ -114,10 +113,7 @@ fn free_if_swift_allocated(obj: *mut SwiftHeapObject) {
         clear_swift_weak_refs(obj);
         unregister_swift_weak_slots_in_range(obj as usize, size);
         obuntu_abi_objc::weak::unregister_weak_slots_in_range(obj as usize, size);
-        obuntu_abi_darwin::marks::take(obj as usize);
-        unsafe {
-            free(obj as *mut c_void);
-        }
+        obuntu_abi_darwin::marks::free(obj as usize);
     }
 }
 
@@ -247,6 +243,10 @@ pub extern "C" fn swift_deallocPartialClassInstance(
     free_if_swift_allocated(obj);
 }
 
+fn gone(obj: *mut SwiftHeapObject, how: &str) {
+    obuntu_abi_darwin::marks::used(obj as usize, how, |md| crate::rt::type_name(md as u64));
+}
+
 pub extern "C" fn swift_retain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapObject {
     if !is_valid_heap_ptr(obj) {
         return obj;
@@ -271,6 +271,8 @@ pub extern "C" fn swift_retain(obj: *mut SwiftHeapObject) -> *mut SwiftHeapObjec
                 (*obj).refcounts.fetch_add(STRONG_RC_ONE, Ordering::Relaxed);
             }
         }
+    } else {
+        gone(obj, "held");
     }
     obj
 }
@@ -407,6 +409,7 @@ pub extern "C" fn swift_release(obj: *mut SwiftHeapObject) {
         }
     }
     if !is_swift_allocated_object(obj as *const c_void) {
+        gone(obj, "let go of");
         return;
     }
     if release_strong_inline(obj, 1) {
@@ -425,6 +428,7 @@ pub extern "C" fn swift_release_n(obj: *mut SwiftHeapObject, n: u32) {
         return;
     }
     if !is_swift_allocated_object(obj as *const c_void) {
+        gone(obj, "let go of");
         return;
     }
     if release_strong_inline(obj, n as u64) {

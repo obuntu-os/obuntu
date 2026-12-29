@@ -486,7 +486,7 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
     let ns_view = objc_getClass(b"NSView\0".as_ptr() as *const c_char);
     let ns_control = objc_getClass(b"NSControl\0".as_ptr() as *const c_char);
     let ns_vc = objc_getClass(b"NSViewController\0".as_ptr() as *const c_char);
-    let extra_specs: [(&str, *const ObjcClass); 19] = [
+    let extra_specs: [(&str, *const ObjcClass); 18] = [
         ("NSColorSpace", ns_obj),
         ("NSColorSampler", ns_obj),
         ("NSTextInputContext", ns_obj),
@@ -498,7 +498,6 @@ pub fn register_constant_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("NSTextFinder", ns_obj),
         ("NSColorList", ns_obj),
         ("NSUserUnixTask", ns_obj),
-        ("NSFileAccessIntent", ns_obj),
         ("NSScriptCommand", ns_obj),
         ("NSScriptObjectSpecifier", ns_obj),
         ("NSTouchBar", ns_obj),
