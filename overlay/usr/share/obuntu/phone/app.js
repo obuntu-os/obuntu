@@ -25,6 +25,63 @@
   function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
   function btn(text, cls, fn) { const b = el('button', text, cls); b.type = 'button'; b.addEventListener('click', fn); return b; }
 
+  const webauthnOk = () => typeof PublicKeyCredential !== 'undefined' && navigator.credentials && typeof navigator.credentials.get === 'function';
+
+  async function registerBiometric() {
+    if (!webauthnOk()) throw new Error('This browser does not support WebAuthn biometrics here.');
+    const r = await call('POST', '/api/webauthn/register/begin', {});
+    if (r.status !== 200) throw new Error((r.data && r.data.error) || 'Could not start biometric setup.');
+    const opt = r.data;
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: C.unb64u(opt.challenge),
+        rp: { id: opt.rp_id, name: opt.rp_name || 'Obuntu' },
+        user: { id: C.unb64u(opt.user_id), name: opt.user_name || dev.name, displayName: opt.user_name || dev.name },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+        timeout: 60000,
+        attestation: 'none',
+      },
+    });
+    if (!cred || !cred.response) throw new Error('Biometric setup cancelled.');
+    const resp = cred.response;
+    const authData = typeof resp.getAuthenticatorData === 'function' ? new Uint8Array(resp.getAuthenticatorData()) : null;
+    const spki = typeof resp.getPublicKey === 'function' && resp.getPublicKey() ? new Uint8Array(resp.getPublicKey()) : null;
+    if (!authData) throw new Error('Browser did not return authenticator data.');
+    const fin = await call('POST', '/api/webauthn/register/finish', {
+      cred_id: C.b64u(new Uint8Array(cred.rawId)),
+      client_data: C.b64u(new Uint8Array(resp.clientDataJSON)),
+      auth_data: C.b64u(authData),
+      spki: spki ? C.b64u(spki) : '',
+    });
+    if (fin.status !== 200) throw new Error((fin.data && fin.data.error) || 'Could not verify biometric setup.');
+    return fin.data;
+  }
+
+  async function getBiometricAssertion(cardId) {
+    if (!webauthnOk()) throw new Error('Biometric check is required but unavailable in this browser.');
+    const r = await call('POST', '/api/webauthn/challenge', { id: cardId });
+    if (r.status !== 200) throw new Error((r.data && r.data.error) || 'Could not start biometric check.');
+    const opt = r.data;
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: C.unb64u(opt.challenge),
+        rpId: opt.rp_id,
+        allowCredentials: [{ type: 'public-key', id: C.unb64u(opt.cred_id) }],
+        userVerification: 'required',
+        timeout: 45000,
+      },
+    });
+    if (!assertion || !assertion.response) throw new Error('Biometric check cancelled.');
+    const resp = assertion.response;
+    return {
+      cred_id: C.b64u(new Uint8Array(assertion.rawId)),
+      client_data: C.b64u(new Uint8Array(resp.clientDataJSON)),
+      auth_data: C.b64u(new Uint8Array(resp.authenticatorData)),
+      sig: C.b64u(new Uint8Array(resp.signature)),
+    };
+  }
+
   function renderCard(c) {
     const box = $('cardBox');
     if (!c) { box.replaceChildren(); shownCard = ''; return; }
@@ -59,10 +116,18 @@
         card.append(el('label', 'Password for ' + (c.account || 'your account')));
         const pw = el('input'); pw.type = 'password'; pw.autocomplete = 'off'; pw.setAttribute('autocapitalize', 'off'); pw.setAttribute('spellcheck', 'false');
         card.append(pw);
-        oprimary = btn('Authenticate', 'primary', () => {
+        const needBio = !!(c.webauthn_required || (c.webauthn_registered && webauthnOk()));
+        if (c.webauthn_required && !c.webauthn_registered) {
+          card.append(el('p', 'Biometric check is required before sending passwords. Open "This phone" below and tap Enable biometric check first.', 'err'));
+        }
+        oprimary = btn(needBio ? 'Verify & Authenticate' : 'Authenticate', 'primary', () => {
           const v = pw.value; if (!v) return;
           pw.value = '';
-          send(async () => call('POST', '/api/password', { id: c.id, seen: c.seen, ct: C.b64u(await C.encryptPassword(C.unb64u(dev.encPub), v, c.id)) }));
+          send(async () => {
+            const payload = { id: c.id, seen: c.seen, ct: C.b64u(await C.encryptPassword(C.unb64u(dev.encPub), v, c.id)) };
+            if (needBio) payload.webauthn = await getBiometricAssertion(c.id);
+            return call('POST', '/api/password', payload);
+          });
         });
         orow.append(oprimary, btn('Cancel', '', answer('deny')));
         card.append(el('p', 'Encrypted on this phone for your computer only. Never stored here. The screen of the computer is not unlocked by this.', 'reason'));
@@ -157,6 +222,18 @@
     }
     if (!dev) { show('lost'); conn('not paired'); return; }
     show('home'); $('whoami').textContent = 'Paired as "' + dev.name + '".';
+    const bioBtn = $('bioBtn'), bioStatus = $('bioStatus'), bioErr = $('bioErr');
+    if (bioBtn) {
+      if (!webauthnOk()) { bioBtn.hidden = true; if (bioStatus) bioStatus.textContent = 'Biometric WebAuthn check is unavailable in this browser.'; }
+      else {
+        bioBtn.onclick = async () => {
+          bioBtn.disabled = true; if (bioErr) bioErr.textContent = '';
+          try { await registerBiometric(); if (bioStatus) bioStatus.textContent = 'Biometric check enabled on this phone.'; }
+          catch (e) { if (bioErr) bioErr.textContent = e.message || 'Biometric setup failed.'; }
+          bioBtn.disabled = false;
+        };
+      }
+    }
     $('unpairBtn').onclick = async () => { try { await call('POST', '/api/unpair', {}); } catch (e) { /* ignore */ } await forget(); dev = null; client.st.dev = null; client.st.session = null; show('lost'); conn('unpaired', 'bad'); };
     poll(true);
     setInterval(() => { if (!document.hidden) poll(false); }, 2000);

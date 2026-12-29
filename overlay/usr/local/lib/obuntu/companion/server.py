@@ -36,7 +36,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-from . import cards, core
+from . import cards, core, webauthn
 from . import insight as insight_mod
 
 STATIC = {
@@ -220,8 +220,9 @@ class App:
         self.sse_poll_interval = sse_poll_interval
         self.sse_notify_interval = sse_notify_interval
         self.events = EventHub()
+        self.webauthn_challenges = webauthn.ChallengeStore(mono)
         self.bus = bus or cards.PermissionBus(gate=bus_gate or self._bus_gate, clock=clock, mono=mono, notifier=getattr(self.desk, "_notify", None),
-                                              audit=getattr(self.desk, "_audit", None))
+                                              audit=getattr(self.desk, "_audit", None), min_pair_age=self._min_pair_age_hours)
         self._wrap_bus_events(self.bus)
         self.insight = insight or insight_mod.Insight(notes=self.desk.notifications, wake=self.events.wake)
         self._gate: tuple[float, bool, str] = (0.0, False, "")
@@ -245,6 +246,30 @@ class App:
             return bool(self.kem_pub) and core.require_pq(self.prefs_fn())
         except Exception:
             return False
+
+    def _min_pair_age_hours(self) -> int:
+        try:
+            return core.effective_min_pair_age_hours(self.prefs_fn())
+        except Exception:
+            return 0
+
+    def _require_webauthn_uv(self) -> bool:
+        try:
+            return core.require_webauthn_uv(self.prefs_fn())
+        except Exception:
+            return False
+
+    def _dev_polkit_eligible(self, dev: dict[str, Any]) -> tuple[bool, int]:
+        return core.device_polkit_eligible(dev, min_age_hours=self._min_pair_age_hours(), now=self.now())
+
+    def _card_for_device(self, dev: dict[str, Any]) -> dict[str, Any] | None:
+        card = self.bus.public(dev)
+        if card is not None:
+            if card.get("kind") == "system-auth":
+                card["webauthn_required"] = self._require_webauthn_uv()
+                card["webauthn_registered"] = bool(isinstance(dev.get("webauthn"), dict) and dev["webauthn"].get("cred_id"))
+            return card
+        return self.desk.public(self.desk.pending())
 
     def _wrap_bus_events(self, bus: cards.PermissionBus) -> None:
         for meth_name in ("post", "withdraw", "verdict", "answer", "password"):
@@ -299,6 +324,18 @@ class App:
         locked = bool(self.locked_fn())
         allow_locked = bool(self.prefs_fn().get("allow_while_locked", True))
         dev_polkit = bool(dev.get("allow_polkit"))
+        min_pair_h = self._min_pair_age_hours()
+        dev_eligible, wait_s = self._dev_polkit_eligible(dev)
+        webauthn_req = self._require_webauthn_uv()
+        webauthn_reg = bool(isinstance(dev.get("webauthn"), dict) and dev["webauthn"].get("cred_id"))
+        if dev_eligible and prompts_ok:
+            reason = ""
+        elif not dev_polkit:
+            reason = "Root & permission prompts are off for this phone."
+        elif wait_s > 0:
+            reason = f"This phone must be paired for {min_pair_h} hours before approving root prompts ({core.format_wait(wait_s)} remaining)."
+        else:
+            reason = prompts_why
         return {
             "protocol_version": 1,
             "device_id": dev["id"],
@@ -321,12 +358,17 @@ class App:
             "security_path": "/api/security",
             "ask_path": "/api/ask",
             "polkit_device_enabled": dev_polkit,
-            "polkit_enabled": bool(dev_polkit and prompts_ok),
+            "polkit_eligible": dev_eligible,
+            "polkit_wait_seconds": wait_s,
+            "polkit_min_pair_hours": min_pair_h,
+            "webauthn_uv_required": webauthn_req,
+            "webauthn_registered": webauthn_reg,
+            "polkit_enabled": bool(dev_eligible and prompts_ok),
             "polkit_allowed": bool(pol_ok),
             "screen_locked": locked,
             "allow_while_locked": allow_locked,
-            "prompts_active": bool(dev_polkit and prompts_ok),
-            "prompts_reason": "" if (dev_polkit and prompts_ok) else (prompts_why if not prompts_ok else "Root & permission prompts are off for this phone."),
+            "prompts_active": bool(dev_eligible and prompts_ok),
+            "prompts_reason": reason,
         }
 
     # ---- gates
@@ -340,7 +382,12 @@ class App:
         return self._gate[1], self._gate[2]
 
     def _bus_gate(self) -> tuple[bool, str]:
-        return core.phone_prompts_gate(self.devices.list(), bool(self.config().get("enabled")), policy=self.policy_fn)
+        return core.phone_prompts_gate(
+            self.devices.list(), bool(self.config().get("enabled")),
+            policy=self.policy_fn, polkit_policy=self.polkit_policy_fn,
+            locked=self.locked_fn, prefs=self.prefs_fn(),
+            now=self.now(), min_age_hours=self._min_pair_age_hours(),
+        )
 
     def _signed(self, status: int, obj: Any, nonce: str) -> tuple[int, dict[str, str], bytes]:
         st, h, b = _json(status, obj)
@@ -491,7 +538,7 @@ class App:
         except ValueError:
             return S(400, {"error": "bad request"})
         if method == "GET" and path == "/api/cards":
-            return S(200, {"card": self.bus.public(dev) or self.desk.public(self.desk.pending())})
+            return S(200, {"card": self._card_for_device(dev)})
         if method == "GET" and path == "/api/native-info":
             return S(200, self._native_info(dev))
         if method == "GET" and path == "/api/events":
@@ -506,25 +553,72 @@ class App:
             }
             chunks = [format_sse("hello", {
                 "protocol_version": 1, "device": dev["id"], "name": dev["name"],
-                "polkit": bool(dev.get("allow_polkit")), "locked": bool(self.locked_fn()),
+                "polkit": self._dev_polkit_eligible(dev)[0], "locked": bool(self.locked_fn()),
                 "ts": round(self.now(), 3),
             }, 1)]
-            card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+            card = self._card_for_device(dev)
             if card is not None:
                 chunks.append(format_sse("card", {"card": card}, 2))
             return 200, hdrs, b"".join(chunks)
         if method == "GET" and path == "/api/notifications":
             return S(200, {"items": self.desk.notifications()})
         if method == "GET" and path == "/api/security":
-            return S(200, {**self.insight.security(), "can_fix": bool(dev.get("allow_polkit"))})
+            return S(200, {**self.insight.security(), "can_fix": self._dev_polkit_eligible(dev)[0]})
         if method == "GET" and path == "/api/ask":
             return S(200, {"answers": self.insight.answers(dev["id"])})
+        if method == "POST" and path in ("/api/webauthn/register/begin", "/api/webauthn/register/finish", "/api/webauthn/challenge"):
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            try:
+                rp_id, origin = webauthn.extract_rp_and_origin(headers)
+            except webauthn.WebAuthnError as exc:
+                return S(400, {"error": str(exc)})
+            if path == "/api/webauthn/register/begin":
+                chal = self.webauthn_challenges.issue(dev["id"], "register", rp_id=rp_id, origin=origin)
+                return S(200, {
+                    "challenge": core.b64u(chal),
+                    "rp_id": rp_id,
+                    "rp_name": "Obuntu",
+                    "user_id": core.b64u(dev["id"].encode("utf-8")),
+                    "user_name": dev["name"],
+                })
+            if path == "/api/webauthn/register/finish":
+                pending = self.webauthn_challenges.consume(dev["id"], "register")
+                if not pending:
+                    return S(403, {"error": "Biometric registration expired. Start again."})
+                try:
+                    rec = webauthn.verify_registration(
+                        cred_id_b64=str(req.get("cred_id", "")),
+                        client_data_b64=str(req.get("client_data", "")),
+                        auth_data_b64=str(req.get("auth_data", "")),
+                        spki_b64=str(req.get("spki", "")),
+                        expected_challenge=pending["challenge"],
+                        expected_rp_id=pending["rp_id"],
+                        expected_origin=pending["origin"],
+                    )
+                except webauthn.WebAuthnError as exc:
+                    return S(400, {"error": str(exc)})
+                self.devices.set_webauthn(dev["id"], rec, now=self.now())
+                return S(200, {"ok": True, "cred_id": rec["cred_id"], "rp_id": rec["rp_id"]})
+            # /api/webauthn/challenge
+            cred = dev.get("webauthn")
+            if not isinstance(cred, dict) or not cred.get("cred_id"):
+                return S(409, {"error": "No biometric credential registered on this phone."})
+            cid = str(req.get("id", ""))
+            live_card = self.bus.public(dev)
+            if not cid or not live_card or live_card.get("id") != cid or live_card.get("kind") != "system-auth":
+                return S(409, {"error": "That prompt is no longer waiting."})
+            chal = self.webauthn_challenges.issue(dev["id"], "assert", card_id=cid, rp_id=rp_id, origin=origin)
+            return S(200, {"challenge": core.b64u(chal), "rp_id": rp_id, "cred_id": cred["cred_id"]})
         if method == "POST" and path in ("/api/security/fix", "/api/ask"):
             if not self.asks.allow(dev["id"]):
                 return S(429, {"error": "slow down"})
             if path == "/api/ask":
                 return S(*(self.insight.ask_send(str(req["ask"]), dev["id"]) if "ask" in req else self.insight.ask_preview(req, dev["id"])))
-            if not dev.get("allow_polkit"):       # the same switch that lets this phone see administrator cards
+            dev_ok, wait_s = self._dev_polkit_eligible(dev)
+            if not dev_ok:       # the same switch + cooling-off rule that lets this phone see administrator cards
+                if wait_s > 0:
+                    return S(403, {"error": f"This phone must be paired for {self._min_pair_age_hours()} hours first ({core.format_wait(wait_s)} remaining)."})
                 return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
             return S(*self.insight.fix(str(req.get("id", ""))))
         if method == "POST" and path == "/api/unpair":
@@ -543,6 +637,31 @@ class App:
                     self.events.wake()
                 return S(st, out)
             if on_bus:       # the phone's ciphertext goes to the requester that holds the key; this server never opens it
+                need_uv = self._require_webauthn_uv()
+                uv_payload = req.get("webauthn")
+                if need_uv or uv_payload is not None:
+                    cred = dev.get("webauthn")
+                    if not isinstance(cred, dict) or not cred.get("cred_id"):
+                        return S(428, {"error": "Biometric verification is required on this phone. Set it up in This phone first."})
+                    if not isinstance(uv_payload, dict):
+                        return S(428, {"error": "Biometric verification is required before sending this password."})
+                    pending = self.webauthn_challenges.consume(dev["id"], "assert", card_id=cid)
+                    if not pending:
+                        return S(403, {"error": "Biometric check expired. Try again."})
+                    try:
+                        new_count = webauthn.verify_assertion(
+                            cred=cred,
+                            cred_id_b64=str(uv_payload.get("cred_id", "")),
+                            client_data_b64=str(uv_payload.get("client_data", "")),
+                            auth_data_b64=str(uv_payload.get("auth_data", "")),
+                            sig_b64=str(uv_payload.get("sig", "")),
+                            expected_challenge=pending["challenge"],
+                            expected_rp_id=pending["rp_id"],
+                            expected_origin=pending["origin"],
+                        )
+                    except webauthn.WebAuthnError as exc:
+                        return S(403, {"error": str(exc)})
+                    self.devices.update_webauthn_count(dev["id"], new_count)
                 return S(*self.bus.password(cid, str(req.get("seen", "")), str(req.get("ct", "")), dev))
             try:
                 blob = core.unb64u(req.get("ct", ""))
@@ -610,7 +729,7 @@ class App:
                 "protocol_version": 1,
                 "device": dev["id"],
                 "name": dev["name"],
-                "polkit": bool(dev.get("allow_polkit")),
+                "polkit": self._dev_polkit_eligible(dev)[0],
                 "locked": bool(self.locked_fn()),
                 "ts": round(self.now(), 3),
             }, frame_id)
@@ -625,7 +744,7 @@ class App:
                         yield format_sse("cleared", {"id": last_card_key[0], "reason": "off" if not ok else "revoked"}, frame_id)
                     break
                 seq = self.events.seq
-                card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+                card = self._card_for_device(dev)
                 if card is not None:
                     key = (str(card.get("id", "")), str(card.get("seen", "")))
                     if key != last_card_key:
