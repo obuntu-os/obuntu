@@ -44,7 +44,8 @@ SECTION_NAMES = {"lock": "Lock", "screen": "Screen", "usb": "USB", "firewall": "
                  "voice": "Voice", "flatpak": "Flatpak", "snap": "Snap", "browser": "Browser",
                  "permissions": "Permissions", "wifi_8021x": "Wifi8021x", "laps": "LAPS"}
 # Sections the shipped ADMX template exposes (the others stay in the signed-bundle workflow).
-ADMX_SECTIONS = ("lock", "screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser", "wifi_8021x", "laps")
+ADMX_SECTIONS = ("lock", "screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser",
+                 "permissions", "wifi_8021x", "laps")
 
 NS = "http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"
 ADMX_NAMESPACE = "Obuntu.Policies"
@@ -318,6 +319,13 @@ TEXT = {
     ("browser", "block_other_extensions"): ("Block other browser extensions", "Block every extension that is not in an allow list."),
     ("browser", "chromium_policies"): ("Extra Chromium policies (JSON)", "A JSON object of Chromium enterprise policies."),
     ("browser", "firefox_policies"): ("Extra Firefox policies (JSON)", "A JSON object of Firefox enterprise policies."),
+    ("permissions", "groups"): ("Role group names (JSON)", "JSON object mapping roles (admin, helpdesk, user) to directory group names, for example {\"admin\":\"Obuntu Admins\",\"helpdesk\":\"Obuntu Helpdesk\"}."),
+    ("permissions", "members"): ("Named role members (JSON)", "JSON object mapping admin and helpdesk to local user names, for example {\"admin\":[\"alice\"],\"helpdesk\":[\"hank\"]}."),
+    ("permissions", "roles"): ("Per-role capabilities (JSON)", "JSON object setting capabilities and sudo level (full, approved, none) per role, for example {\"helpdesk\":{\"printers\":true,\"ai_computer_use\":false},\"user\":{\"camera\":false,\"usb_storage\":false}}."),
+    ("permissions", "helpdesk_actions"): ("Approved helpdesk sudo actions", "Exact privileged action groups allowed for the helpdesk role (diagnostics, updates, network, printers, directory, policy, reboot). One per line."),
+    ("permissions", "ssh_login_groups"): ("SSH sign-in groups", "Directory or local groups permitted to sign in over SSH (sshd AllowGroups). One per line."),
+    ("permissions", "rdp_login_groups"): ("Remote-desktop sign-in groups", "Directory or local groups permitted to sign in over remote desktop (PAM obuntu-rdp-access). One per line."),
+    ("permissions", "ssh_keep_local_admins"): ("Keep local sudo group in SSH AllowGroups", "Keep the local sudo group in sshd AllowGroups so an incorrect directory group name cannot lock administrators out."),
     ("wifi_8021x", "ssid"): ("Wi-Fi network name (SSID)", "The WPA-Enterprise network to configure. Passwords are never part of a policy."),
     ("wifi_8021x", "eap"): ("Wi-Fi EAP method", "Outer authentication method."),
     ("wifi_8021x", "phase2"): ("Wi-Fi inner authentication", "Inner (phase 2) authentication method."),
@@ -335,6 +343,7 @@ TEXT = {
 }
 SECTION_TITLES = {"lock": "Locked settings", "screen": "Screen", "usb": "USB", "firewall": "Firewall", "ai": "AI",
                   "voice": "Voice", "flatpak": "Flatpak", "snap": "Snap", "browser": "Browser",
+                  "permissions": "Roles and permissions",
                   "wifi_8021x": "Enterprise Wi-Fi (802.1X)", "laps": "Local admin password (LAPS)"}
 ENUM_LABELS = {"allow": "Allow", "audit": "Audit only", "block": "Block", "deny": "Deny", "reject": "Reject",
                "local": "Local only", "hybrid": "Hybrid", "cloud": "Cloud", "peap": "PEAP", "ttls": "TTLS",
