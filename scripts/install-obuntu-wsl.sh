@@ -5,7 +5,7 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://osmund.uk}"
 OBUNTU_REPO_TARBALL="${OBUNTU_REPO_TARBALL:-https://github.com/obuntu-os/obuntu/archive/refs/heads/master.tar.gz}"
 TARGET_USER="${1:-obuntu}"
 

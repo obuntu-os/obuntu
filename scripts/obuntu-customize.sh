@@ -12,7 +12,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/obuntu-os/obuntu/master/scripts/obuntu-customize.sh | sudo bash -s -- --defaults
 set -euo pipefail
 
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://osmund.uk}"
 LOCAL_REPO=""
 AUTO_DEFAULTS=0
 while [[ $# -gt 0 ]]; do

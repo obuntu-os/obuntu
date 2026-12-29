@@ -20,6 +20,8 @@ Unattended-Upgrade::Origins-Pattern {
     "site=packages.microsoft.com";
     "site=downloads.1password.com";
     "site=aquasecurity.github.io";
+    "site=osmund.uk";
+    "site=osmund.dev";
     "site=obuntu.dev";
     "site=apt.ladybird.org";
 };

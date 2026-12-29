@@ -6,7 +6,7 @@
 # (Not needed, and refused, when Ubuntu Pro's esm-apps is enabled.)
 Enabled: no
 Types: deb
-URIs: https://obuntu.dev
+URIs: https://osmund.uk
 Suites: resolute-security-backports
 Components: main
 Signed-By: /etc/apt/keyrings/obuntu-archive-keyring.gpg

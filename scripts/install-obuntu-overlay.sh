@@ -130,7 +130,7 @@ OVERLAY_SRC="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/overlay}"
 LOCAL_REPO="${2:-}"
 # Optional: signed APT pool of the official Ubuntu debs above, shipped on the ISO (/obuntu-offline)
 OFFLINE_POOL="${3:-}"
-UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://obuntu.dev}"
+UPSTREAM_APT_URI="${OBUNTU_APT_URI:-https://osmund.uk}"
 
 # Which Obuntu: "desktop" (default) or "server" (the same system without a desktop). The ISO's installer
 # writes /etc/obuntu/edition; other Obuntu tools read it later.
