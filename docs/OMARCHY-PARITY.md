@@ -50,7 +50,7 @@ The Status column is generated from [`feature-status.json`](feature-status.json)
 | Tailscale and file sharing | Tailscale, built-in `flea.tailscale` (Taildrop), `flea.localsend`, QR code sharing, and SMB / SFTP / SSH in Flea | <!--fs:share-taildrop-->Tested |
 | LocalSend-style LAN sharing | Built-in `flea.localsend` in Flea (`obuntu-flea`), alongside `flea.tailscale` (Taildrop), QR code sharing, and SMB / SFTP | <!--fs:thunar-remote-->Tested |
 | SSH key to GitHub | Put your SSH key on GitHub | <!--fs:ssh-github-->Tested |
-| Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | Not tracked as a feature: treat as Experimental |
+| Fingerprint and FIDO2 sign-in | Menu entries under Privacy & security › Sign-in methods | <!--fs:fingerprint-fido2-->Experimental |
 | Full-disk encryption | LUKS2 on LVM at install | <!--fs:disk-encryption-->Tested |
 | Lock before sleep | Lock before sleep | <!--fs:lock-before-sleep-->Tested |
 | Keyring and PIN prompts that don't get lost | Keyring and PIN prompts float centred and keep focus | <!--fs:keyring-prompts-->Tested |
