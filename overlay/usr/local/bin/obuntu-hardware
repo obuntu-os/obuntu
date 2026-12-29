@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-status}" in
+  check)   # what works on this computer, in a window; --text or --json to print it
+    shift
+    lib="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/obuntu" && pwd)"
+    exec python3 "${lib}/system/hwcheck.py" "$@"
+    ;;
   gpu)
     echo "=== GPU & Acceleration Status ==="
     lspci | grep -iE 'vga|3d|display' || true

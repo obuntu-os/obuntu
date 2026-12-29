@@ -12,6 +12,8 @@ import obuntu_testenv  # noqa: E402,F401
 
 import importlib.machinery
 import importlib.util
+import re
+import json
 import os
 import subprocess
 import tempfile
@@ -33,6 +35,49 @@ def load(script: str):
 
 def note(i: int, summary: str) -> dict:
     return {"id": i, "app": "Demo", "icon": "", "summary": summary, "body": "", "urgency": 1, "desktop_entry": ""}
+
+
+class ThemeFromGit(unittest.TestCase):
+    """Themes people share keep the terminal's colours in a flat colors.toml (no [colors] table)."""
+    FLAT = ('accent = "#6E6A58"\nforeground = "#ebdbb2"\nbackground = "#0D0D0D"\n'
+            + "".join(f'color{i} = "#{i:02x}{i:02x}{i + 16:02x}"\n' for i in range(16)))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ts = load("obuntu-theme-set")
+        self.ts.USER_THEMES_DIR = Path(self.tmp.name) / "themes"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self, colors: str, images: tuple[str, ...] = ()) -> Path:
+        def clone(cmd, **_kw):
+            repo = Path(cmd[-1])
+            (repo / "backgrounds").mkdir(parents=True)
+            (repo / "colors.toml").write_text(colors)
+            (repo / "hyprland.conf").write_text("exec = evil")
+            for n in images:
+                (repo / "backgrounds" / n).write_bytes(n.encode())
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with unittest.mock.patch.object(self.ts.subprocess, "run", side_effect=clone):
+            return self.ts.USER_THEMES_DIR / self.ts.install_theme("https://github.com/a/omarchy-black-gold-theme")
+
+    def test_flat_terminal_colours_become_a_theme(self):
+        d = self.install(self.FLAT, ("b.png", "a.png"))
+        self.assertEqual(d.name, "black-gold")
+        c = self.ts.validate_colors(d / "colors.toml")
+        self.assertEqual(sorted(c), sorted(self.ts.REQUIRED_COLORS))
+        self.assertEqual((c["bg"], c["fg"], c["accent"], c["red"], c["cyan"], c["muted"]),
+                         ("#0d0d0d", "#ebdbb2", "#6e6a58", "#010111", "#060616", "#080818"))
+        self.assertIn('appearance = "dark"', (d / "theme.toml").read_text())
+        self.assertEqual((d / "wallpaper.png").read_bytes(), b"a.png")      # the first background
+        self.assertFalse((d / "hyprland.conf").exists())
+
+    def test_a_file_without_enough_colours_is_refused(self):
+        with self.assertRaises(self.ts.ThemeError):
+            self.install('background = "#000000"\nforeground = "#ffffff"\n')
+        with self.assertRaises(self.ts.ThemeError):
+            self.install(self.FLAT.replace('color1 = "#010111"', 'color1 = "rgb(1,1,1)"'))
 
 
 class NotifyHistory(unittest.TestCase):
@@ -209,6 +254,80 @@ class ThemeModeSwitch(unittest.TestCase):
         self.ts.STATE_DIR.mkdir(parents=True)
         self.ts.CUR_FILE.write_text("catppuccin\n")
         self.assertEqual(self.mode("light"), "catppuccin-latte")
+
+
+class GlassThemes(unittest.TestCase):
+    """A [glass] table makes surfaces see-through; without one nothing may change."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.ts = load("obuntu-theme-set")
+
+    def apply(self, theme, **env):
+        e = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "OBUNTU_TESTING": "1", "PYTHONDONTWRITEBYTECODE": "1",
+             "OBUNTU_POWER_PROFILE": "balanced",
+             "OBUNTU_THEMES_DIR": str(BIN.parents[1] / "share/obuntu/themes"), **env}
+        subprocess.run([_sys.executable, str(BIN / "obuntu-theme-set"), theme, "--no-reload"], env=e, check=True, capture_output=True)
+        cfg = self.home / ".config/obuntu"
+        return json.loads((cfg / "current/shell.json").read_text()), (cfg / "corners.conf").read_text(), cfg / "current"
+
+    def test_plain_themes_have_no_glass(self):
+        self.apply("liquid-glass")                        # leftovers of a glass theme must go too
+        shell, corners, cur = self.apply("tokyo-night")
+        self.assertNotIn("glass", shell)
+        self.assertNotIn("blur", corners)
+        self.assertNotIn("alpha=", (cur / "foot-colors.ini").read_text())
+        self.assertNotIn("background-opacity", (cur / "ghostty.conf").read_text())
+        self.assertNotIn("background {", (cur / "hyprlock-colors.conf").read_text())
+        self.assertNotIn("[urgency", (cur / "mako-colors").read_text())
+        self.assertFalse((cur / "lock.jpg").exists())
+
+    def test_glass_reaches_every_part(self):
+        for theme in ("liquid-glass", "liquid-glass-light"):
+            shell, corners, cur = self.apply(theme)
+            self.assertEqual(set(shell["glass"]), set(self.ts.GLASS_KEYS))
+            for part in ("blur {", "shadow {", "layerrule {", "ignore_alpha", "col.active_border"):
+                self.assertIn(part, corners)
+            self.assertEqual(corners.count("{"), corners.count("}"))
+            self.assertRegex((cur / "foot-colors.ini").read_text(), r"(?m)^alpha=0\.\d+$")
+            self.assertIn("background-opacity", (cur / "ghostty.conf").read_text())
+            self.assertIn("border-radius=18", (cur / "mako-colors").read_text())
+            self.assertIn("lock.jpg", (cur / "hyprlock-colors.conf").read_text())
+
+    def test_solid_in_power_saver_and_with_reduced_transparency(self):
+        shell, corners, _ = self.apply("liquid-glass", OBUNTU_POWER_PROFILE="power-saver")
+        self.assertNotIn("glass", shell)
+        self.assertNotIn("blur", corners)
+        self.assertIn("glass", self.apply("--apply-glass")[0])           # the shell's call when Power saver ends
+        shown = self.home / ".config/obuntu/current/shell.json"
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass")
+        self.assertEqual(shown.stat().st_mtime_ns, before)               # already right: nothing rewritten
+        self.assertNotIn("glass", self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")[0])
+        self.apply("tokyo-night")
+        before = shown.stat().st_mtime_ns
+        self.apply("--apply-glass", OBUNTU_POWER_PROFILE="power-saver")
+        self.assertEqual(shown.stat().st_mtime_ns, before)
+        (self.home / ".config/obuntu/appearance.json").write_text('{"reduce_transparency": true}')
+        self.assertNotIn("glass", self.apply("liquid-glass")[0])
+
+    def test_values_are_kept_in_range(self):
+        clean = self.ts.clean_glass({"panel_opacity": 0.0, "blur_passes": 99, "radius": "x", "edge": True, "exec": "evil"})
+        self.assertEqual(clean["panel_opacity"], 0.5)
+        self.assertEqual(clean["blur_passes"], 4)
+        self.assertEqual(clean["radius"], 22)
+        self.assertEqual(clean["edge"], 0.55)
+        self.assertNotIn("exec", clean)
+        self.assertIsNone(self.ts.clean_glass(None))
+        self.assertIsNone(self.ts.clean_glass("yes"))
+
+    def test_every_glass_layer_is_a_real_surface(self):
+        used = set(re.findall(r'WlrLayershell\.namespace: "([\w-]+)"', "".join(p.read_text() for p in QS.rglob("*.qml"))))
+        for ns in used - {"obuntu-panel-backdrop", "obuntu-computer-hud", "obuntu-screensaver", "obuntu-dock-keys",
+                          "obuntu-snap-preview", "obuntu-voice-corner", "obuntu-capture-picker", "obuntu-dock", "obuntu-hotcorner-"}:
+            self.assertRegex(ns, f"^({self.ts.GLASS_LAYERS})$")
 
 
 class ShowDesktop(unittest.TestCase):
@@ -426,6 +545,16 @@ class AppSourceAndUninstall(unittest.TestCase):
         self.assertTrue(i["removable"])
         self.assertTrue(i["needs_root"])
         self.assertIn("apt package zathura", i["what"])
+
+    def test_a_terminal_app_you_added_can_be_removed(self):
+        """obuntu-tui's launchers start with obuntu-, and were refused as "part of Obuntu itself"."""
+        apps = self.app.DATA_HOME / "applications"
+        self.desktop("obuntu-tui-disk", "X-Obuntu-TUI=true\n", where=apps)
+        i = self.app.info("obuntu-tui-disk")
+        self.assertEqual((i["source"], i["package"], i["removable"], i["needs_root"]), ("tui", "disk", True, False))
+        self.assertEqual(self.app.uninstall_cmd({"source": "tui", "package": "disk"}, apps)[0], ["obuntu-tui", "remove", "disk"])
+        self.desktop("obuntu-tui-fake", where=self.sysapps)
+        self.assertFalse(self.app.info("obuntu-tui-fake")["removable"])
 
     def test_other_sources_map_to_their_installer(self):
         snaps = self.root / "snapd"

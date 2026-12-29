@@ -74,6 +74,10 @@ BWRAP_ARGS=(
 
 if [[ "$OFFLINE" -eq 1 ]]; then
   BWRAP_ARGS+=(--unshare-net --setenv OBUNTU_SANDBOX_OFFLINE "1")
+else
+  # /etc/resolv.conf points into /run (systemd-resolved), which is empty in here: without this file no name resolves
+  RESOLV="$(readlink -f /etc/resolv.conf || true)"
+  [[ "$RESOLV" == /run/* && -f "$RESOLV" ]] && BWRAP_ARGS+=(--ro-bind "$RESOLV" "$RESOLV")
 fi
 
 exec bwrap "${BWRAP_ARGS[@]}" "$@"

@@ -1,0 +1,22 @@
+name: Hardware report
+description: Tell others how well Obuntu runs on your computer
+title: "Hardware: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The easiest way: on Obuntu, press Super+Space, open **Check my hardware** and choose **Share it**. That fills in this form for you.
+        The report holds the make, model and parts, and whether they work. Please don't add serial numbers.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Made by the check. Leave it as it is.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: What doesn't work well, or what you did to make it work.

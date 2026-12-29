@@ -348,10 +348,11 @@ PanelWindow {
         width: Math.min(720, vpp.width - 40)
         height: Math.min(vpp.height - 80, 640)
         anchors.centerIn: parent
-        radius: Theme.radiusLg
-        color: Theme.c.bg
-        border.color: Theme.c.border
+        radius: Theme.panelRadius(Theme.radiusLg)
+        color: Theme.panelBg
+        border.color: Theme.panelBorder
         border.width: 1
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent }
         Accessible.role: Accessible.Dialog
         Accessible.name: "Voices"

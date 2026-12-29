@@ -592,6 +592,8 @@ def main() -> int:
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--json", action="store_true")
+    s = sub.add_parser("unload", help="Unload local voice cleanup/assistant LLMs immediately to free GPU VRAM")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("always-on")
     s.add_argument("state", nargs="?", default="status", choices=("on", "off", "toggle", "status"))
     for name in ("route", "test-file"):
@@ -655,6 +657,13 @@ def main() -> int:
         return 0
     if cmd == "status":
         return cmd_status(args)
+    if cmd == "unload":
+        from voice import engine as ve
+        daemon_reply = ve.daemon_send("unload")
+        orphans = ve.unload_all_tracked()
+        msg = daemon_reply or (f"unloaded ({orphans})" if orphans else "already idle")
+        return out({"ok": True, "daemon": daemon_reply or "not running", "tracked_stopped": orphans, "message": msg},
+                   args.json, msg)
     if cmd in ("key-down", "key-up"):
         return cmd_key(args, cmd == "key-down")
     if cmd == "history":

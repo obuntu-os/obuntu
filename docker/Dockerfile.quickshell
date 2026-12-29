@@ -91,7 +91,7 @@ Section: x11
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Obuntu Maintainers <security@obuntu.local>
-Depends: ${SHLIBS}, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, libqt6svg6, qt6-wayland
+Depends: ${SHLIBS}, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, libqt6svg6, qt6-svg-plugins, qt6-wayland
 Description: QtQuick-based Wayland desktop shell toolkit (Obuntu Ubuntu 26.04 LTS build)
  Quickshell is a flexible QtQuick-based toolkit for building Wayland desktop
  shells, bars, menus, notifications, OSDs, and lock screens.

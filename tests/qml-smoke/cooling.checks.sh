@@ -11,6 +11,7 @@ expect "a plain one-line explanation of the current mode" grep -q 'Fans work ear
 expect "CPU and skin temperature and both fan speeds are shown" bash -c 'grep -q "CPU 61 °C" <<<"$0" && grep -q "Skin 38 °C" <<<"$0" && grep -q "Fan 1 2415 rpm" <<<"$0" && grep -q "Fan 2 26" <<<"$0"' "$d"
 expect "CPU boost cap is hidden when uncapped (100%)" bash -c '! grep -q "CPU boost" <<<"$0"' "$d"
 expect "no restart note when nothing is pending" bash -c '! grep -q "Restart to fully apply" <<<"$0"' "$d"
+expect "the 90 °C limit and the separate power mode are explained" bash -c 'grep -q "never gets hotter than 90 °C, in any mode. The power mode above doesn" <<<"$0"' "$d"
 for l in Light Normal Full; do
   expect "Background AI work has a $l button" grep -q "\"name\":\"$l\"" <<<"$d"
 done
@@ -22,7 +23,8 @@ d="$(scene capped)"
 expect "CPU boost cap is shown when thermal protection caps performance below 100%" grep -q 'CPU boost 60%' <<<"$d"
 d="$(scene quiet)"
 expect "Quiet is checked when the laptop is in Quiet" grep -q '"name":"Quiet"[^}]*"checked":true' <<<"$d"
-expect "and its explanation is shown" grep -q 'Fans stay low and the laptop runs slower' <<<"$d"
+expect "and its explanation is shown" grep -q 'Fans stay low, so the laptop slows down sooner' <<<"$d"
+expect "no temperature promise when the CPU has no limit of its own" bash -c '! grep -q "never gets hotter" <<<"$0"' "$d"
 d="$(scene switched)"
 expect "a switch Cooling followed on its own is named, with the time" bash -c 'grep -q "Switched from Cool at [0-9][0-9]:[0-9][0-9] because the power profile was changed" <<<"$0"' "$d"
 expect "and one button takes it back" grep -q '"name":"Back to Cool"' <<<"$d"

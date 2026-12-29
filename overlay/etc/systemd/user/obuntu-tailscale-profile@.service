@@ -1,0 +1,15 @@
+[Unit]
+Description=Isolated simultaneous Tailscale account (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/obuntu-tailscale multi daemon %i
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

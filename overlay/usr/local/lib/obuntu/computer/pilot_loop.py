@@ -21,6 +21,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import time
@@ -28,6 +29,8 @@ from typing import Any, Callable
 
 from . import click_ground as CG
 from . import cloud_guard
+from . import episodic_memory
+from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
 from .hypr_ipc import HoldFocus, hypr_dispatch, hypr_request
@@ -342,6 +345,17 @@ def _cloud_bound(be: PilotProvider) -> bool:
     return be.sends_screenshots_off_device()
 
 
+def _memory_hint_allowed(be: PilotProvider, policy: dict[str, Any]) -> bool:
+    """Saved episodic memories stay strictly on-device: only verified local routes receive hints."""
+    if isinstance(be, TextOnlyPlanner):
+        if be.route in ("ollama", "local-openai"):
+            return True
+        if be.route in (None, ""):
+            return str((policy.get("ai") or {}).get("mode", "local")).lower() == "local"
+        return False
+    return be.kind == "local" and not be.sends_screenshots_off_device()
+
+
 def privacy_label(be: PilotProvider, policy: dict[str, Any] | None = None) -> str:
     """Plain words for the panel: who sees what."""
     if isinstance(be, TextOnlyPlanner):
@@ -396,8 +410,13 @@ def _wants_image(be: PilotProvider, policy: dict[str, Any], state: ScreenState |
     return sum(1 for e in state.elements if e.source in ("atspi", "cdp")) < RICH_TREE
 
 
+_UI_LINE_RE = re.compile(r'^\s*\[u\d+\]\s+\S+\s+"([^"]*)"')
+
+
 def screen_signature(a11y_text: str, dhash: str = "") -> str:
-    return hashlib.sha1(f"{a11y_text}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
+    stable = "\n".join(ln for ln in (a11y_text or "").splitlines()
+                       if not ((m := _UI_LINE_RE.match(ln)) and verifier._ticking(m.group(1))))
+    return hashlib.sha1(f"{stable}\x00{dhash}".encode("utf-8", "replace")).hexdigest()
 
 
 def _record_tokens(be: PilotProvider, task: "TaskRecorder", res: StepResult, ms: float) -> None:
@@ -625,6 +644,7 @@ def run_native_task(
     session = be.start(f"{goal}\n\n{_ctx}" if _ctx else goal)
     pending_verify: dict[str, Any] | None = None
     ground_mode = CG.mode(policy)
+    type_focus = CG.type_focus_mode(policy)
     click_check: dict[str, Any] | None = None   # last turn's pointer click, judged once the new screen is captured
     first_view: dict[str, Any] | None = None   # the task's first screen, for the optional learned verifier layer
     from . import verifier
@@ -694,10 +714,25 @@ def run_native_task(
     empty_turns = 0
     extensions = 0
     hold = None if background else HoldFocus()
+    mem_on = not dry_run and episodic_memory.enabled(policy)
+    mem_blocked = False
+    memory_hint = ""
+    if mem_on and _memory_hint_allowed(be, policy):
+        try:
+            _ep, _sim = episodic_memory.retrieve(goal)
+            if _ep is not None:
+                memory_hint = episodic_memory.format_hint(_ep)
+        except Exception:
+            memory_hint = ""
+    mem_windows: list[dict[str, Any]] = []
+    mem_win_seen: set[tuple[str, str, str]] = set()
+    mem_steps: list[dict[str, Any]] = []
 
     def hand_off(kind: str, reason: str, step: int, key: str = "") -> bool:
         """Pause and show "Something needs you". Returns False when this exact situation was already handed off."""
-        nonlocal handoff_count
+        nonlocal handoff_count, mem_blocked
+        if kind != "stuck":
+            mem_blocked = True
         sig = (kind, key)
         if (key and sig in handoffs_seen) or handoff_count >= MAX_HANDOFFS:
             return False
@@ -749,6 +784,8 @@ def run_native_task(
                     final_status, final_summary = "cancelled", "Cancelled: you scrapped this task."
                     break
                 for c in changes:
+                    mem_blocked = True
+                    memory_hint = ""
                     session.goal = f"{session.goal}\n\nCHANGE FROM THE PERSON (follow this over the original): {c['text']}"
                     note = (f"The person changed the request: \"{c['text']}\". Adapt from where you are; "
                             "undo anything already done that no longer fits, if it can be undone.")
@@ -781,6 +818,21 @@ def run_native_task(
             # --- observe -------------------------------------------------------------
             t_turn = time.monotonic()
             state = _observe(obs_fn, background, bg_window, redact, hud if observe_override is None else None)
+            if mem_on:
+                try:
+                    for _w in [state.active_window] + cloud_guard.visible_windows(
+                            state.windows, state.active_window, state.monitors):
+                        if not isinstance(_w, dict):
+                            continue
+                        _k = (str(_w.get("class") or ""), str(_w.get("title") or ""), str(_w.get("url") or ""))
+                        if _k not in mem_win_seen:
+                            mem_win_seen.add(_k)
+                            mem_windows.append({
+                                "class": _k[0], "initialClass": str(_w.get("initialClass") or ""),
+                                "app_id": str(_w.get("app_id") or ""), "title": _k[1], "url": _k[2],
+                            })
+                except Exception:
+                    pass
             ho = detect_handoff(state.active_window, state.elements, state.windows)
             if ho:
                 aw = state.active_window or {}
@@ -846,6 +898,7 @@ def run_native_task(
                     a11y_text=a11y,
                     element_ids=[e.id for e in els], active_window=view.active_window,
                     url=str(view.active_window.get("url", "")), cursor=state.cursor, blocked_apps=list(guard_apps),
+                    memory_hint=memory_hint,
                 )
                 mon = focused_monitor_rect(state.monitors)
                 obs.geometry = Geometry(mon.x, mon.y, mon.w, mon.h)
@@ -890,6 +943,27 @@ def run_native_task(
                                                confirm_enabled, dry_run, background, redact, "retry",
                                                ground_mode=gm, clicks=rclicks))
                     if retried is not None:
+                        if mem_on and not mem_blocked and retried.get("ok"):
+                            try:
+                                ract = retried["act"]
+                                rtgt = getattr(retried.get("g"), "el", None)
+                                rstep = {
+                                    "kind": ract.kind,
+                                    "target": (rtgt.name if rtgt and rtgt.name else ract.target),
+                                    "text": "",
+                                    "keys": ract.keys,
+                                    "direction": ract.direction,
+                                    "submit": False,
+                                    "sensitive": bool(rtgt and rtgt.sensitive),
+                                    "say": ract.say,
+                                }
+                                midx = cc.get("mem_idx")
+                                if isinstance(midx, int) and 0 <= midx < len(mem_steps):
+                                    mem_steps[midx] = rstep
+                                else:
+                                    mem_steps.append(rstep)
+                            except Exception:
+                                pass
                         if verify_cfg.get("verify", True):
                             pending_verify = {"before": verifier.view(state), "ok": retried["ok"],
                                               "caption": retried["act"].caption(), "click": retried,
@@ -943,7 +1017,10 @@ def run_native_task(
                 # --- act -------------------------------------------------------------
                 outcomes: list[ActionOutcome] = []
                 turn_clicks: list[dict[str, Any]] = []
+                act_mem_idx: dict[int, int] = {}
                 stop_all = False
+                batch_focused = False
+                batch_ran = False
                 for i, act in enumerate(res.actions):
                     if stopped() or monitor.is_paused() or lockstate.is_locked():
                         reason = ("the user stopped the task" if stopped() else
@@ -951,10 +1028,34 @@ def run_native_task(
                         outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
                                      for a in res.actions[i:]]
                         break
+                    use_type_focus = type_focus and not batch_focused
+                    if batch_ran and act.kind == "type" and type_focus and not dry_run and observe_override is None:
+                        # Refresh live focus after earlier batched clicks/shortcuts instead of guessing.
+                        try:
+                            sleep(0.08)
+                            new_state = _observe(obs_fn, background, bg_window, redact, None)
+                            cleanup_state_files(state)
+                            state = new_state
+                            use_type_focus = True
+                        except Exception:
+                            pass
+                        if stopped() or monitor.is_paused() or lockstate.is_locked():
+                            reason = ("the user stopped the task" if stopped() else
+                                      "the screen locked, so it is paused until the owner unlocks" if lockstate.is_locked() else "the user took over")
+                            outcomes += [ActionOutcome(a.call_id, ok=False, skipped=True, detail=f"Not executed: {reason}.")
+                                         for a in res.actions[i:]]
+                            break
                     emit({"step": step, "backend": res.label, "action": act.to_agent_action()})
                     outcome, stop_all = _run_one(act, state, be, actuator, hud, monitor, task, step, steps_limit,
                                                  confirm_enabled, dry_run, background, redact, res.label,
-                                                 ground_mode=ground_mode, clicks=turn_clicks)
+                                                 ground_mode=ground_mode, type_focus=use_type_focus,
+                                                 clicks=turn_clicks)
+                    if outcome.ok and not outcome.skipped:
+                        batch_ran = True
+                        if _batch_focuses_input(act):
+                            batch_focused = True
+                        elif act.kind == "key" and (act.keys or "").strip().lower() == "escape":
+                            batch_focused = False
                     if outcome.detail.startswith("HANDOFF:"):
                         why = outcome.detail[len("HANDOFF:"):].strip()
                         hand_off("sign_in", why, step)
@@ -979,6 +1080,25 @@ def run_native_task(
                             pass
                     if act.kind in ("open_app", "focus_window") and background and outcome.ok:
                         bg_window = _adopt_background_window(act.target, bg_window)
+                    if mem_on and not mem_blocked and outcome.ok and not outcome.skipped:
+                        try:
+                            if act.kind in ("type", "element_type") and episodic_memory.text_is_blocked(act.text):
+                                mem_blocked = True
+                            else:
+                                _mtgt = _find_el(state, act.element_id) if act.element_id else element_at(state, act.x, act.y)
+                                mem_steps.append({
+                                    "kind": act.kind,
+                                    "target": (_mtgt.name if _mtgt and _mtgt.name else act.target),
+                                    "text": act.text if act.kind in ("set", "open_url", "key") else "",
+                                    "keys": act.keys,
+                                    "direction": act.direction,
+                                    "submit": bool(act.submit),
+                                    "sensitive": bool(_mtgt and _mtgt.sensitive),
+                                    "say": act.say,
+                                })
+                                act_mem_idx[id(act)] = len(mem_steps) - 1
+                        except Exception:
+                            pass
                     outcomes.append(outcome)
                     history_out.append(f"Step {step}: {act.caption()} -> {'ok' if outcome.ok else outcome.detail[:120]}")
                     if stop_all or not outcome.ok:
@@ -1000,9 +1120,13 @@ def run_native_task(
                                                    if shot_path else None)
                             lc["before_dhash"] = cur_dhash
                             lc["retried"] = False
+                            lc["mem_idx"] = act_mem_idx.get(id(la))
                             pending_verify["click"] = lc
                 aw_key = str((state.active_window or {}).get("address") or (state.active_window or {}).get("title") or "")
-                sig = tuple([aw_key] + [f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions])
+                sig = tuple([aw_key] + [
+                    f"{a.kind}|{a.target}|{a.text}|{a.x // 16 if a.x is not None else None}|{a.y // 16 if a.y is not None else None}"
+                    for a in res.actions
+                ])
                 repeat_count = repeat_count + 1 if sig == last_sig else 1
                 last_sig = sig
                 if repeat_count >= REPEAT_HANDOFF and res.actions and not stop_all and not monitor.is_paused():
@@ -1055,6 +1179,11 @@ def run_native_task(
         except Exception:
             pass
         task.finish(final_status, final_summary)
+        if mem_on and not mem_blocked and final_status == "done" and steps_taken > 0 and mem_steps:
+            try:
+                episodic_memory.record_episode(goal, mem_steps, windows=mem_windows)
+            except Exception:
+                pass
         if trec is not None:
             try:
                 trec.finish()
@@ -1081,6 +1210,7 @@ def _geo_rect(geo: Any) -> Rect:
 
 
 RETRY_KINDS = ("click", "double_click", "right_click")
+_FILE_MANAGERS = ("thunar", "nautilus", "nemo", "dolphin", "pcmanfm")
 
 
 def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: Any, cur_dhash: str, task: TaskRecorder,
@@ -1106,6 +1236,7 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     vnote = cc.get("vnote") or ""
     ract: PilotAction | None = None
     alt: UIElement | None = None
+    how = ""
     if (ground_mode == "retry" and effect == "no_effect" and not cc.get("retried") and not cc.get("gated")
             and not stopped and act.kind in RETRY_KINDS):
         pick = CG.retry_target(g, act.say, str(cc.get("detail") or ""))
@@ -1119,7 +1250,22 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
             if not gated and still_there:   # a send / buy / delete is the model's call, with the person's OK
                 ract = PilotAction(kind=act.kind, x=rx, y=ry, call_id="",
                                    say=(f"Retrying on {alt.name[:40]}" if how == "named" and alt.name else act.say))
-    if ract is None or alt is None:
+        elif (act.kind == "click" and g.el is None and g.hit is None
+              and any(fm in str((state.active_window or {}).get("class") or "").lower() for fm in _FILE_MANAGERS)):
+            probe = PilotAction(kind="double_click", x=g.x, y=g.y, say=act.say)
+            pa = probe.to_agent_action()
+            gated, _why = classify_action_safety(pa["action"], pa, active_window=state.active_window,
+                                                 target_element=None, dest_element=None)
+            if not gated:
+                how = "double_click"
+                ract = PilotAction(kind="double_click", x=g.x, y=g.y, call_id="", say=act.say)
+    if ract is None:
+        if not vnote and effect == "no_effect":
+            cls = str((state.active_window or {}).get("class") or "").lower()
+            hint = (" (in a file manager, double-click a folder or file to open it)"
+                    if act.kind == "click" and g.el is None and g.hit is None
+                    and any(fm in cls for fm in _FILE_MANAGERS) else "")
+            vnote = f"Check: the last click ('{act.caption()}') changed nothing on the screen. Try something different{hint}."
         if vnote:
             session.history.append(vnote)
         return None
@@ -1134,10 +1280,11 @@ def _check_click(cc: dict[str, Any], state: ScreenState, shot_path: str, geo: An
     rc["retry_of"] = cc["n"]
     rc["before_region"] = CG.region_signature(shot_path, rc["g"].x, rc["g"].y, _geo_rect(geo)) if shot_path else None
     rc["before_dhash"] = cur_dhash
-    what = f"“{alt.name[:40]}”" if alt.name else "it"
+    what = f"“{alt.name[:40]}”" if alt is not None and alt.name else "it"
+    how_txt = ("with a double-click" if how == "double_click"
+               else "with the mouse" if how == "pointer" else "on the matching control nearby")
     note = (f"Pilot: the click for '{act.caption()}' changed nothing, so Pilot clicked {what} again "
-            f"{'with the mouse' if how == 'pointer' else 'on the matching control nearby'}"
-            f" ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
+            f"{how_txt} ({'ok' if outcome.ok else outcome.detail[:80]}). Check the screen before going on.")
     session.history.append(note)
     history_out.append(f"Step {step}: {note}")
     return rc
@@ -1230,14 +1377,49 @@ def _adopt_background_window(query: str, current: dict[str, Any] | None) -> dict
 CG_KINDS = ("click", "double_click", "triple_click", "right_click", "type")
 
 
+def _scroll_pos(act: PilotAction, state: ScreenState) -> tuple[int, int] | None:
+    """Where a wheel scroll goes: the requested point if it sits inside a window on this workspace, else the centre
+    of the active window. Models often scroll at (500, 500), which lands in the gap between two tiled windows."""
+    aw = state.active_window or {}
+    aw_w, aw_h = int(aw.get("w") or 0), int(aw.get("h") or 0)
+    aw_centre = (int(aw.get("x") or 0) + aw_w // 2, int(aw.get("y") or 0) + aw_h // 2) if aw_w > 40 and aw_h > 40 else None
+    if act.x is None or act.y is None:
+        return aw_centre
+    x, y = int(act.x), int(act.y)
+    ws = str(aw.get("workspace") or "")
+    wins = [w for w in (state.windows or []) if not ws or not w.get("workspace") or str(w.get("workspace")) == ws]
+    if aw_w > 40 and aw_h > 40 and aw not in wins:
+        wins.append(aw)
+    if not wins:
+        return (x, y)
+    for w in wins:
+        wx, wy, ww, wh = int(w.get("x") or 0), int(w.get("y") or 0), int(w.get("w") or 0), int(w.get("h") or 0)
+        if ww > 40 and wh > 40 and wx <= x < wx + ww and wy <= y < wy + wh:
+            return (x, y)
+    return aw_centre or (x, y)
+
+
 def _find_el(state: ScreenState, el_id: str) -> UIElement | None:
     low = (el_id or "").strip().lower()
     return next((e for e in state.elements if e.id.lower() == low), None)
 
 
+_FOCUS_KEYS = frozenset({
+    "tab", "shift+tab", "iso_left_tab", "ctrl+l", "ctrl+t", "ctrl+n", "ctrl+f", "ctrl+k", "alt+d", "f6", "slash", "/",
+})
+
+
+def _batch_focuses_input(act: PilotAction) -> bool:
+    if act.kind in ("click", "double_click", "triple_click", "element_click", "open_app", "focus_window"):
+        return True
+    if act.kind == "key":
+        return (act.keys or "").strip().lower() in _FOCUS_KEYS
+    return False
+
+
 def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: Any, hud: Any, monitor: Any,
              task: TaskRecorder, step: int, steps_limit: int, confirm_enabled: bool, dry_run: bool,
-             background: bool, redact: bool, label: str, ground_mode: str = "off",
+             background: bool, redact: bool, label: str, ground_mode: str = "off", type_focus: bool = False,
              clicks: list[dict[str, Any]] | None = None) -> tuple[ActionOutcome, bool]:
     """Safety gate + execution for one action. Returns (outcome, stop_everything).
 
@@ -1258,11 +1440,18 @@ def _run_one(act: PilotAction, state: ScreenState, be: PilotProvider, actuator: 
     if g is not None and g.el is not None:
         target_el = g.el
     focus_field = None
-    if act.kind == "type" and act.x is None and ground_mode != "off" and not background:
+    if act.kind == "type" and act.x is None and type_focus and not background:
+        note = ""
         try:
-            focus_field = CG.type_focus_target(state, act.caption())
+            again = getattr(task, "not_typed", None) == act.text and not act.submit   # told once already; never submit a guess
+            focus_field = CG.type_focus_target(state, act.caption(), act.text, insist=again)
+            note = "" if focus_field is not None else CG.not_typed_note(state, act.text)
         except Exception:
             focus_field = None
+        task.not_typed = act.text if note else None
+        if note:    # typing now would go nowhere, and "typed N chars" would tell the model it worked
+            task.step(act.caption(), act.kind, ok=False, detail="not typed: no field has the keyboard")
+            return ActionOutcome(act.call_id, ok=False, detail=note), False
         if focus_field is not None:
             target_el = focus_field     # the safety check sees the field the text goes into
     dest_el = element_at(state, act.x2, act.y2) if act.kind == "drag" else None
@@ -1394,7 +1583,7 @@ def _execute(act: PilotAction, state: ScreenState, actuator: Any, monitor: Any, 
             monitor.mark_ai_cursor_move(act.x2, act.y2, grace_s=2.0)
         return actuator.drag(act.x, act.y, act.x2, act.y2, expected_window_addr=addr)
     if k == "scroll":
-        pos = (act.x, act.y) if act.x is not None else None
+        pos = _scroll_pos(act, state)
         return actuator.scroll(act.direction or "down", max(1, min(15, act.amount or 3)), pos=pos)
     if k == "type":
         if act.x is not None:  # Gemini type_text_at: click the field first

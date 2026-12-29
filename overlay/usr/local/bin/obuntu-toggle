@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, opacity, dock)
+# Obuntu desktop behaviour toggles (layout, nightlight, presentation/DND, animations, gaps, opacity, transparency, dock)
 set -euo pipefail
 source /usr/local/lib/obuntu/sh/common.sh
 
@@ -56,7 +56,9 @@ while glob.glob(os.path.join(state, "floating-ws-*")):
         addr, ws = arg.split(",", 2)[:2]
         flag = os.path.join(state, "floating-ws-" + ws.replace("/", "_"))
         if os.path.exists(flag):
-            subprocess.run(["hyprctl", "dispatch", "setfloating", f"address:0x{addr}"], stdout=subprocess.DEVNULL)
+            sys.path.insert(0, "/usr/local/lib/obuntu")
+            from desktop import window_layout
+            window_layout.float_new_window(f"0x{addr}")
             with open(flag, "a") as f:
                 f.write(f"0x{addr}\n")
 PY
@@ -214,6 +216,32 @@ PY
       obuntu_notify "Inactive Opacity" "Opaque (1.0)"
     fi
     ;;
+  transparency)
+    # Glass themes only: solid surfaces and no blur while "Reduce transparency" is on
+    now="$(python3 - "${OBUNTU_USER_CONFIG}/appearance.json" "${2:-toggle}" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    d = json.loads(p.read_text()); d = d if isinstance(d, dict) else {}
+except Exception:
+    d = {}
+reduced = bool(d.get("reduce_transparency"))
+want = {"on": False, "off": True, "toggle": not reduced, "status": reduced}.get(sys.argv[2])
+if want is None:
+    sys.exit("Usage: obuntu-toggle transparency [on|off|toggle|status]")
+if sys.argv[2] != "status":
+    if want: d["reduce_transparency"] = True
+    else: d.pop("reduce_transparency", None)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, indent=2) + "\n")
+print("off" if want else "on")
+PY
+)" || exit 2
+    if [[ "${2:-toggle}" == "status" ]]; then echo "$now"; exit 0; fi
+    obuntu-theme-set --apply-glass >/dev/null 2>&1 || true
+    if [[ "$now" == "on" ]]; then obuntu_notify "Transparency" "On (themes with glass surfaces)"
+    else obuntu_notify "Transparency" "Reduced: solid surfaces, no blur"; fi
+    ;;
   dock)
     dock_flag="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/dock-hidden"
     mkdir -p "$(dirname "$dock_flag")"
@@ -259,6 +287,6 @@ PY
     fi
     ;;
   *)
-    echo "Usage: obuntu-toggle {layout [floating|dwindle|master|scrolling]|nightlight|presentation|animations|gaps|opacity|dock}"
+    echo "Usage: obuntu-toggle {layout [floating|dwindle|master|scrolling]|nightlight|presentation|animations|gaps|opacity|transparency|dock}"
     ;;
 esac

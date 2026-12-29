@@ -108,7 +108,7 @@ class EscTests(unittest.TestCase):
             sent.clear()
             with mock.patch.object(act, "_layer_has_keyboard", return_value=False):
                 act.press_key("ctrl+a")
-            self.assertIn("address:0xt3", str(sent[0]))                       # app focused: as before
+            self.assertIn("address:0xt3", str([x for x in sent if "layers" not in x][0]))                       # app focused: as before
 
     @unittest.skipUnless(ESC_SH.is_file(), "obuntu-computer-esc not found")
     def test_shell_handler_ignores_escape_while_pilot_types(self):

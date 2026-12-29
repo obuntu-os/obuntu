@@ -1,0 +1,94 @@
+{
+ "schema": 1,
+ "maker": "Dell",
+ "model": "Precision 7680",
+ "processor": "Intel Core i7-13850HX",
+ "system": "Ubuntu 26.04.1 LTS",
+ "kernel": "7.0",
+ "kind": "laptop",
+ "memory_gb": 64,
+ "checked": "2026-12-24",
+ "parts": {
+  "graphics": {
+   "status": "works",
+   "chip": "Intel Raptor Lake-S UHD Graphics + NVIDIA AD107GLM [RTX 2000 Ada Generation Laptop GPU]",
+   "driver": "i915 + nvidia"
+  },
+  "video": {
+   "status": "works",
+   "note": "H.264, HEVC, VP9"
+  },
+  "external_screen": {
+   "status": "untested"
+  },
+  "brightness": {
+   "status": "works"
+  },
+  "wifi": {
+   "status": "works",
+   "note": "Connected",
+   "chip": "Intel 700 Series Chipset CNVi WiFi",
+   "driver": "iwlwifi"
+  },
+  "bluetooth": {
+   "status": "works",
+   "note": "On"
+  },
+  "ethernet": {
+   "status": "untested",
+   "note": "No cable in it now",
+   "chip": "Intel Ethernet Connection I219-LM",
+   "driver": "e1000e"
+  },
+  "speakers": {
+   "status": "works",
+   "chip": "Intel Raptor Lake High Definition Audio Controller",
+   "driver": "snd_hda_intel",
+   "by": "person"
+  },
+  "microphone": {
+   "status": "works",
+   "note": "Recorded with it on 15 December 2026",
+   "by": "person"
+  },
+  "camera": {
+   "status": "works",
+   "chip": "Integrated Webcam FHD",
+   "by": "person"
+  },
+  "touchpad": {
+   "status": "works",
+   "by": "person"
+  },
+  "touchscreen": {
+   "status": "absent"
+  },
+  "keyboard_light": {
+   "status": "works",
+   "note": "Can be set from Obuntu"
+  },
+  "fingerprint": {
+   "status": "absent"
+  },
+  "battery": {
+   "status": "works",
+   "note": "Charge limit can be set"
+  },
+  "sleep": {
+   "status": "untested",
+   "note": "Kind of sleep: light (S0ix)"
+  },
+  "security_chip": {
+   "status": "works",
+   "note": "TPM 2.0"
+  },
+  "secure_boot": {
+   "status": "works",
+   "note": "On"
+  },
+  "firmware": {
+   "status": "works",
+   "note": "From the maker, for PM9A1 NVMe Samsung 512GB, System Firmware, UEFI CA"
+  }
+ }
+}

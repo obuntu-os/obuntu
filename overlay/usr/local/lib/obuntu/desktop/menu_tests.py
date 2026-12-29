@@ -281,7 +281,7 @@ class MenuTests(unittest.TestCase):
         self.assertIn('"appgrid", "toggle"', (SHARE.parents[1] / "local" / "bin" / "obuntu-menu").read_text())
         qs = SHARE / "quickshell"
         self.assertIn('target: "appgrid"', (qs / "overlays" / "AppGrid.qml").read_text())
-        self.assertIn("AppGrid {", (qs / "shell.qml").read_text())
+        self.assertIn("AppGrid {", (qs / "shell.qml").read_text() + (qs / "Late.qml").read_text())
 
     def test_all_apps_grid_rows_do_not_stretch_and_assign_shortcut_sticks_in_capture(self):
         qs = SHARE / "quickshell"

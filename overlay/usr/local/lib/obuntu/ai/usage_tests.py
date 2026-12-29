@@ -30,6 +30,11 @@ from ai import orchestrator as ao  # noqa: E402
 NOW = time.time()
 
 
+def recent(seconds: float) -> float:
+    """That many seconds ago, but never yesterday: "today" totals must also hold when the tests run just after midnight."""
+    return max(time.time() - seconds, au.local_midnight() + 1)
+
+
 def _no_network(*a, **k):
     raise AssertionError("tests must never call a provider")
 
@@ -276,7 +281,7 @@ class Usage(unittest.TestCase):
     def test_codex_rollout_parse(self):
         d = pathlib.Path(_TMP) / ".codex/sessions/2026/12/15"
         d.mkdir(parents=True, exist_ok=True)
-        ts = au.iso(NOW - 60)
+        ts = au.iso(recent(60))
         lines = [
             {"timestamp": ts, "type": "turn_context", "payload": {"model": "gpt-5-codex", "cwd": "/x"}},
             {"timestamp": ts, "type": "event_msg", "payload": {
@@ -312,7 +317,7 @@ class Usage(unittest.TestCase):
                  "resets_at": au.iso(NOW + 3600)},
                 {"kind": "weekly_all", "group": "weekly", "percent_precise": 40.0,
                  "resets_at": au.iso(NOW + 5 * 86400)}]}}}))
-        msg = {"type": "assistant", "timestamp": au.iso(NOW - 120), "requestId": "r1",
+        msg = {"type": "assistant", "timestamp": au.iso(recent(120)), "requestId": "r1",
                "message": {"id": "m1", "model": "claude-sonnet-x", "content": [{"type": "text", "text": "PRIVATE"}],
                            "usage": {"input_tokens": 10, "output_tokens": 20, "cache_read_input_tokens": 1000,
                                      "cache_creation_input_tokens": 30}}}
@@ -787,7 +792,7 @@ class CursorAndGrokUsage(unittest.TestCase):
             "membershipType": "pro",
         }))
         db = self.home / ".cursor/projects/proj1/sdk-agent-store/a1/store.db"
-        ts = au.iso(time.time() - 60)
+        ts = au.iso(recent(60))
         self._make_cursor_db(db, [
             ("r1", "claude-4.5-sonnet", "FINISHED", None, json.dumps({
                 "inputTokens": 1500, "outputTokens": 300, "cacheReadTokens": 1000,
@@ -921,7 +926,7 @@ class CursorAndGrokUsage(unittest.TestCase):
         }))
         sdir = self.home / ".grok/sessions/%2Fwork%2Fsecret-proj/sess-1"
         sdir.mkdir(parents=True, exist_ok=True)
-        ts = au.iso(time.time() - 45)
+        ts = au.iso(recent(45))
         (sdir / "summary.json").write_text(json.dumps({
             "generated_title": "PRIVATE GROK TITLE",
             "current_model_id": "grok-4.7",

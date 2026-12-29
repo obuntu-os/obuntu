@@ -1,0 +1,33 @@
+[package]
+name = "obuntu-mac-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin W^X native AOT ELF64 loader, direct GOT/PLT binder, ARM64-to-SysV call bridge, and modular ABI host"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-abi-accelerate = { path = "../../abi/accelerate" }
+obuntu-aot-arm64 = { path = "../aot-arm64" }
+obuntu-bridge-appkit = { path = "../../bridge/appkit" }
+obuntu-bridge-audio = { path = "../../bridge/audio" }
+obuntu-bridge-media = { path = "../../bridge/media" }
+obuntu-bridge-cg = { path = "../../bridge/cg" }
+obuntu-bridge-desktop = { path = "../../bridge/desktop" }
+obuntu-bridge-gpu = { path = "../../bridge/gpu" }
+obuntu-bridge-hid = { path = "../../bridge/hid" }
+obuntu-bridge-coreimage = { path = "../../bridge/coreimage" }
+obuntu-bridge-nearby = { path = "../../bridge/nearby" }
+obuntu-bridge-print = { path = "../../bridge/print" }
+obuntu-bridge-security = { path = "../../bridge/security" }
+obuntu-bridge-swiftui = { path = "../../bridge/swiftui" }
+obuntu-bridge-wayland = { path = "../../bridge/wayland" }
+obuntu-bridge-webkit = { path = "../../bridge/webkit" }
+obuntu-macho = { path = "../macho" }
+obuntu-telemetry = { path = "../telemetry" }
+
+[lints]
+workspace = true

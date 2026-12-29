@@ -135,7 +135,7 @@ UBUNTU_PKGS=(
   network-manager wpasupplicant pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth bluez
   hyprland hyprlock hypridle hyprpaper hyprpicker hyprpolkitagent wlsunset pulseaudio-utils x11-xserver-utils
   xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-user-dirs xwayland
-  greetd tuigreet qt6-wayland waybar mako-notifier fuzzel foot ghostty neovim
+  greetd tuigreet qt6-wayland qt6-svg-plugins adwaita-icon-theme-legacy waybar mako-notifier fuzzel foot ghostty neovim
   bash-completion starship tmux zoxide fzf ripgrep fd-find bat eza btop fastfetch direnv jq
   grim slurp wl-clipboard cliphist wtype wlrctl tesseract-ocr tesseract-ocr-eng python3-pyzbar qrencode
   at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil python3-rapidfuzz libsecret-tools python3-tomli-w

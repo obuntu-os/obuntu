@@ -50,6 +50,8 @@ SCHEMA = {
     "cleanup_enabled": ("bool", True, None, "Clean up dictation (filler words, grammar) before typing"),
     "cleanup_preset": ("enum", "default", list(PRESETS), "How dictation is cleaned up"),
     "cleanup_timeout": ("float", 3.0, None, "Type the raw words when cleanup takes longer than this (seconds)"),
+    "llm_idle_seconds": ("int", 180, None, "Unload the local voice cleanup/assistant model after this many idle seconds to free GPU memory (0 = keep until voice service stops)"),
+    "cleanup_share_assistant": ("bool", False, None, "Reuse an already-running local voice assistant model for dictation cleanup instead of loading a second model"),
     "language": ("str", "auto", None, "Spoken language: auto, or a code like en, de, fr"),
     "mic": ("str", "default", None, "Microphone (PipeWire node name) or default"),
     "insert_mode": ("enum", "type", ["type", "paste"], "Put text in the field by typing it, or by pasting (faster for long text)"),

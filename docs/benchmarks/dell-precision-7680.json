@@ -1,0 +1,66 @@
+{
+ "schema": 1,
+ "checked": "2026-12-24",
+ "machine": {
+  "maker": "Dell",
+  "model": "Precision 7680",
+  "processor": "13th Gen Intel Core i7-13850HX",
+  "threads": 28,
+  "memory_gb": 62,
+  "system": "Obuntu (Ubuntu 26.04.1 LTS)",
+  "desktop": "Hyprland",
+  "kernel": "7.0"
+ },
+ "results": {
+  "boot": {
+   "firmware_s": 6.06,
+   "loader_s": 3.4,
+   "kernel_s": 4.71,
+   "initrd_s": 15.47,
+   "userspace_s": 14.85,
+   "total_s": 44.5,
+   "graphical_userspace_s": 12.56,
+   "kernel_to_desktop_s": 17.27,
+   "disk_encrypted": true
+  },
+  "desktop": {
+   "desktop_pss_mb": 253.6,
+   "desktop_processes": 15,
+   "components_mb": {
+    "quickshell": 186.9,
+    "xdg-desktop-por": 17.8,
+    "Hyprland": 15.4,
+    "pipewire": 10.8,
+    "wireplumber": 8.3,
+    "pipewire-pulse": 5.6,
+    "mako": 3.9,
+    "obuntu-doctor": 3.6
+   },
+   "system_used_mb": 39690,
+   "system_total_mb": 63978,
+   "zram_used_mb": 10711,
+   "desktop_idle_cpu_pct": 1.0
+  },
+  "files": {
+   "file_count": 2000,
+   "create_ms": 44.2,
+   "list_stat_median_ms": 3.35,
+   "files_per_sec": 596902
+  },
+  "disk": {
+   "size_mb": 64,
+   "write_sync_mbs": 101.5,
+   "read_cached_mbs": 5988.6,
+   "filesystem": "ext4"
+  },
+  "cpu_ref": {
+   "sha256_mbs": 1523.9,
+   "zlib_mbs": 265.9
+  },
+  "tools": {
+   "obuntu_mem_ms": 151.5,
+   "obuntu_hwcheck_ms": 229.2
+  }
+ },
+ "note": "Measured on AC power during an active session (apps and background jobs open); desktop memory counts only the compositor, shell and desktop services via PSS."
+}

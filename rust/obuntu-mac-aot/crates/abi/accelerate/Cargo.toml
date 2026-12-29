@@ -1,0 +1,11 @@
+[package]
+name = "obuntu-abi-accelerate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Accelerate.framework (vDSP, vForce, vImage) implemented natively for Linux"
+
+[dependencies]
+
+[lints]
+workspace = true

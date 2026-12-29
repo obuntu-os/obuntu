@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speed tests you can repeat — Obuntu</title>
+<meta name="description" content="Don't take our word for how fast or light Obuntu is. Real measured boot time, desktop memory, idle CPU, file speed and the plain Python script to repeat every test yourself.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff">
+<script src="../design.js"></script>
+<meta name="author" content="Obuntu Contributors">
+<meta name="application-name" content="Obuntu">
+<link rel="canonical" href="https://obuntu.dev/benchmarks/">
+<link rel="manifest" href="../site.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../obuntu-logo.svg">
+<link rel="apple-touch-icon" href="../obuntu-logo-512.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Obuntu">
+<meta property="og:locale" content="en_GB">
+<meta property="og:url" content="https://obuntu.dev/benchmarks/">
+<meta property="og:title" content="Speed tests you can repeat — Obuntu">
+<meta property="og:description" content="Don't take our word for how fast or light Obuntu is. Real numbers and the script to repeat every test on your own computer.">
+<meta property="og:image" content="https://obuntu.dev/img/cards/desktop.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Speed tests you can repeat — Obuntu">
+<meta name="twitter:description" content="Don't take our word for how fast or light Obuntu is. Real numbers and the script to repeat every test on your own computer.">
+<meta name="twitter:image" content="https://obuntu.dev/img/cards/desktop.jpg">
+<link rel="stylesheet" href="../fonts.css">
+<meta name="color-scheme" content="light">
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../skin.css">
+<link rel="stylesheet" href="../design.css">
+<style>
+.bm-count{color:var(--ink-2);margin:0 0 24px}
+.bm-run{border-top:1px solid var(--rule);padding:28px 0}
+.bm-run h2{font-size:clamp(24px,3vw,34px);letter-spacing:-.03em;margin:0 0 8px}
+.bm-de{font-size:.55em;font-weight:500;color:var(--ink-2);vertical-align:middle;margin-left:8px;padding:3px 10px;border:1px solid var(--rule-hi);border-radius:999px}
+.bm-facts{margin:0 0 20px;color:var(--ink-2)}
+.bm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px;margin:0 0 18px}
+.bm-card{padding:18px 20px;border:1px solid var(--rule);border-radius:16px;background:var(--surface);display:flex;flex-direction:column;gap:6px}
+.bm-k{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-2)}
+.bm-v{font-size:clamp(24px,2.8vw,32px);letter-spacing:-.03em;line-height:1.1}
+.bm-card small{color:var(--ink-2);font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.bm-sys,.bm-note{margin:8px 0 0;color:var(--ink-2);font-size:15.5px;max-width:74ch}
+.bm-cmd{background:var(--surface);border:1px solid var(--rule-hi);border-radius:14px;padding:16px 20px;overflow-x:auto;font-size:14.5px;line-height:1.6}
+.bm-list{max-width:68ch;font-size:17px}.bm-list li{margin:10px 0}
+</style>
+</head>
+<body>
+
+<nav class="top" aria-label="Main"><div class="top-in">
+  <a class="brand" href="../" aria-label="Obuntu home"><svg viewBox="8 8 48 48" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" pathLength="100" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="38.5" y="11.5" width="14" height="14" rx="3.5" fill="#c8f560"/></svg><span aria-hidden="true">buntu</span></a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="site-links" aria-label="Menu"><i aria-hidden="true"></i></button>
+  <div class="links" id="site-links"><a href="../desktop/">Desktop</a><a href="../ai/">AI</a><a href="../security/">Security</a><a href="../enterprise/">Enterprise</a><a href="../status/">Status</a><a href="../try/">Try it</a><a class="get" href="../download/">Download</a></div>
+</div></nav>
+
+<div class="wrap">
+  <header class="page-head">
+    <p class="eyebrow">Don&rsquo;t take our word for it</p>
+    <h1>Speed tests you can repeat</h1>
+    <p class="lede">Every desktop claims to be fast and light. Here are real numbers from real hardware, measured by one short Python script that needs no extra packages and runs on Obuntu or any other Linux.</p>
+  </header>
+
+  <section class="sec" style="padding-top:30px">
+<!-- benchmarks:start -->
+<p class="bm-count">1 computer measured so far.</p>
+<article class="bm-run" id="dell-precision-7680"><h2>Dell Precision 7680 <span class="bm-de">Hyprland</span></h2><p class="bm-facts">13th Gen Intel Core i7-13850HX, 28 threads, 62 GB memory, Obuntu (Ubuntu 26.04.1 LTS), Linux 7.0. Measured on 2026-12-24.</p><div class="bm-grid"><div class="bm-card"><span class="bm-k">Boot to desktop</span><strong class="bm-v">17.27 s</strong><small>Kernel 4.71 s + userspace 12.56 s (initrd 15.47 s includes disk password)</small></div><div class="bm-card"><span class="bm-k">Desktop memory</span><strong class="bm-v">253.6 MB</strong><small>PSS across 15 processes: quickshell 186.9 MB, xdg-desktop-por 17.8 MB, Hyprland 15.4 MB, pipewire 10.8 MB</small></div><div class="bm-card"><span class="bm-k">Idle desktop CPU</span><strong class="bm-v">1.0%</strong><small>Of one CPU core over a 2-second window</small></div><div class="bm-card"><span class="bm-k">List 2,000 files</span><strong class="bm-v">3.35 ms</strong><small>Median scandir + stat (596,902 files/s)</small></div><div class="bm-card"><span class="bm-k">Synced disk write</span><strong class="bm-v">101.5 MB/s</strong><small>64 MiB incompressible on ext4; cached read 5988.6 MB/s</small></div><div class="bm-card"><span class="bm-k">CPU reference (1 core)</span><strong class="bm-v">1523.9 MB/s</strong><small>SHA-256; zlib compression 265.9 MB/s</small></div><div class="bm-card"><span class="bm-k">Obuntu checks</span><strong class="bm-v">151.5 ms</strong><small>obuntu-mem 151.5 ms, obuntu-hardware 229.2 ms</small></div></div><p class="bm-sys">Whole system at time of run: 39,690 / 63,978 MB used (includes open apps), 10,711 MB in ZRAM.</p><p class="bm-note">Measured on AC power during an active session (apps and background jobs open); desktop memory counts only the compositor, shell and desktop services via PSS.</p></article>
+<!-- benchmarks:end -->
+  </section>
+
+  <section class="sec">
+    <h2>Repeat them on your own computer</h2>
+    <p>On Obuntu, press <kbd>Super</kbd>+<kbd>Space</kbd>, type <strong>Speed tests</strong> and press Enter, or run <code>obuntu-bench --text</code>. On Ubuntu, Fedora, Arch or any other Linux desktop, download the script, read it if you like, and run it:</p>
+    <pre class="bm-cmd">curl -fsSL https://obuntu.dev/benchmarks/obuntu-bench.py -o obuntu-bench.py
+python3 obuntu-bench.py --text</pre>
+    <p>It needs only Python 3, asks for no password, changes no setting, deletes its own temporary test files immediately, and sends nothing over the network. You can also <a href="obuntu-bench.py">read the script right here</a>.</p>
+  </section>
+
+  <section class="sec">
+    <h2>What we measure, and what we don&rsquo;t hide</h2>
+    <ul class="bm-list">
+      <li><strong>Boot time:</strong> read straight from <code>systemd-analyze time</code>. We show kernel + userspace to the graphical session, and note separately when full-disk encryption adds passphrase wait time to <code>initrd</code>.</li>
+      <li><strong>Desktop memory (PSS):</strong> proportional set size from <code>/proc/&lt;pid&gt;/smaps_rollup</code> across only the desktop stack (compositor, bar/shell, notifications, portals, audio and Obuntu session daemons). We also print total system RAM honestly so nobody mistakes an active session for a fresh boot.</li>
+      <li><strong>Idle desktop CPU:</strong> real <code>/proc/&lt;pid&gt;/stat</code> ticks of those same desktop processes over 2 seconds, shown as a percentage of one CPU core.</li>
+      <li><strong>Files &amp; disk:</strong> creating and listing 2,000 real files (median of 5 <code>scandir</code> + <code>stat</code> passes), plus a 64 MiB incompressible sequential write with <code>fsync()</code> and read-back.</li>
+      <li><strong>CPU reference:</strong> single-core SHA-256 and zlib throughput in memory, so you can tell a fast processor from an older laptop when comparing two reports.</li>
+      <li><strong>Privacy:</strong> reports never include usernames, hostnames, serial numbers, IP/MAC addresses, networks or open user apps.</li>
+    </ul>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <p class="big"><span class="vh">Obuntu</span><span class="lockup" aria-hidden="true"><svg class="mark" viewBox="11 10 43 44" aria-hidden="true"><path d="M45 35A15 15 0 1 1 30 20" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect class="tile" x="38.5" y="11.5" width="14" height="14" rx="3.5"/></svg>buntu</span></p>
+    <div class="cols">
+      <div class="links">
+        <a href="../">Home</a>
+        <a href="../desktop/">Desktop &amp; AI</a>
+        <a href="../security/">Security</a>
+        <a href="../enterprise/">Enterprise</a>
+        <a href="../status/">Feature status</a>
+        <a href="./">Speed tests</a>
+        <a href="../download/">Download</a>
+        <a href="../share/">Share</a>
+        <a href="../try/?boot=1">Try live</a>
+        <a href="../about/">About</a>
+        <a href="https://github.com/obuntu-os/obuntu">GitHub</a>
+      </div>
+      <div>Obuntu is an independent, unofficial project. It is not affiliated with, sponsored by, or endorsed by Canonical Ltd, Ubuntu, Hyprland, Aqua Security (Trivy), or any other company or project mentioned on this site. All trademarks belong to their respective owners.</div>
+    </div>
+  </div>
+</footer>
+
+<script src="../theme.js"></script>
+</body>
+</html>

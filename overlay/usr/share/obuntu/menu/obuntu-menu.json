@@ -773,6 +773,20 @@
           "action": "obuntu-winapp gui run"
         },
         {
+          "id": "win_store",
+          "icon": "󰏓",
+          "label": "Browse Windows app store (winget)",
+          "keywords": "windows store winget apps catalog install",
+          "action": "obuntu-winapp gui store"
+        },
+        {
+          "id": "win_ms_store",
+          "icon": "󰖳",
+          "label": "Open Microsoft Store (Windows VM)",
+          "keywords": "microsoft store msstore windows vm",
+          "action": "obuntu-winapp gui ms-store"
+        },
+        {
           "id": "win_add",
           "icon": "󰏓",
           "label": "Add an app from the approved list",
@@ -820,6 +834,13 @@
       "title": "Android apps",
       "parent": "apps.menu",
       "items": [
+        {
+          "id": "and_store",
+          "icon": "󰏓",
+          "label": "Install an Android app store (optional)",
+          "keywords": "store fdroid aurora obtainium play android apps",
+          "action": "obuntu-android gui store"
+        },
         {
           "id": "and_install",
           "icon": "󰈔",
@@ -1395,6 +1416,12 @@
           "action": "obuntu-toggle animations"
         },
         {
+          "id": "transparency",
+          "icon": "󰂵",
+          "label": "Glass transparency: on / off",
+          "action": "obuntu-toggle transparency"
+        },
+        {
           "id": "win_pop",
           "icon": "󰐃",
           "label": "Pop out this window (float + pin)",
@@ -1881,6 +1908,30 @@
           "hint": "Super+Ctrl+D"
         },
         {
+          "id": "dev_phone_vscreen",
+          "icon": "󰄜",
+          "label": "Virtual screen shaped for your phone",
+          "keywords": "phone virtual screen headless portrait landscape",
+          "state": "obuntu-phone virtual-screen state",
+          "choices": [
+            {
+              "value": "portrait",
+              "label": "Portrait (1080×2400)",
+              "cmd": "obuntu-task 'Virtual phone screen' 'obuntu-phone virtual-screen start --preset portrait'"
+            },
+            {
+              "value": "landscape",
+              "label": "Landscape (2400×1080)",
+              "cmd": "obuntu-task 'Virtual phone screen' 'obuntu-phone virtual-screen start --preset landscape'"
+            },
+            {
+              "value": "off",
+              "label": "Off",
+              "cmd": "obuntu-phone virtual-screen stop"
+            }
+          ]
+        },
+        {
           "id": "hw_audio",
           "icon": "󰕾",
           "label": "Sound",
@@ -1910,6 +1961,12 @@
           "icon": "󰢮",
           "label": "Graphics card (GPU)",
           "submenu": "devices.gpu"
+        },
+        {
+          "id": "hw_check",
+          "icon": "󰄬",
+          "label": "Check my hardware",
+          "action": "obuntu-hardware check"
         },
         {
           "id": "dev_region",
@@ -2526,6 +2583,13 @@
           "action": "obuntu-setup profile"
         },
         {
+          "id": "sys_speed_bench",
+          "icon": "󰓅",
+          "label": "Speed tests (repeatable benchmark)",
+          "keywords": "benchmark speed performance memory boot repeatable",
+          "action": "obuntu-bench"
+        },
+        {
           "id": "sys_about",
           "icon": "󰋼",
           "label": "About Obuntu",
@@ -2932,6 +2996,34 @@
           "icon": "󰍉",
           "label": "Qualys Cloud Agent guide",
           "action": "obuntu-setup qualys"
+        },
+        {
+          "id": "sec_qualys_mode",
+          "icon": "󰍛",
+          "label": "Qualys agent mode",
+          "keywords": "qualys on-demand memory ram save",
+          "when": "dpkg-query -W -f='${Status}' qualys-cloud-agent 2>/dev/null | grep -q 'install ok installed'",
+          "state": "obuntu-qualys state",
+          "choices": [
+            {
+              "value": "always",
+              "label": "Always on",
+              "cmd": "obuntu-task 'Qualys: always on' 'obuntu-qualys mode always'"
+            },
+            {
+              "value": "on-demand",
+              "label": "On demand (saves RAM)",
+              "cmd": "obuntu-task 'Qualys: on demand' 'obuntu-qualys mode on-demand'"
+            }
+          ]
+        },
+        {
+          "id": "sec_qualys_now",
+          "icon": "󰑓",
+          "label": "Run Qualys check-in now",
+          "keywords": "qualys scan checkin on-demand",
+          "when": "dpkg-query -W -f='${Status}' qualys-cloud-agent 2>/dev/null | grep -q 'install ok installed'",
+          "action": "obuntu-task --show 'Qualys check-in' 'obuntu-qualys run-now'"
         }
       ]
     },
@@ -2974,36 +3066,6 @@
           "icon": "󰀵",
           "label": "Mac app compatibility",
           "action": "obuntu-install-item mac-apps"
-        },
-        {
-          "id": "mac_spotify",
-          "icon": "󰓇",
-          "label": "Spotify",
-          "action": "obuntu-install-item mac-spotify"
-        },
-        {
-          "id": "mac_teams",
-          "icon": "󰊻",
-          "label": "Microsoft Teams",
-          "action": "obuntu-install-item mac-teams"
-        },
-        {
-          "id": "mac_blender",
-          "icon": "󰂫",
-          "label": "Blender",
-          "action": "obuntu-install-item mac-blender"
-        },
-        {
-          "id": "mac_sketch",
-          "icon": "󰏘",
-          "label": "Sketch",
-          "action": "obuntu-install-item mac-sketch"
-        },
-        {
-          "id": "mac_chatgpt",
-          "icon": "󰚩",
-          "label": "ChatGPT / OpenAI Desktop (doesn't open yet)",
-          "action": "obuntu-install-item mac-chatgpt"
         }
       ]
     },
@@ -3016,36 +3078,6 @@
           "icon": "󰀵",
           "label": "Mac app compatibility",
           "action": "obuntu-install-item mac-apps-remove"
-        },
-        {
-          "id": "rem_mac_spotify",
-          "icon": "󰓇",
-          "label": "Spotify",
-          "action": "obuntu-install-item mac-spotify-remove"
-        },
-        {
-          "id": "rem_mac_teams",
-          "icon": "󰊻",
-          "label": "Microsoft Teams",
-          "action": "obuntu-install-item mac-teams-remove"
-        },
-        {
-          "id": "rem_mac_blender",
-          "icon": "󰂫",
-          "label": "Blender",
-          "action": "obuntu-install-item mac-blender-remove"
-        },
-        {
-          "id": "rem_mac_sketch",
-          "icon": "󰏘",
-          "label": "Sketch",
-          "action": "obuntu-install-item mac-sketch-remove"
-        },
-        {
-          "id": "rem_mac_chatgpt",
-          "icon": "󰚩",
-          "label": "ChatGPT / OpenAI Desktop",
-          "action": "obuntu-install-item mac-chatgpt-remove"
         }
       ]
     }

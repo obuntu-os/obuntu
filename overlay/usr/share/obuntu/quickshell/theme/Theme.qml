@@ -24,6 +24,39 @@ Singleton {
     })
     property bool dark: true
 
+    // Glass surfaces: a theme's optional [glass] table (obuntu-theme-set cleans it and leaves it out in Power
+    // saver or with Reduce transparency). null = solid surfaces, and every token below is then exactly
+    // the plain colour, radius or border the surfaces always had.
+    property var glass: null
+    readonly property bool isGlass: !!t.glass
+    readonly property color panelBg: t.isGlass ? t.alpha(c.bg, t.glass.panel_opacity) : c.bg     // panels, dialogs, menus
+    readonly property color barBg: t.isGlass ? t.alpha(c.bg, t.glass.bar_opacity) : c.bg         // top bar, dock
+    readonly property color windowBg: t.isGlass ? t.alpha(c.bg, t.glass.window_opacity) : c.bg   // Obuntu's own windows
+    // Something that opens over other text in the same window: the blur can't reach that text, so nearly solid
+    readonly property color sheetBg: t.isGlass ? t.alpha(c.bg, 0.97) : c.bg
+    readonly property color panelBorder: t.isGlass ? t.glassLight(0.2) : c.border                // GlassRim draws the bright part
+    // Radius of a panel / of a menu or strip whose plain radius is n
+    function panelRadius(n) { return t.isGlass ? t.glass.radius : n; }
+    function menuRadius(n) { return t.isGlass ? Math.round(t.glass.radius * 0.64) : n; }
+    // White light at a share of the theme's edge strength
+    function glassLight(share) { return Qt.rgba(1, 1, 1, t.isGlass ? Math.min(1, t.glass.edge * share) : 0); }
+    // The hardest thing a glass panel can end up on: white behind a dark theme (dimmed by the blur's
+    // brightness), black behind a light one. Text colours are checked against it.
+    function glassWorst(colors, glass, isDark) {
+        const q = Qt.color(String(colors.bg)), a = Math.min(glass.panel_opacity, glass.bar_opacity);
+        const w = isDark ? Math.min(1, glass.blur_brightness) * (1 - a) : 0;
+        return Qt.rgba(q.r * a + w, q.g * a + w, q.b * a + w, 1);
+    }
+    // shell.json -> the palette the shell uses. On glass, cards and hairlines are see-through too.
+    function palette(parsed) {
+        const g = parsed.glass, isDark = parsed.appearance !== "light";
+        if (!g) return t.readable(parsed.colors);
+        const out = Object.assign({}, t.readable(parsed.colors, t.glassWorst(parsed.colors, g, isDark)));
+        out.surface = t.alpha(out.surface, g.card_opacity).toString();
+        out.border = t.alpha(out.fg, 0.16).toString();
+        return out;
+    }
+
     // Typography: UI text in Inter, glyph icons and code in JetBrains Mono (Nerd Font).
     // Your picks from Appearance > Fonts (obuntu-font) override them.
     property string font: "Inter"
@@ -92,7 +125,7 @@ Singleton {
     readonly property color onRed: onColor(c.red)
 
     // Overlay backdrop dim
-    readonly property color scrim: Qt.rgba(0, 0, 0, t.dark ? 0.45 : 0.25)
+    readonly property color scrim: Qt.rgba(0, 0, 0, t.isGlass ? 0.2 : t.dark ? 0.45 : 0.25)
 
     function alpha(col, a) {
         const q = Qt.color(col);
@@ -114,9 +147,10 @@ Singleton {
     // hard to read at the bar's 10-11px. Panels and cards sit on `surface`, so the
     // check is against the lower of bg and surface. Nudge muted toward fg just far
     // enough; themes that already pass keep their exact colour.
-    function readable(colors) {
+    // `behind` (optional) is one more background to check against.
+    function readable(colors, behind) {
         if (!colors || !colors.muted || !colors.bg || !colors.fg) return colors;
-        const worst = m => Math.min(contrast(m, colors.bg), colors.surface ? contrast(m, colors.surface) : 99);
+        const worst = m => Math.min(contrast(m, colors.bg), colors.surface ? contrast(m, colors.surface) : 99, behind ? contrast(m, behind) : 99);
         if (worst(colors.muted) >= 4.5) return colors;
         const m = Qt.color(String(colors.muted)), f = Qt.color(String(colors.fg));
         let out = colors.muted;
@@ -135,7 +169,8 @@ Singleton {
     // Use these for words and glyphs; keep Theme.c.* for dots, bars and fills.
     function textTone(col) {
         const bg = c.bg, sf = c.surface || c.bg;
-        const worst = x => Math.min(contrast(x, bg), contrast(x, sf));
+        const gw = t.isGlass ? t.glassWorst(c, t.glass, t.dark) : bg;
+        const worst = x => Math.min(contrast(x, bg), contrast(x, sf), contrast(x, gw));
         const m = Qt.color(String(col));
         if (worst(m) >= 4.5) return m;
         // shade toward black on a light theme, white on a dark one: the hue stays recognisable
@@ -197,9 +232,15 @@ Singleton {
         for (let p = item; p; p = p.parent) if (p === ancestor) return true;
         return false;
     }
-    // First Tab stop inside `box` (or null)
+    // First Tab stop inside `box` (or null). A control with `notFirst: true` is passed over: an Enter meant
+    // for something else must not reach it the moment a panel opens. Tab still gets there.
     function firstFocusable(box) {
-        const it = box ? box.nextItemInFocusChain(true) : null;
+        let it = box ? box.nextItemInFocusChain(true) : null;
+        const start = it;
+        while (it && it.notFirst === true && within(box, it)) {
+            it = it.nextItemInFocusChain(true);
+            if (it === start) return null;
+        }
         return it && within(box, it) ? it : null;
     }
     // Shift+F10 or the Menu key: open a control's context menu
@@ -231,8 +272,8 @@ Singleton {
         onLoaded: {
             try {
                 const parsed = JSON.parse(text());
-                if (parsed && parsed.colors) t.c = t.readable(parsed.colors);
                 if (parsed && parsed.appearance) t.dark = parsed.appearance !== "light";
+                if (parsed && parsed.colors) { t.glass = parsed.glass || null; t.c = t.palette(parsed); }
             } catch (e) {}
         }
     }

@@ -492,6 +492,8 @@ class PreSnapRestoreAndControllerTests(unittest.TestCase):
         # another window gets the focus while it rests
         run(8)
         self.assertTrue(ctrl.resting)
+        # staying still past DEEP_REST_AFTER_S backs off further to save idle wakeups
+        self.assertEqual(run(wg.DEEP_REST_AFTER_S + 2), wg.DEEP_REST_POLL_S)
         ctrl.handle_hypr_event("activewindowv2>>win")
         self.assertFalse(ctrl.resting)
 
@@ -917,7 +919,7 @@ class ConfigAndUnixSocketTests(unittest.TestCase):
         ):
             self.assertIn(expected, svc_txt)
 
-        shell_qml = (SHARE / "quickshell/shell.qml").read_text(encoding="utf-8")
+        shell_qml = (SHARE / "quickshell/shell.qml").read_text(encoding="utf-8") + (SHARE / "quickshell/Late.qml").read_text(encoding="utf-8")
         self.assertIn("SnapOverlay", shell_qml)
         self.assertIn('target: "snapPreview"', shell_qml)
 

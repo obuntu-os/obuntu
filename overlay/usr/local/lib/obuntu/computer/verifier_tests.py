@@ -154,9 +154,15 @@ class LearnedLayerTests(unittest.TestCase):
     def test_ticking_top_bar_readouts_are_not_a_change(self):
         class S:
             active_window, windows = {"class": "foot", "title": "t"}, []
-            def __init__(self, cpu): self.elements = [type("E", (), {"role": "button", "name": f"Performance, CPU {cpu} percent", "value": ""})(),
-                                                      type("E", (), {"role": "button", "name": "Send", "value": ""})()]
-        self.assertEqual(V.view(S(10)), V.view(S(90)))
+            def __init__(self, cpu, step):
+                self.elements = [
+                    type("E", (), {"role": "button", "name": f"Performance, CPU {cpu} percent", "value": ""})(),
+                    type("E", (), {"role": "button", "name": f"Processor {cpu}%, memory 22%", "value": ""})(),
+                    type("E", (), {"role": "button", "name": f"Stop computer pilot, PILOT {step}/20", "value": ""})(),
+                    type("E", (), {"role": "button", "name": f"{step} AI tasks running", "value": ""})(),
+                    type("E", (), {"role": "button", "name": "Send", "value": ""})(),
+                ]
+        self.assertEqual(V.view(S(10, 1)), V.view(S(90, 2)))
 
     def test_features_are_cheap_and_pure(self):
         import time

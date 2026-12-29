@@ -4,6 +4,7 @@ import Quickshell.Hyprland
 import Quickshell.Io
 import QtQuick
 import qs.theme
+import qs.controls
 
 // On-screen display for volume / mic / brightness / keyboard backlight.
 // Replaces the notification pop-ups: never takes keyboard focus and lets every
@@ -61,10 +62,11 @@ PanelWindow {
     Rectangle {
         id: card
         anchors.fill: parent
-        radius: Theme.radius
-        color: Theme.c.bg
+        radius: Theme.panelRadius(Theme.radius)
+        color: Theme.panelBg
         border.width: 1
-        border.color: Theme.c.border
+        border.color: Theme.panelBorder
+        GlassRim {}
         opacity: osd.shown ? 0.96 : 0
         Behavior on opacity { NumberAnimation { id: fade; duration: Theme.normal } }
 
