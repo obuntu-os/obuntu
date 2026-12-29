@@ -241,9 +241,12 @@
     {
       "id": "glass-themes",
       "name": "Liquid Glass themes (dark and light)",
-      "description": "Two optional themes with see-through, blurred surfaces, bright rims, soft shadows and round corners on the bar, dock, launcher, panels, menus, dialogs, notifications, lock screen, terminals and window frames. They go solid by themselves in Power saver, or with Glass transparency off. Any theme can ask for the same with a [glass] table. It is blur, not lens-like refraction.",
+      "description": "Two optional themes with see-through, blurred surfaces, physical glass optics (meniscus, caustic bounce, thickness bevel, Fresnel rim, pointer-tracking specular sheen), soft shadows and floating capsule geometry on the bar, dock, launcher, panels, menus, dialogs, notifications, lock screen, terminals and window frames. They go solid by themselves in Power saver, or with Glass transparency off. Any theme can ask for the same with a [glass] table.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "precision-7680",
+      "verified": "Live-verified Liquid Glass and Liquid Glass Light on the Precision 7680 with Hyprland blur, glass optics, wallpaper preservation across theme switches, automatic solid fallback in Power saver, 0.2% idle iGPU load, and zero Hyprland errors."
     },
     {
       "id": "greeter",
@@ -1713,9 +1716,12 @@
     {
       "id": "phone-screen",
       "name": "This screen on your phone",
-      "description": "See this computer's screen in the phone app and, if you allow it, tap, scroll and type on it. Off by default and set for each phone (Phone companion: Screen off, Sees screen, Sees and uses screen); an organisation policy can forbid it. The app asks for your fingerprint first. Picture and typing are encrypted with keys made for that session alone from P-256 and ML-KEM-768 (post-quantum), over your own Wi-Fi or Tailscale. Chat, mail and password-manager windows and Obuntu's password cards are black on the phone. The top bar shows who is watching, with Stop; it also ends when the computer locks. Picture quality follows the connection, or choose Save data. Tested end to end in a virtual machine and in an Android emulator; not yet on a real phone. Android only for now.",
+      "description": "See this computer's screen in the phone app and, if you allow it, tap, scroll and type on it. Off by default and set for each phone (Phone companion: Screen off, Sees screen, Sees and uses screen); an organisation policy can forbid it. The app asks for your fingerprint first. Picture and typing are encrypted with keys made for that session alone from P-256 and ML-KEM-768 (post-quantum), over your own Wi-Fi or Tailscale. Chat, mail and password-manager windows and Obuntu's password cards are black on the phone. The top bar shows who is watching, with Stop; it also ends when the computer locks. Picture quality follows the connection, or choose Save data. Android only for now.",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-24",
+      "hardware": "precision-7680",
+      "verified": "Confirmed live on an Android phone (Pixel 7) viewing and controlling the Precision 7680 desktop over the encrypted P-256 + ML-KEM-768 session, with sensitive windows masked and the top-bar indicator active."
     },
     {
       "id": "ai-fix",

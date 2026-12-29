@@ -4,14 +4,15 @@ display_name = "Liquid Glass"
 appearance = "dark"
 
 [glass]
-panel_opacity = 0.62
-bar_opacity = 0.62
-card_opacity = 0.42
-window_opacity = 0.78
-edge = 0.55
-shadow = 0.35
-radius = 22
-blur_size = 8
+panel_opacity = 0.50
+bar_opacity = 0.48
+card_opacity = 0.28
+window_opacity = 0.72
+edge = 0.85
+shadow = 0.40
+radius = 24
+blur_size = 7
 blur_passes = 3
-blur_brightness = 0.7
-blur_vibrancy = 0.3
+blur_brightness = 0.58
+blur_contrast = 1.28
+blur_vibrancy = 0.90
