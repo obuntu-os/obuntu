@@ -1,0 +1,34 @@
+#!/bin/bash
+# obuntu-close [address]: close the active (or given) window. Super+W, Super+Q and every × use it.
+# Apps where one slip stops running work ask first. The list is ~/.config/obuntu/ask-before-close: one window class per
+# line, # for comments; an empty file means never ask. Without that file, the default below counts.
+#   obuntu-close --asks CLASS   exit 0 when this app asks first
+DEFAULT_ASK="com.t3tools.T3Code"
+
+asks() {
+  local list="${XDG_CONFIG_HOME:-$HOME/.config}/obuntu/ask-before-close" line
+  [[ -n "$1" ]] || return 1
+  if [[ ! -e "$list" ]]; then [[ "${1,,}" == "${DEFAULT_ASK,,}" ]]; return; fi
+  while read -r line _ || [[ -n "$line" ]]; do
+    [[ -n "$line" && "$line" != \#* && "${line,,}" == "${1,,}" ]] && return 0
+  done < "$list"
+  return 1
+}
+
+[[ "${1:-}" == --asks ]] && { asks "${2:-}"; exit; }
+
+if [[ -n "${1:-}" ]]; then
+  win="$(hyprctl -j clients | jq -c --arg a "0x${1#0x}" '.[] | select(.address == $a)')"
+else
+  win="$(hyprctl -j activewindow)"
+fi
+IFS=$'\t' read -r addr class title < <(jq -r '[.address // "", .class // "", .title // ""] | map(gsub("[\t\n]"; " ")) | @tsv' <<<"$win" 2>/dev/null)
+[[ -n "$addr" ]] || exit 1
+
+if asks "$class"; then
+  # One question at a time: pressing the keys again must not stack dialogs (or answer the first one)
+  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/obuntu-close.lock"
+  flock -n 9 || exit 0
+  obuntu-form --confirm "Close ${title:-this app}?" "Anything still running in it stops, including AI agents." "Close" 9>&- || exit 0
+fi
+hyprctl dispatch closewindow "address:$addr" >/dev/null

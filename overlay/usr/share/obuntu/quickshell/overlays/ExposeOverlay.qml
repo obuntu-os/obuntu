@@ -558,7 +558,7 @@ PanelWindow {
             if (expose.quickLookWin && expose.quickLookWin.address === w.address) expose.quickLookWin = null;
             return;
         }
-        if (w.address) Hyprland.dispatch("closewindow address:" + w.address);
+        if (w.address) Hyprland.dispatch("exec obuntu-close " + w.address);
         else if (w.wayland) w.wayland.close();
         if (expose.quickLookWin && expose.quickLookWin.address === w.address) expose.quickLookWin = null;
         postActionRefresh.restart();

@@ -318,6 +318,8 @@ def classify(rel: str) -> str | None:
         "usr/local/lib/obuntu/sh/session-env.sh",
         "usr/local/lib/obuntu/sh/setup-greeter.sh",
         "usr/lib/tmpfiles.d/obuntu-greeter.conf",
+        "etc/pam.d/obuntu-lock",
+        "usr/lib/tmpfiles.d/obuntu-lock.conf",
         "usr/local/lib/obuntu/sh/network-handover.sh",
         "usr/share/applications/obuntu-appimage-handler.desktop",
         "usr/share/applications/obuntu-deb-install.desktop",
@@ -330,6 +332,7 @@ def classify(rel: str) -> str | None:
         "usr/local/bin/obuntu-dock",
         "usr/local/bin/obuntu-spacedock",
         "usr/local/bin/obuntu-window",
+        "usr/local/bin/obuntu-close",
         "etc/systemd/user/obuntu-window-gestures.service",
         "usr/local/bin/obuntu-expose",
         "etc/systemd/user/obuntu-tailscale-places.service",
@@ -446,6 +449,7 @@ exit 0
         "postinst": """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
+  systemd-tmpfiles --create /usr/lib/tmpfiles.d/obuntu-lock.conf 2>/dev/null || true
   fc-cache -f /usr/local/share/fonts 2>/dev/null || true
   update-mime-database /usr/share/mime 2>/dev/null || true
   update-desktop-database /usr/share/applications 2>/dev/null || true

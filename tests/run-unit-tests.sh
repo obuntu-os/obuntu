@@ -72,6 +72,8 @@ run "test-upstream-sync.py" python3 "$ROOT/tests/test-upstream-sync.py"
 run "test-setup-gui.py" python3 "$ROOT/tests/test-setup-gui.py"
 run "test-installer-alongside.sh" bash "$ROOT/tests/test-installer-alongside.sh"
 run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"
+run "test-lock-rules.sh" bash "$ROOT/tests/test-lock-rules.sh"
+run "test-close-asks-first.sh" bash "$ROOT/tests/test-close-asks-first.sh"
 run "test-setup-signin.sh" bash "$ROOT/tests/test-setup-signin.sh"
 run "test-keep-awake-nolock.sh" bash "$ROOT/tests/test-keep-awake-nolock.sh"
 
