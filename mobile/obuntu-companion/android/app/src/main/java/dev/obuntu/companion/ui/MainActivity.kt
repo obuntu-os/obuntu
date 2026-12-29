@@ -320,10 +320,14 @@ class MainActivity : FragmentActivity() {
             private set
     }
 
-    /** One signed-in connection for the My PC tab's regular look, instead of signing in again every few seconds. */
-    private var looker: Pair<String, CompanionApi>? = null
-    private suspend fun look(host: PairedHost) =
-        (looker?.takeIf { it.first == host.deviceId } ?: Pair(host.deviceId, buildApi(host)).also { looker = it }).second.fetchNativeInfo()
+    /** One signed-in connection for the My PC tab's regular look, rebuilt whenever the stored host address changes. */
+    private var looker: Pair<Pair<String, String>, CompanionApi>? = null
+    private suspend fun look(host: PairedHost): dev.obuntu.companion.model.NativeInfo {
+        val fresh = store.listHosts().find { it.deviceId == host.deviceId } ?: host
+        val key = fresh.deviceId to fresh.baseUrl
+        val api = looker?.takeIf { it.first == key }?.second ?: buildApi(fresh).also { looker = key to it }
+        return api.fetchNativeInfo()
+    }
 
     private fun buildApi(host: PairedHost): CompanionApi {
         val kp = ObuntuCrypto.generateOrLoadKeystoreKey(host.keyAlias)

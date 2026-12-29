@@ -147,7 +147,15 @@ class ScreenLink(private val connect: () -> CompanionApi, private val quality: S
     fun press(x: Float, y: Float) = send(at("down", x, y))
     fun release(x: Float, y: Float) = send(at("up", x, y))
     fun scroll(down: Int, right: Int) = send(JSONObject().put("t", "scroll").put("y", down).put("x2", right))
-    fun text(s: String) = send(JSONObject().put("t", "text").put("s", s))
+    fun text(s: String) {
+        if (s.isEmpty()) return
+        var i = 0
+        while (i < s.length) {
+            val end = minOf(i + MAX_TEXT_CHUNK, s.length)
+            send(JSONObject().put("t", "text").put("s", s.substring(i, end)))
+            i = end
+        }
+    }
     fun key(k: String, mods: List<String> = emptyList()) = send(JSONObject().put("t", "key").put("k", k).put("m", JSONArray(mods)))
     fun action(a: String) = send(JSONObject().put("t", "action").put("a", a))
 
@@ -156,7 +164,18 @@ class ScreenLink(private val connect: () -> CompanionApi, private val quality: S
         val box = RecordBox(ticket.keys.input, ticket.session)
         val call = api.viewCall(ticket.session) { out -> pump(out, box) }
         input = call
-        thread(name = "screen-input", isDaemon = true) { runCatching { call.execute().close() } }
+        thread(name = "screen-input", isDaemon = true) {
+            try {
+                call.execute().close()
+            } catch (_: Exception) {
+                // Handled below: if this input connection died mid-session, tear down video so run() reconnects both.
+            } finally {
+                if (!closed && input === call) {
+                    input = null
+                    video?.cancel()
+                }
+            }
+        }
     }
 
     private fun stopInput() {
@@ -184,6 +203,7 @@ class ScreenLink(private val connect: () -> CompanionApi, private val quality: S
         const val END = 3
         const val ALIVE = 1
         const val KEEP_ALIVE_MS = 4_000L
+        const val MAX_TEXT_CHUNK = 400
         const val MAX_RECORD = 16 * 1024 * 1024
     }
 }

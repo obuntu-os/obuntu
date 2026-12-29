@@ -250,6 +250,25 @@ class Watching(unittest.TestCase):
         self.env.devices.set_view("watch", c.ph.device)
         self.assertEqual(c.start()[0], 200)
 
+    def test_abandoned_start_expires_so_another_phone_is_not_blocked(self) -> None:
+        c1, c2 = self.phone("watch"), self.phone("watch")
+        self.assertEqual(c1.start()[0], 200)
+        self.assertEqual(c2.start()[0], 409)
+        self.view.session.started -= view.START_TIMEOUT + 1
+        self.assertEqual(c2.start()[0], 200)
+
+    def test_input_stops_immediately_after_stop_or_revoked_permission(self) -> None:
+        c = self.phone("control")
+        self.assertEqual(c.start()[0], 200)
+        s = self.view.session
+        s.streaming = True
+        self.view._shown(s, True)
+        self.view._state_file().unlink()
+        rec = c.up.seal(0, json.dumps({"t": "click", "x": 0.5, "y": 0.5}).encode())
+        self.assertFalse(self.view.feed(s, rec))
+        self.assertEqual(s.reason, "stopped")
+        self.assertEqual(self.done, [])
+
     def test_organisation_policy_wins(self) -> None:
         c = self.phone("control")
         with mock.patch.object(core, "policy_allows_view", lambda: (False, "no")):
@@ -519,6 +538,10 @@ class Private(unittest.TestCase):
             self.assertFalse(full(cls, c), c)
         self.assertTrue(full(title, "Inbox (3) - Gmail - Zen"))
         self.assertFalse(full(title, "How teams work - Wikipedia"))
+        self.assertIsNotNone(re.fullmatch(view.PRIVATE_LAYERS, "obuntu-computer-hud"))
+        with mock.patch("ai.providers.load_full_policy", lambda: {"computer": {"cloud_screenshot_unblock_apps": ["Slack"]}}):
+            cls2, _ = view.private_patterns()
+            self.assertTrue(full(cls2, "Slack"), "cloud screenshot exceptions must not reveal chat windows on the phone")
 
     def test_hide_reports_failure(self) -> None:
         said = []

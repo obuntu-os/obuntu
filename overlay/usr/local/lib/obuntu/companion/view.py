@@ -268,7 +268,7 @@ def open_capture(mon: dict[str, Any], quality: str, start: Callable[[list[str]],
 
 # --------------------------------------------------------------------------- private windows stay on the computer
 HIDE = "obuntuphoneview"
-PRIVATE_LAYERS = r"^(notifications|obuntu-(polkit|clipboard|form|secret|dialog|prompt|share-picker).*)$"
+PRIVATE_LAYERS = r"^(notifications|obuntu-(polkit|clipboard|form|secret|dialog|prompt|share-picker|computer-hud).*)$"
 
 
 def _re2(rx: re.Pattern[str]) -> str:
@@ -278,7 +278,8 @@ def _re2(rx: re.Pattern[str]) -> str:
 
 
 def private_patterns() -> tuple[str, str]:
-    """(class, title) patterns of the windows a phone never sees: the same list that keeps them from cloud AI."""
+    """(class, title) patterns of the windows a phone never sees: all built-in private/chat/mail rules plus any
+    organisation/user extras (never weakened by cloud-screenshot unblock exceptions)."""
     from computer import cloud_guard as cg
     try:
         from ai import providers as ap
@@ -286,11 +287,9 @@ def private_patterns() -> tuple[str, str]:
     except Exception:
         policy = {}
     bl = cg.load_blocklist(policy)
-    keep = [(label, core_, rx) for label, core_, rx in cg.BUILTIN if core_ or label.lower() not in bl.unblocked]
-    titles = [(label, core_, rx) for label, core_, rx in cg._TITLE_RE if core_ or label.lower() not in bl.unblocked]
     extra = [re.sub(r"([^A-Za-z0-9 ])", r"\\\1", n) for n in bl.org_extra + bl.user_extra]
-    return (r"(?i).*(?:%s).*" % "|".join([_re2(rx) for _l, _c, rx in keep] + extra),
-            r"(?i).*(?:%s).*" % "|".join([_re2(rx) for _l, _c, rx in titles] + extra))
+    return (r"(?i).*(?:%s).*" % "|".join([_re2(rx) for _l, _c, rx in cg.BUILTIN] + extra),
+            r"(?i).*(?:%s).*" % "|".join([_re2(rx) for _l, _c, rx in cg._TITLE_RE] + extra))
 
 
 def _hyprctl(*args: str) -> bool:
@@ -485,6 +484,8 @@ class Viewer:
             return 503, {"error": "missing", "message": "The computer needs wf-recorder: sudo apt install wf-recorder"}
         with self._lock:
             cur = self.session
+            if cur and not cur.ended.is_set() and not cur.streaming and time.monotonic() - cur.started > START_TIMEOUT:
+                cur.end("expired")
             if cur and not cur.ended.is_set():
                 if cur.device != dev["id"]:
                     return 409, {"error": "busy", "message": "Another phone is watching this computer."}
@@ -626,6 +627,10 @@ class Viewer:
     def feed(self, s: Session, record: bytes) -> bool:
         """One encrypted record from the phone. False = stop reading (tampered with, or over)."""
         if s.ended.is_set() or not s.streaming:
+            return False
+        why = self._still(s)
+        if why:
+            s.end(why)
             return False
         try:
             kind, payload = s.up.open(record)
