@@ -105,10 +105,7 @@ def set_image(path: str):
     p = pathlib.Path(path).expanduser().resolve()
     if not p.is_file() or p.suffix.lower() not in ap.IMAGE_EXTS:
         raise SystemExit(f"Not a PNG, JPEG or WebP image: {path}")
-    if str(p) == theme_wallpaper():
-        ap.save_prefs(wallpaper=None)
-    else:
-        ap.save_prefs(wallpaper=str(p))
+    ap.save_prefs(wallpaper=str(p))
     apply()
 
 
