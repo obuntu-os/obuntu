@@ -217,7 +217,7 @@ for line in \
 done
 
 # 11) Static systemd drop-ins & shutdown timeouts
-grep -Fqx 'DefaultTimeoutStopSec=10s' "$ROOT/overlay/etc/systemd/system.conf.d/90-obuntu-shutdown.conf"
+grep -Fqx 'DefaultTimeoutStopSec=25s' "$ROOT/overlay/etc/systemd/system.conf.d/90-obuntu-shutdown.conf"
 grep -Fqx 'TimeoutStopSec=5s' "$ROOT/overlay/etc/systemd/system/user@.service.d/90-obuntu-shutdown.conf"
 grep -Fqx 'MemoryMin=1G' "$ROOT/overlay/etc/systemd/system/user.slice.d/10-obuntu-memory.conf"
 grep -Fqx 'MemoryMin=1G' "$ROOT/overlay/etc/systemd/system/user-.slice.d/10-obuntu-memory.conf"

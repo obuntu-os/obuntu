@@ -257,10 +257,16 @@ cursor {
 }
 env = OBUNTU_GREETER_DATA,${WORK}/greeter.json
 env = OBUNTU_GREETER_MARKER,${MARKER}
-exec-once = quickshell -p ${SHARE}/greeter.qml > ${WORK}/quickshell.log 2>&1; hyprctl dispatch exit
+exec-once = quickshell -p ${SHARE}/greeter.qml > ${WORK}/quickshell.log 2>&1; read -r hp < ${WORK}/hypr.pid 2>/dev/null && kill -KILL "\$hp" 2>/dev/null || hyprctl dispatch exit
 EOF
 
-Hyprland --config "$WORK/hyprland.conf" > "$WORK/hyprland.log" 2>&1
+# Work around upstream hyprland 0.53.3 / libaquamarine9 0.10.0 static-destruction
+# SIGSEGV in Aquamarine::CLogger::log during exit()/__cxa_finalize. Once quickshell
+# finishes (after handing the session to greetd and writing $MARKER), terminating
+# the greeter compositor with SIGKILL lets the kernel close the DRM master fd
+# cleanly without dumping core.
+bash -c 'echo $$ > "$1"; shift; exec "$@"' _ "${WORK}/hypr.pid" \
+  Hyprland --config "$WORK/hyprland.conf" > "$WORK/hyprland.log" 2>&1
 rc=$?
 
 if [[ -f "$MARKER" ]]; then
