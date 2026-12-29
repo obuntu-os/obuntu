@@ -3,14 +3,15 @@
 
   obuntu-cooling status [--json]      mode, CPU and skin temperature, fan speeds, BIOS thermal mode
   obuntu-cooling set cool|balanced|quiet|performance
-                                      platform profile + power-profiles-daemon + (where the firmware
+                                      fan mode (platform profile) + (where the firmware
                                       allows it) the BIOS thermal mode. One password prompt, and only
                                       when something needs root. A BIOS change applies after a restart.
-  obuntu-cooling daemon               (obuntu-cooling.service, root) keeps the chosen mode after PPD
-                                      or a restart reset it; follows a PPD profile change
+  obuntu-cooling daemon               (obuntu-cooling.service, root) keeps the chosen mode, and the
+                                      CPU below 90 °C in every mode
   obuntu-cooling root-set MODE        the root half that pkexec runs
 
-Cool: fans work earlier. Balanced: the maker's default. Quiet: low fans, warmer. Performance: full speed.
+Cool: fans work earlier. Balanced: the maker's default. Quiet: low fans, slower. Performance: fastest.
+The power mode (Power saver, Balanced, Performance) is separate: how the CPU trades speed for battery.
 """
 import json
 import os
@@ -48,6 +49,8 @@ def say_status(as_json: bool) -> int:
     print("CPU %s, skin %s" % (f(t["cpu"]), f(t["skin"])))
     if st.get("cpu_perf_pct") is not None and st["cpu_perf_pct"] < 100:
         print("CPU boost cap: %d%% (thermal protection)" % st["cpu_perf_pct"])
+    if st.get("limit"):
+        print("Kept below %d °C by the CPU itself" % st["limit"])
     for fan in st["fans"]:
         print("%s: %d rpm" % (fan["label"], fan["rpm"]))
     if st["bios"]["present"]:
@@ -61,7 +64,8 @@ def do_set(mode: str, as_json: bool) -> int:
     if mode not in c.MODES:
         print(json.dumps({"ok": False, "error": "unknown cooling mode"}) if as_json else "unknown cooling mode", file=sys.stderr)
         return 2
-    c.set_ppd(env, mode)                       # no password: PPD's own D-Bus policy
+    if c.tied(env):                            # else the power mode is its own setting: leave it alone
+        c.set_ppd(env, mode)                   # no password: PPD's own D-Bus policy
     res = {"ok": True, "mode": mode, "restart": False, "notes": []}
     if c.plan(env, mode)["needs_root"]:        # re-planned: PPD may already have moved the platform profile
         if os.geteuid() == 0:

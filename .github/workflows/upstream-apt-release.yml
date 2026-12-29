@@ -79,24 +79,21 @@ jobs:
             build/debs/obuntu-flea_*.deb
 
   unit-tests:
-    # Every Obuntu unit-test suite, each in its own process, on the Ubuntu release we ship
+    # Every Obuntu unit-test suite, each in its own process, directly on GitHub's native Ubuntu 26.04 runner
+    # (avoids public.ecr.aws anonymous Data limit exceeded container pull failures)
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/ubuntu:26.04   # official image via AWS's public mirror (Docker Hub rate-limits GitHub runners)
     steps:
       - name: Install test dependencies
         run: |
           # Ubuntu's mirrors can be mid-sync (Hash Sum mismatch): retry instead of failing the run
-          for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i"; sleep 30; done
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+          for i in 1 2 3 4 5; do sudo apt-get -o Acquire::Retries=3 update -qq && break; echo "apt index retry $i"; sleep 30; done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             python3 python3-yaml python3-pil python3-gi gir1.2-glib-2.0 make git ca-certificates bash coreutils procps jq python3-cryptography \
-            fdisk e2fsprogs
+            fdisk e2fsprogs logrotate
       - uses: actions/checkout@v4
       - name: Run all unit tests
-        # As a normal user, like a real desktop session (the desktop and Pilot code never runs as root)
-        run: |
-          useradd -m tester
-          chown -R tester: "$GITHUB_WORKSPACE"
-          runuser -u tester -- env HOME=/home/tester ./tests/run-unit-tests.sh
+        # Runs as the unprivileged runner user; run-unit-tests.sh gives every suite a clean throwaway HOME and XDG_RUNTIME_DIR
+        run: ./tests/run-unit-tests.sh
 
   verify-and-package:
     needs: [build-quickshell, unit-tests]

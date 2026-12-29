@@ -74,6 +74,7 @@ run "test-installer-alongside.sh" bash "$ROOT/tests/test-installer-alongside.sh"
 run "test-hypridle-sources.sh" bash "$ROOT/tests/test-hypridle-sources.sh"
 run "test-lock-rules.sh" bash "$ROOT/tests/test-lock-rules.sh"
 run "test-close-asks-first.sh" bash "$ROOT/tests/test-close-asks-first.sh"
+run "test-setup-signin.sh" bash "$ROOT/tests/test-setup-signin.sh"
 run "test-keep-awake-nolock.sh" bash "$ROOT/tests/test-keep-awake-nolock.sh"
 
 # Shell tests that use stand-in programs only
@@ -103,6 +104,7 @@ run "qml-smoke-installer" bash "$ROOT/tests/qml-smoke-installer.sh"
 
 run "feature-status --check" python3 "$ROOT/scripts/gen-feature-status.py" --check
 run "test-privacy-hwctl.sh" bash "$ROOT/tests/test-privacy-hwctl.sh"
+run "test-fail2ban-log-idle.sh" bash "$ROOT/tests/test-fail2ban-log-idle.sh"
 run "test-site-badges.py" python3 "$ROOT/tests/test-site-badges.py"
 run "test-site-downloads.py" python3 "$ROOT/tests/test-site-downloads.py"
 run "test-site-designs.py" python3 "$ROOT/tests/test-site-designs.py"

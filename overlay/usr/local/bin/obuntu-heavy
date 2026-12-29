@@ -7,8 +7,8 @@
                                    "Background AI work": Light 25%, Normal 50% (default), Full no cap
                                    of all CPU cores; no argument prints the current one
   obuntu-heavy status [--json]     level, cap
-  obuntu-heavy guard               (obuntu-heavy-guard.service) pause the slice above 90 °C for 30 s,
-                                   resume below 80 °C, with a notification each time
+  obuntu-heavy guard               (obuntu-heavy-guard.service) pause the slice above 86 °C for 30 s,
+                                   resume below 78 °C, with a notification each time
 
 OBUNTU_HEAVY=off runs the next command at full speed outside the slice.
 """

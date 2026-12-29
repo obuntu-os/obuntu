@@ -15,6 +15,7 @@ import atexit
 import base64
 import io
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -378,23 +379,71 @@ class LocalVisionTests(unittest.TestCase):
         obj = jsonplan.parse_reply("Action: finished(content='All done')")
         self.assertEqual(jsonplan.to_action(obj, o, mode="pixels").kind, "done")
 
-    def _zoom(self, *replies, size=(1920, 1080)):
+    def _zoom(self, *replies, size=(1920, 1080), model="obuntu-actor-vl"):
         from PIL import Image
-        rec = Recorder(*({"choices": [{"message": {"content": r}}]} for r in replies))
-        b = P.LocalVisionPilot(protocol="openai", model="obuntu-actor-vl", transport=rec, probe=lambda u, p: ["obuntu-actor-vl"])
+        rec = Recorder(*(r if isinstance(r, dict) else {"choices": [{"message": {"content": r}}]} for r in replies))
+        b = P.LocalVisionPilot(protocol="openai", model=model, transport=rec, probe=lambda u, p: [model])
         with tempfile.TemporaryDirectory() as td:
             shot = pathlib.Path(td) / "s.png"
             Image.new("RGB", size, (9, 9, 9)).save(shot)
             o = obs(w=1920, h=1080)
             o.screenshot_path = str(shot)
             r = b.step(b.start("go"), o, policy(mode="local"))
-        return r.actions[0], rec.calls
+        return (r.actions[0] if r.actions else r), rec.calls
+
+    @staticmethod
+    def _sure(text, *weak, p=0.3):
+        """A reply with every character its own token; the ones at `weak` have probability p, the others 1."""
+        tokens = [{"token": c, "logprob": math.log(p) if i in weak else 0.0} for i, c in enumerate(text)]
+        return {"choices": [{"message": {"content": text}, "logprobs": {"content": tokens}}]}
+
+    def test_click_question_keeps_the_request_and_leaves_planning_alone(self):
+        act, calls = self._zoom('{"action":"click","x":100,"y":100,"say":"Clicking View"}', "(800, 500)", "(625, 500)")
+        plan, point, zoom = (c["payload"]["messages"] for c in calls)
+        self.assertEqual([m["role"] for m in plan], ["system", "user"])
+        self.assertEqual([c["type"] for c in plan[1]["content"]], ["text", "image_url"])
+        for messages in (point, zoom):
+            self.assertEqual([c["type"] for c in messages[0]["content"]], ["image_url", "text"])
+            self.assertTrue(messages[0]["content"][1]["text"].endswith("Instruction: go"))
+        self.assertEqual(act.say, "Clicking View")
+        self.assertGreater(act.x, 1300)  # near the click answer (800 of 1000), not the plan's own point
+
+    def test_later_clicks_look_for_the_step_and_the_request(self):
+        f = local_vlm.click_instruction
+        self.assertEqual(f("Clicking View", "go", False), "Clicking View (step towards: go)")
+        self.assertEqual((f("Clicking View", "", True), f("", "go", False), f("go", "go", False)), ("Clicking View", "go", "go"))
+
+    def test_zoom_is_skipped_only_when_the_click_is_sure(self):
+        plan = '{"action":"click","x":100,"y":100,"say":"Save"}'
+        act, calls = self._zoom(plan, self._sure("(500, 500)"))
+        self.assertEqual((len(calls), act.x, act.y), (2, 960, 540))
+        for weak in (1, 7):  # first digit of x, second digit of y
+            self.assertEqual(len(self._zoom(plan, self._sure("(500, 500)", weak), "(500, 500)")[1]), 3, weak)
+        self.assertEqual(len(self._zoom(plan, self._sure("(500, 500)", 3), "(500, 500)")[1]), 2)  # last digit hardly matters
+
+    def test_point_confidence_needs_probabilities(self):
+        for data in ({}, {"choices": []}, {"choices": [{"logprobs": None}]}, self._sure("nothing here")):
+            self.assertEqual(local_vlm.point_confidence(data), 0.0)
+        self.assertAlmostEqual(local_vlm.point_confidence(self._sure("(12, 7)", 1, 2, p=0.5)), 0.25)
+
+    def test_unreadable_answer_keeps_the_planned_click(self):
+        act, _ = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "no idea", "no idea")
+        self.assertEqual((act.x, act.y), (960, 540))
+
+    def test_only_clicks_of_obuntu_actors_are_asked(self):
+        self.assertEqual(len(self._zoom('{"action":"type","text":"hi","say":"Typing"}')[1]), 1)
+        plan = '{"action":"click","x":500,"y":500,"say":"Save"}'
+        _, calls = self._zoom(plan, "(500, 500)", model="qwen3-vl-8b")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Instruction: Save", calls[1]["payload"]["messages"][0]["content"][1]["text"])
+        with mock.patch.dict(os.environ, {"OBUNTU_PILOT_POINT_QUESTION": "off"}):
+            self.assertEqual(len(self._zoom(plan, "(500, 500)")[1]), 2)
 
     def test_cascade_zooms_into_the_native_capture_not_the_small_copy(self):
         from PIL import Image
-        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(510, 500)")
-        self.assertEqual(len(calls), 2)
-        url = calls[1]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
+        act, calls = self._zoom('{"action":"click","x":500,"y":500,"say":"Save"}', "(500, 500)", "(510, 500)")
+        self.assertEqual(len(calls), 3)
+        url = calls[2]["payload"]["messages"][0]["content"][0]["image_url"]["url"]
         with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as crop:
             self.assertEqual(crop.size, (1024, 665))
         self.assertEqual((act.x, act.y), (970, 540))

@@ -111,12 +111,13 @@ def configured_port(default: int = 8080) -> int:
 
 
 def find_inferd() -> str:
-    """obuntu-inferd lives next to the llama.cpp libraries it was built against."""
+    """obuntu-inferd lives next to the llama.cpp libraries it was built against: in its own folder when it has newer
+    ones, else beside llama-server."""
     xdg = os.environ.get("XDG_DATA_HOME", "").strip()
     data_root = pathlib.Path(xdg).expanduser() if xdg else pathlib.Path.home() / ".local/share"
     override = os.environ.get("OBUNTU_INFERD", "").strip()
     paths = [pathlib.Path(override).expanduser()] if override else []
-    paths.append(data_root / "obuntu/llm-engines/llama-cuda/obuntu-inferd")
+    paths += [data_root / "obuntu/llm-engines" / d / "obuntu-inferd" for d in ("inferd", "llama-cuda")]
     return next((str(p) for p in paths if p.is_file() and os.access(p, os.X_OK)), "")
 
 
@@ -185,6 +186,7 @@ def inferd_argv(server_argv: list[str], binary: str = "obuntu-inferd", *,
             # Check wording repeated from earlier answers several tokens at a time: about 0.2 s less per click,
             # same accuracy (741 screens, 2 answers better and 2 worse).
             "--guess", "10"]
+    # The picture budget stays the same: with a lighter screenshot the actor misread small menus when planning.
     for flag in ("--image-min-tokens", "--image-max-tokens", "--alias"):
         if val(flag):
             argv += [flag, val(flag)]
@@ -223,7 +225,7 @@ def _terminate_proc(proc: subprocess.Popen | None, timeout: float = 10.0) -> Non
 def _inferd_env(binary: str, env: dict[str, str]) -> dict[str, str]:
     prev = env.get("LD_LIBRARY_PATH", "")
     lib = str(pathlib.Path(binary).resolve().parent)
-    return {**env, "LD_LIBRARY_PATH": f"{lib}:{prev}" if prev else lib}
+    return {**env, "LD_LIBRARY_PATH": f"{lib}:{prev}" if prev else lib, "OBUNTU_BACKEND_DIR": lib}
 
 
 def _run_inferd(argv: list[str], env: dict[str, str], port: int) -> bool:

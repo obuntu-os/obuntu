@@ -201,10 +201,11 @@ PanelWindow {
         anchors.verticalCenterOffset: -12
         width: Math.min(520, parent.width - 40)
         height: Math.min(body.implicitHeight + 40, parent.height - 136)
-        radius: Theme.radiusLg
-        color: Theme.c.bg
+        radius: Theme.panelRadius(Theme.radiusLg)
+        color: Theme.panelBg
         border.width: 1
-        border.color: Theme.c.border
+        border.color: Theme.panelBorder
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent }
         Accessible.role: Accessible.Dialog
         Accessible.name: (form.spec && form.spec.title) || "Question"

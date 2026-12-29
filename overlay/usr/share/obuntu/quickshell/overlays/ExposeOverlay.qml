@@ -775,7 +775,7 @@ PanelWindow {
         // Full-screen dimmed backdrop; clicking empty space dismisses Exposé cleanly (no click-through)
         Rectangle {
             anchors.fill: parent
-            color: Theme.alpha(expose.theme.bg, Theme.dark ? 0.80 : 0.72)
+            color: Theme.alpha(expose.theme.bg, Theme.isGlass ? 0.55 : Theme.dark ? 0.80 : 0.72)
         }
         Rectangle {
             anchors.fill: parent

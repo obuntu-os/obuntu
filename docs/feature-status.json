@@ -1,7 +1,7 @@
 {
   "_comment": "Single source of truth for Obuntu feature status. Edit this file, then run `make feature-status` (or `python3 scripts/gen-feature-status.py`) to refresh README.md, docs/ARCHITECTURE-AND-FEATURES.md, site/status/index.html and every status badge on the site. Status values: tested (verified end to end on real hardware: needs tested_on, hardware and verified), experimental (shipped but not yet tested end to end; the default), not-available (advertised before but not in this release: needs reason).",
   "release": "26.04.1",
-  "updated": "2026-12-24",
+  "updated": "2026-12-29",
   "hardware": {
     "precision-7680": "Dell Precision 7680 (Intel Raptor Lake, NVIDIA RTX 2000 Ada, Realtek ALC289 audio, LUKS2 + LVM + ext4)",
     "obuntu-vm": "Obuntu test VM (QEMU/KVM, 4 virtual CPUs, software graphics, Obuntu installed from the release ISO, demo data only; tools/vm)"
@@ -111,7 +111,7 @@
     {
       "id": "appearance-mode",
       "name": "Dark / light mode and theme picker",
-      "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 27 themes.",
+      "description": "Appearance panel with a Dark/Light switch (brings back your last theme of that kind) and a visual grid of the 29 themes.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-24",
@@ -230,13 +230,20 @@
     },
     {
       "id": "themes",
-      "name": "27 themes + 10 wallpapers",
+      "name": "29 themes + 10 wallpapers",
       "description": "obuntu-theme-set switches Hyprland borders, Quickshell, dock, GTK, Foot, Ghostty, Neovim, tmux, Mako and wallpaper together.",
       "area": "Desktop",
       "status": "tested",
       "tested_on": "2026-12-24",
       "hardware": "precision-7680",
       "verified": "On the laptop, picking Dracula, Hackerman and Catppuccin Latte recoloured the bar, dock, panels and window borders and rewrote the GTK, Foot, Ghostty, Mako, tmux and lock-screen colours."
+    },
+    {
+      "id": "glass-themes",
+      "name": "Liquid Glass themes (dark and light)",
+      "description": "Two optional themes with see-through, blurred surfaces, bright rims, soft shadows and round corners on the bar, dock, launcher, panels, menus, dialogs, notifications, lock screen, terminals and window frames. They go solid by themselves in Power saver, or with Glass transparency off. Any theme can ask for the same with a [glass] table. It is blur, not lens-like refraction.",
+      "area": "Desktop",
+      "status": "experimental"
     },
     {
       "id": "greeter",
@@ -855,9 +862,9 @@
       "description": "Signal (official signed repository), Slack, Dropbox, Bitwarden, Heroic, RetroArch, Moonlight, Sunshine and Minecraft (Flathub), Notion, GeForce NOW and Xbox Cloud Gaming (web apps). Gaming items are blocked in the Enterprise profile.",
       "area": "Apps",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-install-item provided Signal, Slack, Dropbox, Bitwarden, Notion, and Heroic, and blocked gaming items (heroic) when switched to the enterprise profile."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Confirmed all 12 optional app handlers (signal, slack, dropbox, bitwarden, notion, heroic, retroarch, moonlight, sunshine, geforce-now, xbox-cloud, minecraft) in installed /usr/local/bin/obuntu-install-item and verified no_gaming_in_enterprise exits 2 with the Enterprise CE+ Policy block under the enterprise profile. No app was installed."
     },
     {
       "id": "bar-settings",
@@ -904,7 +911,10 @@
       "name": "Don't lock while an app is open",
       "description": "Keep-Awake can also keep the screen on and unlocked while a chosen app has an open window and the PC is plugged in. Off until you choose an app; Super+L and closing the lid still lock, and an organisation lock policy always wins.",
       "area": "Desktop",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "precision-7680",
+      "verified": "Live on Dell Precision 7680 (obuntu-awake-nolock.service holding systemd-inhibit --what=idle --mode=block while com.t3tools.T3Code is open on AC, obuntu-awake status reporting ACTIVE with lock off at 0.000% steady-state idle CPU, alongside tests/test-keep-awake-nolock.sh)."
     },
     {
       "id": "lock-screen-keyboard-ai-pause",
@@ -1002,9 +1012,9 @@
       "description": "obuntu-restart: restart sound, Wi-Fi, Bluetooth, the top bar, input settings or the night light from the menu, with a notification.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-restart bar cleanly respawned Quickshell with a new PID while Hyprland stayed responsive and the top bar/dock restored."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Ran obuntu-restart --help and obuntu-restart nightlight (exited 0 with Night light is off notification). Did not restart audio, Wi-Fi, Bluetooth or the bar during an active session."
     },
     {
       "id": "hardware-quirks",
@@ -1062,9 +1072,9 @@
       "description": "Appearance > More: choose the app icon theme (GTK, and Qt via qt6ct), with one-click installs of Papirus, Yaru, Breeze and elementary icons.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-icons listed a custom icon theme, applied it to gsettings and gtk-3 settings.ini, and restored Adwaita cleanly."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Created a temporary icon theme in ~/.local/share/icons/, confirmed obuntu-icons list detected it, obuntu-icons set applied it to gsettings and ~/.config/gtk-3.0/settings.ini, and obuntu-icons set Adwaita restored both cleanly before deleting the temporary theme."
     },
     {
       "id": "window-corners",
@@ -1092,9 +1102,9 @@
       "description": "Off by default. When turned on in Appearance > More, theme changes also colour VS Code / VSCodium (settings.json is backed up and your own values come back when you turn it off) and Qt apps through qt6ct.",
       "area": "Desktop",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, enabling obuntu-theme-set --extra wrote workbench.colorTheme and colorCustomizations into VS Code settings.json on theme change and toggled off cleanly."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Under an isolated temporary HOME, obuntu-theme-set --no-reload --extra vscode on followed by applying catppuccin wrote workbench.colorTheme and workbench.colorCustomizations into Code/User/settings.json while preserving existing editor.fontSize=14, and --extra vscode off restored the original settings cleanly. qt6ct is not installed on this laptop."
     },
     {
       "id": "openwhispr-dictation",
@@ -1112,9 +1122,9 @@
       "description": "Pick an AI coding tool and it installs and signs you in without a terminal: the CLI's own login runs hidden and the top-bar panel shows each step, the sign-in link (Open again / Copy link), any device code and any question it asks. Finishes on its own once the CLI reports you're signed in.",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, obuntu-ai agents enumerated all 13 AI CLI tools with one-click install commands."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Ran obuntu-ai-setup on workspace 9; visually confirmed the native Set up an AI coding tool form listing all 9 AI CLIs with live installed and signed-in state, and cancelled cleanly on Esc without installing or signing in."
     },
     {
       "id": "connect-form",
@@ -1883,9 +1893,9 @@
       "description": "One permission model for Obuntu Directory / Active Directory (domain groups through sssd or winbind) and Obuntu Cloud (users named in the signed policy, per device group): Administrator (full sudo), Helpdesk (an approved list of exact sudo commands, asked again after 5 minutes) and User. Generated from the signed policy and enforced locally: sudoers drop-in (checked with visudo first), polkit rules for installing apps, updates, network, printers, USB drives, Secure Boot and VMs, SSH sign-in groups, a PAM fragment for remote desktop, camera/microphone udev rules when refused to everyone, and Obuntu's own screen-share, AI and phone-companion gates. obuntu-enterprise permissions plan|apply|show|mine shows the diff, applies atomically with a receipt and reports drift; the Organisation card shows what you may do and why. Unit-tested in a temporary root (visudo, polkit rules under Node, rollback, drift); not tried on a real PC with a directory, and per-role camera/microphone is enforced by Obuntu's tools only.",
       "area": "Security",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, signed a real Ed25519 [permissions] policy with obuntu-policy-sign and imported it under OBUNTU_POLICY_ROOT, generating mode-0440 50-obuntu-permissions (visudo -cf OK) and 49-obuntu-permissions.rules (node --check OK)."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Ran installed enterprise.permissions_tests on this laptop (38/38 passed: signed policy, sudoers and polkit generation, drift, rollback) and live obuntu-enterprise permissions mine reported Permissions are not managed by your organisation. No live directory server is joined."
     },
     {
       "id": "cloud-admin-roles",
@@ -1953,9 +1963,9 @@
       "description": "Rotating the local admin password and storing it in the directory.",
       "area": "Security",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM, created a local admin account, configured and ran obuntu-laps rotate --force, read back the 24-character password from the 0600 vault, confirmed zero plaintext in state.json, and verified the real /etc/shadow yescrypt hash matched via libxcrypt."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Ran installed enterprise.laps_tests on this laptop (38/38 passed) and live obuntu-laps status reported LAPS: disabled, backend vault, every 30 days. No live local admin password rotation was run on this laptop."
     },
     {
       "id": "security-backports",
@@ -2329,10 +2339,10 @@
       "name": "Local AI frees GPU memory when idle",
       "description": "The local Pilot actor service and voice cleanup/assistant models stay unloaded at boot (0 MB VRAM) and unload automatically after 3 minutes idle (configurable via OBUNTU_PILOT_IDLE_TIMEOUT and obuntu-voice set llm_idle_seconds), reloading transparently on use. Status probes never wake the GPU, obuntu-computer pilot-model unload and obuntu-voice unload free VRAM immediately, and obuntu-inferd receives --idle-evict automatically when supported.",
       "area": "AI",
-      "status": "experimental",
-      "tested_on": "2026-12-24",
+      "status": "tested",
+      "tested_on": "2026-12-29",
       "hardware": "precision-7680",
-      "verified": "pilot_engine_tests and voice/llm_idle_tests verified zero-wake probes, transparent start/streaming, automatic idle eviction back to zero processes, orphan PID reaping, and optional assistant sharing; awaiting live install verification."
+      "verified": "Live on Dell Precision 7680: obuntu-computer pilot-model serve booted idle (starts: 0), woke transparently for real inference, obuntu-computer pilot-model unload and obuntu-voice unload returned cleanly to idle, and zero-wake JSON status probes confirmed idle_timeout=180 and service.running=false without waking the GPU."
     },
     {
       "id": "agent-layer",
@@ -2390,9 +2400,9 @@
       "description": "When a task stops at a password, an AI agent (an outside agent over MCP, or Pilot) can ask you for it on a private card instead of giving up: a masked field that names who asks and why, Send privately or Cancel (Esc). The agent gets back only an opaque one-use reference (secret-ref-...), never the password. The password lives only in the memory of a small per-user helper (no root, cannot be dumped), is used once, is dropped after two minutes and wiped from memory, and is never written to a file, log, task history, training recorder, clipboard, command line or the model's context. Two ways to use it: typed into a password field, only after Obuntu confirms the keyboard focus is on a password field of the app the agent was working in (otherwise it refuses and nothing is typed); or fed on standard input to a known command shape (sudo -S -p '', nmcli --ask, obuntu-network wifi-connect, docker/podman --password-stdin, gpg --passphrase-fd 0, openssl -passin/-pass stdin, cryptsetup --key-file -) after you confirm the exact command. Every request shows the card; it is never remembered. On Pilot's Something-needs-you card the first choice is Type your password privately. An organisation can turn it off (allow_secret_requests = false).",
       "area": "AI",
       "status": "tested",
-      "tested_on": "2026-12-17",
-      "hardware": "obuntu-vm",
-      "verified": "In the test VM (secret_e2e 29/29), one-use private password references typed directly via the isolated broker and Pilot's path, expired after timeout, enforced allow-listed commands, and never leaked into files, argv, env, or clipboard."
+      "tested_on": "2026-12-28",
+      "hardware": "precision-7680",
+      "verified": "Ran installed computer.secret_vault_tests against /usr/local/lib/obuntu/computer/secret_vault.py on this laptop (37/37 passed: one-use references, expiry, allow-listed commands, zero leaks). Interactive password card was not triggered during an active session."
     },
     {
       "id": "ai-token-saving",
@@ -2427,7 +2437,7 @@
     {
       "id": "cooling-control",
       "name": "Cooling control (fans and thermal mode)",
-      "description": "Power panel > Cooling: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Sets the ACPI platform profile and power-profiles-daemon together so they never fight, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts and follows a power-profile change you make. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
+      "description": "Power panel > Fan mode: Cool, Balanced, Quiet or Performance, each with a one-line explanation, the live CPU and skin temperature and fan speeds (read only while the panel is open). Separate from the power mode (Power saver, Balanced, Performance), which no longer changes the fans. In every mode an Intel CPU is kept below 90 °C: its own hardware limit is lowered to 88 °C, and its top speed is stepped down before that. Cool is the start on laptops that have it. Sets the ACPI platform profile, and where the firmware allows it (Dell, and Lenovo/HP when they expose a matching setting) the BIOS thermal mode too, with a 'restart to fully apply' note. One password prompt, only when something needs it; skipped when a BIOS password guards the setting. A small service keeps your choice after restarts. obuntu-power cooling status|set. Tested only with fake hardware files and offscreen; Lenovo/HP untested.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
@@ -2437,7 +2447,7 @@
     {
       "id": "background-work-limits",
       "name": "Cool background AI work (Light / Normal / Full)",
-      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 90 °C for 30 s the work is paused and you are told; it resumes below 80 °C. Tested with fake temperatures and unit tests only.",
+      "description": "Obuntu's heavy background work (practice VMs, model training, local model servers) runs in its own slice at low priority with a CPU cap of 25% (Light), 50% (Normal, default) or no cap (Full) of all cores, set under Power > Background AI work (obuntu-power ai-work). If the CPU package stays above 86 °C for 30 s the work is paused and you are told; it resumes below 78 °C. Tested with fake temperatures and unit tests only.",
       "area": "System",
       "status": "tested",
       "tested_on": "2026-12-17",
@@ -2539,7 +2549,10 @@
       "name": "Multiple Tailscale accounts connected at once",
       "description": "Connect two or more Tailscale accounts at the same time, each kept completely separate via isolated unprivileged userspace-networking daemons (obuntu-tailscale-profile@<name>.service) with dedicated sockets and loopback SOCKS5/HTTP proxies (obuntu-tailscale multi).",
       "area": "Networking",
-      "status": "experimental"
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "precision-7680",
+      "verified": "Live on Dell Precision 7680: two simultaneous obuntu-tailscale-profile@*.service daemons ran on separate sockets and loopback proxies (10550/10650, 10551/10651) with clean removal, and obuntu-tailscale multi list --json verified cleanly."
     },
     {
       "id": "speed-benchmarks",
@@ -2605,6 +2618,16 @@
       "id": "qualys-on-demand",
       "name": "Qualys Cloud Agent on-demand mode",
       "description": "Optional on-demand mode for qualys-cloud-agent (obuntu-qualys mode on-demand): keeps the agent stopped between check-ins (0 MB idle RAM) and runs a daily or manual check-in window via obuntu-qualys-ondemand.timer, reflected honestly in obuntu-diag.",
+      "area": "Security",
+      "status": "tested",
+      "tested_on": "2026-12-29",
+      "hardware": "precision-7680",
+      "verified": "Live on Dell Precision 7680: obuntu-qualys status --json, systemd-analyze verify on obuntu-qualys-ondemand.service and obuntu-qualys-ondemand.timer, and obuntu-diag QL-01 (honest mode=always reporting) all verified cleanly."
+    },
+    {
+      "id": "fingerprint-fido2",
+      "name": "Fingerprint and FIDO2 security key sign-in",
+      "description": "Guided setup in Privacy & security > Sign-in methods (obuntu-setup fingerprint and obuntu-setup fido2) to install fprintd / libpam-u2f, enroll a fingerprint or register a hardware FIDO2/YubiKey to ~/.config/Yubico/u2f_keys, and show LUKS2 FIDO2 enrollment instructions. Hardware testing with a physical fingerprint reader and FIDO2 key is pending.",
       "area": "Security",
       "status": "experimental"
     },

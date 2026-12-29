@@ -170,10 +170,11 @@ PanelWindow {
 
         Rectangle {
             anchors.fill: parent
-            radius: Theme.radius
-            color: Theme.c.bg
+            radius: Theme.menuRadius(Theme.radius)
+            color: Theme.panelBg
             border.width: 1
-            border.color: Theme.c.border
+            border.color: Theme.panelBorder
+            GlassRim {}
             Accessible.role: Accessible.PopupMenu
             Accessible.name: "Desktop"
             // Holds the keys of a mouse-opened menu until an item is focused
