@@ -1,10 +1,10 @@
 [Unit]
-Description=Run Obuntu Background System & Memory Monitor every minute
+Description=Run Obuntu Background System & Memory Monitor every 3 minutes
 
 [Timer]
 OnBootSec=20s
-OnUnitActiveSec=1min
-AccuracySec=10s
+OnUnitActiveSec=3min
+AccuracySec=30s
 Persistent=false
 
 [Install]
