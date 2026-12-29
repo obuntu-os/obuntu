@@ -123,9 +123,10 @@ extern "C" fn nscolor_from_swiftui(f: &mut SwiftFrame) {
     let [r, g, b, a] = crate::render::resolve(&paint);
     let cls = obuntu_abi_objc::runtime::objc_getClass(c"NSColor".as_ptr()) as *mut c_void;
     let sel = obuntu_abi_objc::selector::intern_sel("colorWithSRGBRed:green:blue:alpha:");
-    let f_send: extern "C" fn(*mut c_void, *const std::ffi::c_char, f64, f64, f64, f64) -> *mut c_void =
-        unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
-    let ns = f_send(cls, sel, r as f64, g as f64, b as f64, a as f64);
+    let imp = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(cls), sel);
+    let parts = [r, g, b, a].map(|v| (v as f64).to_le_bytes().to_vec());
+    let made = obuntu_abi_foundation::invocation::call_typed(cls, sel, imp, b"@@:dddd", &parts);
+    let ns = made.first_chunk().map_or(0, |b| usize::from_le_bytes(*b)) as *mut c_void;
     if !ns.is_null() {
         obuntu_abi_objc::runtime::objc_retain(ns);
     }

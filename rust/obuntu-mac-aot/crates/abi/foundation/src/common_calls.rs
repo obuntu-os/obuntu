@@ -86,7 +86,7 @@ extern "C-unwind" fn text_of_path(_: Id, _: Sel, bytes: *const u8, len: usize) -
     // SAFETY: the caller's bytes.
     text(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, len) }))
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 /// A bookmark as a file: here the file only holds the bookmark.
@@ -113,10 +113,10 @@ extern "C-unwind" fn canonical_locale(_: Id, _: Sel, id: Id) -> Id {
     string(id).map_or(NIL, |id| text(&crate::icu::canonical_locale(&id)))
 }
 /// What says who is signed in to iCloud, and where its files are: no one is, and nowhere.
-extern "C" fn no_cloud(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn no_cloud(_: Id, _: Sel) -> Id {
     NIL
 }
-extern "C" fn no_cloud_folder(_: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn no_cloud_folder(_: Id, _: Sel, _: Id) -> Id {
     NIL
 }
 

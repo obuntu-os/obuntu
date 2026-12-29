@@ -18,7 +18,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 }
 /// A delegate that notes what it is told, and reads what there is.
 fn listener(name: &str) -> Held {
-    extern "C" fn hear(o: Id, _: Sel, s: Id, event: u64) {
+    extern "C-unwind" fn hear(o: Id, _: Sel, s: Id, event: u64) {
         let mut b = [0u8; 4];
         let n = if event == HAS_BYTES { read(s, &mut b).max(0) as usize } else { 0 };
         with::<(Vec<u64>, Vec<u8>), _>(o, |h| {

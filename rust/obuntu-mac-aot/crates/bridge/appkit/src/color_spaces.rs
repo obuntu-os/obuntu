@@ -64,7 +64,7 @@ extern "C-unwind" fn init_icc(o: Id, _: Sel, data: Id) -> Id {
     with::<Space, _>(o, |s| s.0 = space as usize);
     o
 }
-extern "C" fn space(o: Id, _: Sel) -> P {
+extern "C-unwind" fn space(o: Id, _: Sel) -> P {
     of(o)
 }
 extern "C-unwind" fn profile(o: Id, _: Sel) -> Id {
@@ -77,11 +77,11 @@ extern "C-unwind" fn profile(o: Id, _: Sel) -> Id {
     cf_release(d);
     data
 }
-extern "C" fn components(o: Id, _: Sel) -> isize {
+extern "C-unwind" fn components(o: Id, _: Sel) -> isize {
     cg::cg_color_space_get_number_of_components(of(o)) as isize
 }
 /// `NSColorSpaceModel` counts from where `CGColorSpaceModel` does.
-extern "C" fn model(o: Id, _: Sel) -> isize {
+extern "C-unwind" fn model(o: Id, _: Sel) -> isize {
     cg::cg_color_space_get_model(of(o)) as isize
 }
 extern "C-unwind" fn local_name(o: Id, _: Sel) -> Id {
@@ -95,7 +95,7 @@ extern "C-unwind" fn local_name(o: Id, _: Sel) -> Id {
 extern "C-unwind" fn equal(o: Id, _: Sel, other: Id) -> bool {
     o == other || is_a(other, "NSColorSpace") && string(local_name(o, std::ptr::null())) == string(local_name(other, std::ptr::null())) && model(o, std::ptr::null()) == model(other, std::ptr::null())
 }
-extern "C" fn hash(o: Id, _: Sel) -> usize {
+extern "C-unwind" fn hash(o: Id, _: Sel) -> usize {
     (model(o, std::ptr::null()) * 31 + components(o, std::ptr::null())) as usize
 }
 

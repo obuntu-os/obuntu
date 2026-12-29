@@ -131,40 +131,40 @@ fn abstime_from_date(date: *const c_void) -> Timespec {
     Timespec { tv_sec: secs.trunc() as i64, tv_nsec: (secs.fract() * 1e9) as i64 }
 }
 
-extern "C" fn lock_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn lock_init(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     if !obj.is_null() {
         init_state(obj);
     }
     obj
 }
 
-extern "C" fn lock_lock(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn lock_lock(obj: *mut c_void, _: *const c_char) {
     if let Some(s) = state(obj) {
         unsafe { pthread_mutex_lock(s.mutex.get()) };
     }
 }
 
-extern "C" fn lock_unlock(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn lock_unlock(obj: *mut c_void, _: *const c_char) {
     if let Some(s) = state(obj) {
         unsafe { pthread_mutex_unlock(s.mutex.get()) };
     }
 }
 
-extern "C" fn lock_try(obj: *mut c_void, _: *const c_char) -> bool {
+extern "C-unwind" fn lock_try(obj: *mut c_void, _: *const c_char) -> bool {
     state(obj).map(|s| unsafe { pthread_mutex_trylock(s.mutex.get()) } == 0).unwrap_or(false)
 }
 
-extern "C" fn lock_before_date(obj: *mut c_void, _: *const c_char, date: *const c_void) -> bool {
+extern "C-unwind" fn lock_before_date(obj: *mut c_void, _: *const c_char, date: *const c_void) -> bool {
     let Some(s) = state(obj) else { return false };
     let t = abstime_from_date(date);
     unsafe { pthread_mutex_timedlock(s.mutex.get(), &t) == 0 }
 }
 
-extern "C" fn lock_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn lock_name(obj: *mut c_void, _: *const c_char) -> *mut c_void {
     state(obj).map(|s| *s.name.lock().unwrap() as *mut c_void).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn lock_set_name(obj: *mut c_void, _: *const c_char, name: *mut c_void) {
+extern "C-unwind" fn lock_set_name(obj: *mut c_void, _: *const c_char, name: *mut c_void) {
     let Some(s) = state(obj) else { return };
     let new = if name.is_null() { 0 } else { objc_retain(name) as usize };
     let old = std::mem::replace(&mut *s.name.lock().unwrap(), new);
@@ -173,25 +173,25 @@ extern "C" fn lock_set_name(obj: *mut c_void, _: *const c_char, name: *mut c_voi
     }
 }
 
-extern "C" fn cond_wait(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn cond_wait(obj: *mut c_void, _: *const c_char) {
     if let Some((s, c)) = state(obj).and_then(|s| s.cond.as_ref().map(|c| (s, c))) {
         unsafe { pthread_cond_wait(c.get(), s.mutex.get()) };
     }
 }
 
-extern "C" fn cond_wait_until(obj: *mut c_void, _: *const c_char, date: *const c_void) -> bool {
+extern "C-unwind" fn cond_wait_until(obj: *mut c_void, _: *const c_char, date: *const c_void) -> bool {
     let Some((s, c)) = state(obj).and_then(|s| s.cond.as_ref().map(|c| (s, c))) else { return false };
     let t = abstime_from_date(date);
     unsafe { pthread_cond_timedwait(c.get(), s.mutex.get(), &t) == 0 }
 }
 
-extern "C" fn cond_signal(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn cond_signal(obj: *mut c_void, _: *const c_char) {
     if let Some(c) = state(obj).and_then(|s| s.cond.as_ref()) {
         unsafe { pthread_cond_signal(c.get()) };
     }
 }
 
-extern "C" fn cond_broadcast(obj: *mut c_void, _: *const c_char) {
+extern "C-unwind" fn cond_broadcast(obj: *mut c_void, _: *const c_char) {
     if let Some(c) = state(obj).and_then(|s| s.cond.as_ref()) {
         unsafe { pthread_cond_broadcast(c.get()) };
     }

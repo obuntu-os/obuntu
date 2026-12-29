@@ -144,11 +144,29 @@ pub extern "C" fn darwin_pthread_mutex_init(m: *mut u8, attr: *const u8) -> c_in
     0
 }
 
+const DARWIN_MUTEX_ERRORCHECK: c_int = 1;
+impl DarwinMutexInner {
+    /// What kind it is: one that was never initialized by a call says so by its first bytes.
+    fn kind(&self) -> c_int {
+        const BEGAN_ERRORCHECK: u32 = 0x32AA_ABA1;
+        const BEGAN_RECURSIVE: u32 = 0x32AA_ABA2;
+        match self.sig as u32 {
+            BEGAN_RECURSIVE => DARWIN_MUTEX_RECURSIVE,
+            BEGAN_ERRORCHECK => DARWIN_MUTEX_ERRORCHECK,
+            _ => self.kind as c_int,
+        }
+    }
+}
+
 pub extern "C" fn darwin_pthread_mutex_lock(m: *mut u8) -> c_int {
     if m.is_null() { return DARWIN_EINVAL; }
     let dm = unsafe { &*(m as *const DarwinMutexInner) };
     let tid = current_tid();
-    if dm.kind == DARWIN_MUTEX_RECURSIVE as u32 && dm.owner.load(Ordering::Relaxed) == tid {
+    if dm.kind() == DARWIN_MUTEX_ERRORCHECK && dm.owner.load(Ordering::Relaxed) == tid {
+        const EDEADLK: c_int = 11;
+        return EDEADLK;
+    }
+    if dm.kind() == DARWIN_MUTEX_RECURSIVE && dm.owner.load(Ordering::Relaxed) == tid {
         dm.depth.fetch_add(1, Ordering::Relaxed);
         return 0;
     }
@@ -162,7 +180,7 @@ pub extern "C" fn darwin_pthread_mutex_trylock(m: *mut u8) -> c_int {
     if m.is_null() { return DARWIN_EINVAL; }
     let dm = unsafe { &*(m as *const DarwinMutexInner) };
     let tid = current_tid();
-    if dm.kind == DARWIN_MUTEX_RECURSIVE as u32 && dm.owner.load(Ordering::Relaxed) == tid {
+    if dm.kind() == DARWIN_MUTEX_RECURSIVE && dm.owner.load(Ordering::Relaxed) == tid {
         dm.depth.fetch_add(1, Ordering::Relaxed);
         return 0;
     }
@@ -178,7 +196,11 @@ pub extern "C" fn darwin_pthread_mutex_trylock(m: *mut u8) -> c_int {
 pub extern "C" fn darwin_pthread_mutex_unlock(m: *mut u8) -> c_int {
     if m.is_null() { return DARWIN_EINVAL; }
     let dm = unsafe { &*(m as *const DarwinMutexInner) };
-    if dm.kind == DARWIN_MUTEX_RECURSIVE as u32 {
+    if dm.kind() == DARWIN_MUTEX_ERRORCHECK && dm.owner.load(Ordering::Relaxed) != current_tid() {
+        const EPERM: c_int = 1;
+        return EPERM;
+    }
+    if dm.kind() == DARWIN_MUTEX_RECURSIVE {
         let prev = dm.depth.load(Ordering::Relaxed);
         if prev > 1 {
             dm.depth.store(prev - 1, Ordering::Relaxed);
@@ -1251,5 +1273,29 @@ mod libcxx_layout_tests {
         assert!(libcxx_timed_mutex_try_lock(tm));
         libcxx_timed_mutex_unlock(tm);
         libcxx_timed_mutex_dtor(tm);
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_is_of_the_kind_its_first_bytes_say() {
+        let new = |sig: u64| {
+            let mut m = [0u64; 8];
+            m[0] = sig;
+            m
+        };
+        let mut again = new(0x32AA_ABA2);
+        let p = again.as_mut_ptr().cast::<u8>();
+        assert_eq!([darwin_pthread_mutex_lock(p), darwin_pthread_mutex_lock(p), darwin_pthread_mutex_unlock(p)], [0; 3]);
+        let other = p as usize;
+        assert_eq!(std::thread::spawn(move || darwin_pthread_mutex_trylock(other as *mut u8)).join().unwrap(), DARWIN_EBUSY, "once more to go");
+        assert_eq!(darwin_pthread_mutex_unlock(p), 0);
+        let mut strict = new(0x32AA_ABA1);
+        let p = strict.as_mut_ptr().cast::<u8>();
+        assert_eq!([darwin_pthread_mutex_lock(p), darwin_pthread_mutex_lock(p)], [0, 11]);
+        assert_eq!([darwin_pthread_mutex_unlock(p), darwin_pthread_mutex_unlock(p)], [0, 1]);
     }
 }

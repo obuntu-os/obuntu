@@ -144,20 +144,20 @@ fn copied(other: Id) -> Attributed {
     Attributed { text, runs, string: None }
 }
 
-extern "C" fn as_init_string(this: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn as_init_string(this: Id, _: Sel, s: Id) -> Id {
     as_init(this, std::ptr::null(), s, NIL)
 }
-extern "C" fn as_init(this: Id, _: Sel, s: Id, attributes: Id) -> Id {
+extern "C-unwind" fn as_init(this: Id, _: Sel, s: Id, attributes: Id) -> Id {
     let new = Attributed::new(utf16(s), attributes);
     state(this, |x| *x = new);
     this
 }
-extern "C" fn as_init_from(this: Id, _: Sel, other: Id) -> Id {
+extern "C-unwind" fn as_init_from(this: Id, _: Sel, other: Id) -> Id {
     let new = copied(other);
     state(this, |x| *x = new);
     this
 }
-extern "C" fn as_string(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn as_string(this: Id, _: Sel) -> Id {
     let (known, text_) = state(this, |s| (s.string.as_ref().map(Held::get), if s.string.is_some() { Vec::new() } else { s.text.clone() }));
     if let Some(s) = known {
         return s;
@@ -166,7 +166,7 @@ extern "C" fn as_string(this: Id, _: Sel) -> Id {
     state(this, |s| s.string = Some(Held::new(new)));
     new
 }
-extern "C" fn as_length(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn as_length(this: Id, _: Sel) -> usize {
     let sel = intern_sel("string");
     let own = class_getMethodImplementation(object_getClass(this), sel) as usize == as_string as *const () as usize;
     if own { state(this, |s| s.text.len()) } else { send(send(this, "string", &[]), "length", &[]) as usize }
@@ -270,7 +270,7 @@ extern "C-unwind" fn as_each_one(this: Id, _: Sel, name: Id, r: NSRange, options
     check(this, r, "enumerateAttribute:inRange:options:usingBlock:");
     each(this, r, options, block, name);
 }
-extern "C" fn as_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn as_equal(this: Id, _: Sel, other: Id) -> bool {
     if this == other {
         return true;
     }
@@ -280,19 +280,19 @@ extern "C" fn as_equal(this: Id, _: Sel, other: Id) -> bool {
     let (a, b) = (copied(this), copied(other));
     a.text == b.text && a.runs.len() == b.runs.len() && a.runs.iter().zip(&b.runs).all(|(x, y)| x.0 == y.0 && same_attributes(x.1.get(), y.1.get()))
 }
-extern "C" fn as_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn as_hash(this: Id, _: Sel) -> usize {
     send(send(this, "string", &[]), "hash", &[]) as usize
 }
-extern "C" fn as_copy(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn as_copy(this: Id, _: Sel, _: Id) -> Id {
     if object_getClass(this) as Id == class("NSAttributedString") {
         return objc_retain(this);
     }
     objc_retain(make(class("NSAttributedString"), copied(this)))
 }
-extern "C" fn as_mutable_copy(this: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn as_mutable_copy(this: Id, _: Sel, _: Id) -> Id {
     objc_retain(make(class("NSMutableAttributedString"), copied(this)))
 }
-extern "C" fn as_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn as_description(this: Id, _: Sel) -> Id {
     let c = copied(this);
     let (mut out, mut from) = (String::new(), 0);
     for (end, a) in &c.runs {
@@ -388,7 +388,7 @@ extern "C-unwind" fn ms_delete(this: Id, _: Sel, r: NSRange) {
 extern "C-unwind" fn ms_become(this: Id, _: Sel, other: Id) {
     put(this, NSRange { location: 0, length: length(this) }, other);
 }
-extern "C" fn ms_editing(_: Id, _: Sel) {
+extern "C-unwind" fn ms_editing(_: Id, _: Sel) {
     // Changes are taken at once here; text storage has its own.
 }
 
@@ -400,16 +400,16 @@ struct Window(Held);
 fn whole(this: Id) -> Id {
     with::<Window, _>(this, |w| w.0.get())
 }
-extern "C" fn ms_mutable_string(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn ms_mutable_string(this: Id, _: Sel) -> Id {
     make(class("_ObuntuAttributedText"), Window(Held::new(this)))
 }
-extern "C" fn wi_length(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn wi_length(this: Id, _: Sel) -> usize {
     length(whole(this))
 }
-extern "C" fn wi_character(this: Id, _: Sel, i: usize) -> u16 {
+extern "C-unwind" fn wi_character(this: Id, _: Sel, i: usize) -> u16 {
     send(send(whole(this), "string", &[]), "characterAtIndex:", &[i]) as usize as u16
 }
-extern "C" fn wi_utf8(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn wi_utf8(this: Id, _: Sel) -> Id {
     send(send(whole(this), "string", &[]), "UTF8String", &[])
 }
 extern "C-unwind" fn wi_replace(this: Id, _: Sel, r: NSRange, new: Id) {
@@ -451,7 +451,7 @@ extern "C-unwind" fn wi_replace_all(this: Id, _: Sel, old: Id, new: Id, options:
     found.iter().rev().for_each(|i| replace_text(w, NSRange { location: r.location + i, length: wanted.len() }, new));
     found.len()
 }
-extern "C" fn wi_copy(this: Id, _: Sel, zone: Id) -> Id {
+extern "C-unwind" fn wi_copy(this: Id, _: Sel, zone: Id) -> Id {
     send(send(whole(this), "string", &[]), "copyWithZone:", &[zone as usize])
 }
 

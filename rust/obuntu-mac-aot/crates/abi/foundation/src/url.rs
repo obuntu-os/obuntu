@@ -370,72 +370,72 @@ fn maybe(t: Option<String>) -> Id {
     t.map_or(NIL, |t| text(&t))
 }
 
-extern "C" fn u_string(_: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn u_string(_: Id, _: Sel, s: Id) -> Id {
     string(s).and_then(|s| UrlData::new(&s, None)).map_or(NIL, give)
 }
-extern "C" fn u_string_base(_: Id, _: Sel, s: Id, base: Id) -> Id {
+extern "C-unwind" fn u_string_base(_: Id, _: Sel, s: Id, base: Id) -> Id {
     string(s).and_then(|s| UrlData::new(&s, url_data(base))).map_or(NIL, give)
 }
 /// Text with characters a URL cannot have is refused when they are not to be escaped.
 fn strict(s: Id, lenient: bool) -> Option<UrlData> {
     string(s).filter(|s| lenient || s.bytes().all(in_url)).and_then(|s| UrlData::new(&s, None))
 }
-extern "C" fn u_string_encoding(_: Id, _: Sel, s: Id, lenient: bool) -> Id {
+extern "C-unwind" fn u_string_encoding(_: Id, _: Sel, s: Id, lenient: bool) -> Id {
     strict(s, lenient).map_or(NIL, give)
 }
-extern "C" fn u_file(_: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn u_file(_: Id, _: Sel, p: Id) -> Id {
     string(p).map_or(NIL, |p| give(UrlData::file_as_found(&p, None)))
 }
-extern "C" fn u_file_folder(_: Id, _: Sel, p: Id, folder: bool) -> Id {
+extern "C-unwind" fn u_file_folder(_: Id, _: Sel, p: Id, folder: bool) -> Id {
     string(p).map_or(NIL, |p| give(UrlData::file(&p, folder, None)))
 }
-extern "C" fn u_file_base(_: Id, _: Sel, p: Id, base: Id) -> Id {
+extern "C-unwind" fn u_file_base(_: Id, _: Sel, p: Id, base: Id) -> Id {
     string(p).map_or(NIL, |p| give(UrlData::file_as_found(&p, url_data(base))))
 }
-extern "C" fn u_file_folder_base(_: Id, _: Sel, p: Id, folder: bool, base: Id) -> Id {
+extern "C-unwind" fn u_file_folder_base(_: Id, _: Sel, p: Id, folder: bool, base: Id) -> Id {
     string(p).map_or(NIL, |p| give(UrlData::file(&p, folder, url_data(base))))
 }
 fn c_path(p: *const c_char, folder: bool, base: Id) -> Option<UrlData> {
     ((p as usize) >= 0x1000).then(|| UrlData::file(&unsafe { CStr::from_ptr(p) }.to_string_lossy(), folder, url_data(base)))
 }
-extern "C" fn u_c_path(_: Id, _: Sel, p: *const c_char, folder: bool, base: Id) -> Id {
+extern "C-unwind" fn u_c_path(_: Id, _: Sel, p: *const c_char, folder: bool, base: Id) -> Id {
     c_path(p, folder, base).map_or(NIL, give)
 }
-extern "C" fn u_components(_: Id, _: Sel, parts: Id) -> Id {
+extern "C-unwind" fn u_components(_: Id, _: Sel, parts: Id) -> Id {
     let parts: Vec<String> = nsarray_to_vec(parts).unwrap_or_default().into_iter().filter_map(string).collect();
     if parts.is_empty() {
         return NIL;
     }
     give(UrlData::file_as_found(&parts.join("/").replacen("//", "/", 1), None))
 }
-extern "C" fn u_init_string(this: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn u_init_string(this: Id, _: Sel, s: Id) -> Id {
     put(this, string(s).and_then(|s| UrlData::new(&s, None)))
 }
-extern "C" fn u_init_string_base(this: Id, _: Sel, s: Id, base: Id) -> Id {
+extern "C-unwind" fn u_init_string_base(this: Id, _: Sel, s: Id, base: Id) -> Id {
     put(this, string(s).and_then(|s| UrlData::new(&s, url_data(base))))
 }
-extern "C" fn u_init_string_encoding(this: Id, _: Sel, s: Id, lenient: bool) -> Id {
+extern "C-unwind" fn u_init_string_encoding(this: Id, _: Sel, s: Id, lenient: bool) -> Id {
     put(this, strict(s, lenient))
 }
-extern "C" fn u_init_file(this: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn u_init_file(this: Id, _: Sel, p: Id) -> Id {
     put(this, string(p).map(|p| UrlData::file_as_found(&p, None)))
 }
-extern "C" fn u_init_file_folder(this: Id, _: Sel, p: Id, folder: bool) -> Id {
+extern "C-unwind" fn u_init_file_folder(this: Id, _: Sel, p: Id, folder: bool) -> Id {
     put(this, string(p).map(|p| UrlData::file(&p, folder, None)))
 }
-extern "C" fn u_init_file_base(this: Id, _: Sel, p: Id, base: Id) -> Id {
+extern "C-unwind" fn u_init_file_base(this: Id, _: Sel, p: Id, base: Id) -> Id {
     put(this, string(p).map(|p| UrlData::file_as_found(&p, url_data(base))))
 }
-extern "C" fn u_init_file_folder_base(this: Id, _: Sel, p: Id, folder: bool, base: Id) -> Id {
+extern "C-unwind" fn u_init_file_folder_base(this: Id, _: Sel, p: Id, folder: bool, base: Id) -> Id {
     put(this, string(p).map(|p| UrlData::file(&p, folder, url_data(base))))
 }
-extern "C" fn u_init_c_path(this: Id, _: Sel, p: *const c_char, folder: bool, base: Id) -> Id {
+extern "C-unwind" fn u_init_c_path(this: Id, _: Sel, p: *const c_char, folder: bool, base: Id) -> Id {
     put(this, c_path(p, folder, base))
 }
 
 macro_rules! texts {
     ($($name:ident |$u:ident| $e:expr;)*) => { $(
-        extern "C" fn $name(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $name(this: Id, _: Sel) -> Id {
             let $u = data(this);
             maybe($e)
         }
@@ -456,36 +456,36 @@ texts! {
     u_last |u| Some(u.last_component());
     u_extension |u| Some(u.extension());
 }
-extern "C" fn u_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_description(this: Id, _: Sel) -> Id {
     let u = data(this);
     text(&u.base().map_or(u.text.clone(), |b| format!("{} -- {}", u.text, b.absolute())))
 }
-extern "C" fn u_port(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_port(this: Id, _: Sel) -> Id {
     let port = data(this).part(|p| p.split_authority().3.and_then(|p| p.parse::<i64>().ok()));
     port.map_or(NIL, |n| objc_autorelease(crate::values::nsnumber_int(n)))
 }
-extern "C" fn u_base(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_base(this: Id, _: Sel) -> Id {
     data(this).base().cloned().map_or(NIL, give)
 }
-extern "C" fn u_absolute_url(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_absolute_url(this: Id, _: Sel) -> Id {
     let u = data(this);
     if u.base.is_none() { this } else { give(UrlData { text: u.absolute(), base: None }) }
 }
-extern "C" fn u_path_components(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_path_components(this: Id, _: Sel) -> Id {
     let Some(p) = data(this).path().filter(|p| !p.is_empty()) else { return NIL };
     let root = p.starts_with('/').then_some("/");
     array(root.into_iter().chain(p.split('/').filter(|c| !c.is_empty())).map(text).collect())
 }
-extern "C" fn u_is_file(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_is_file(this: Id, _: Sel) -> bool {
     data(this).is_file()
 }
-extern "C" fn u_is_folder(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_is_folder(this: Id, _: Sel) -> bool {
     data(this).is_folder()
 }
-extern "C" fn u_c_string(this: Id, _: Sel) -> *const c_char {
+extern "C-unwind" fn u_c_string(this: Id, _: Sel) -> *const c_char {
     send(text(&data(this).path().unwrap_or_default()), "UTF8String", &[]) as *const c_char
 }
-extern "C" fn u_get_c_string(this: Id, _: Sel, to: *mut u8, room: usize) -> bool {
+extern "C-unwind" fn u_get_c_string(this: Id, _: Sel, to: *mut u8, room: usize) -> bool {
     let p = data(this).path().unwrap_or_default();
     let fits = p.len() < room;
     if fits {
@@ -496,12 +496,12 @@ extern "C" fn u_get_c_string(this: Id, _: Sel, to: *mut u8, room: usize) -> bool
     }
     fits
 }
-extern "C" fn u_bytes(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn u_bytes(this: Id, _: Sel) -> Id {
     objc_autorelease(crate::values::nsdata_from_bytes(data(this).text.as_bytes()))
 }
 macro_rules! changed {
     ($($name:ident($($arg:ident : $ty:ty),*) |$u:ident| $e:expr;)*) => { $(
-        extern "C" fn $name(this: Id, _: Sel $(, $arg: $ty)*) -> Id {
+        extern "C-unwind" fn $name(this: Id, _: Sel $(, $arg: $ty)*) -> Id {
             let $u = data(this);
             give($e)
         }
@@ -516,7 +516,7 @@ changed! {
     u_standard() |u| u.standardized();
     u_resolved() |u| u.resolving_links();
 }
-extern "C" fn u_reachable(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn u_reachable(this: Id, _: Sel, error: *mut Id) -> bool {
     let u = data(this);
     let there = u.is_file() && u.path().is_some_and(|p| Path::new(&p).exists());
     if !there && !error.is_null() {
@@ -526,10 +526,10 @@ extern "C" fn u_reachable(this: Id, _: Sel, error: *mut Id) -> bool {
     there
 }
 /// Nothing keeps files from an app here, so there is nothing to ask for or give back.
-extern "C" fn u_start(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn u_start(this: Id, _: Sel) -> bool {
     data(this).is_file()
 }
-extern "C" fn u_stop(_: Id, _: Sel) {}
+extern "C-unwind" fn u_stop(_: Id, _: Sel) {}
 
 // Bookmarks: where a file is and which file it is, so that another in its place is noticed.
 const MARK: &str = "obuntu-bookmark";
@@ -543,7 +543,7 @@ fn missing(path: &str, error: *mut Id) -> Id {
     }
     NIL
 }
-extern "C" fn u_bookmark(this: Id, _: Sel, _options: usize, _keys: Id, _base: Id, error: *mut Id) -> Id {
+extern "C-unwind" fn u_bookmark(this: Id, _: Sel, _options: usize, _keys: Id, _base: Id, error: *mut Id) -> Id {
     let u = data(this);
     let path = u.path().unwrap_or_default();
     match identity(&path) {
@@ -565,10 +565,10 @@ fn from_bookmark(bytes: Id, stale: *mut bool, error: *mut Id) -> Option<UrlData>
     }
     Some(UrlData::file(path, folder == "1", None))
 }
-extern "C" fn u_from_bookmark(_: Id, _: Sel, bytes: Id, _options: usize, _base: Id, stale: *mut bool, error: *mut Id) -> Id {
+extern "C-unwind" fn u_from_bookmark(_: Id, _: Sel, bytes: Id, _options: usize, _base: Id, stale: *mut bool, error: *mut Id) -> Id {
     from_bookmark(bytes, stale, error).map_or(NIL, give)
 }
-extern "C" fn u_init_bookmark(this: Id, _: Sel, bytes: Id, _options: usize, _base: Id, stale: *mut bool, error: *mut Id) -> Id {
+extern "C-unwind" fn u_init_bookmark(this: Id, _: Sel, bytes: Id, _options: usize, _base: Id, stale: *mut bool, error: *mut Id) -> Id {
     put(this, from_bookmark(bytes, stale, error))
 }
 
@@ -644,7 +644,7 @@ pub fn register() -> *mut ObjcClass {
     }
     c
 }
-extern "C" fn same_url(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn same_url(this: Id, _: Sel) -> Id {
     if data(this).is_file() { this } else { NIL }
 }
 

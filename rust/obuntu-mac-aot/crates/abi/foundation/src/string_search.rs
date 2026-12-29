@@ -94,20 +94,20 @@ pub(crate) fn places(s: Id, what: Id, options: usize, r: NSRange, most: usize) -
 fn range_of(o: Id) -> NSRange {
     let sel = obuntu_abi_objc::selector::intern_sel("range");
     let f = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(o), sel);
-    let f: extern "C" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(f) };
+    let f: extern "C-unwind" fn(Id, Sel) -> NSRange = unsafe { std::mem::transmute(f) };
     f(o, sel)
 }
 
-extern "C" fn find(s: Id, _: Sel, what: Id, options: usize, r: NSRange) -> NSRange {
+extern "C-unwind" fn find(s: Id, _: Sel, what: Id, options: usize, r: NSRange) -> NSRange {
     places(s, what, options, r, 1).pop().unwrap_or(NSRange { location: NOT_FOUND, length: 0 })
 }
-extern "C" fn find_in_all(s: Id, sel: Sel, what: Id, options: usize) -> NSRange {
+extern "C-unwind" fn find_in_all(s: Id, sel: Sel, what: Id, options: usize) -> NSRange {
     find(s, sel, what, options, NSRange { location: 0, length: usize::MAX })
 }
-extern "C" fn find_in_locale(s: Id, sel: Sel, what: Id, options: usize, r: NSRange, _locale: Id) -> NSRange {
+extern "C-unwind" fn find_in_locale(s: Id, sel: Sel, what: Id, options: usize, r: NSRange, _locale: Id) -> NSRange {
     find(s, sel, what, options, r)
 }
-pub(crate) extern "C" fn find_of(s: Id, _: Sel, set: Id, options: usize, r: NSRange) -> NSRange {
+pub(crate) extern "C-unwind" fn find_of(s: Id, _: Sel, set: Id, options: usize, r: NSRange) -> NSRange {
     let all = units(s);
     let part = within(r, all.len());
     let mut i = part.start;
@@ -152,10 +152,10 @@ fn send_range(o: Id, m: &str, before: &[u64], r: NSRange, last: Id) -> Id {
     all.extend([r.location as u64, r.length as u64, last as u64]);
     if f == 0 { NIL } else { obuntu_abi_darwin::guest_call::call_c(f, &all) as Id }
 }
-extern "C" fn replacing(s: Id, _: Sel, what: Id, new: Id, options: usize, r: NSRange) -> Id {
+extern "C-unwind" fn replacing(s: Id, _: Sel, what: Id, new: Id, options: usize, r: NSRange) -> Id {
     text(&replaced(s, what, new, options, r).0)
 }
-extern "C" fn folded(s: Id, _: Sel, options: usize, _locale: Id) -> Id {
+extern "C-unwind" fn folded(s: Id, _: Sel, options: usize, _locale: Id) -> Id {
     let all: Vec<u16> = plain(&units(s), 0, options).into_iter().map(|u| u.0).collect();
     text(&String::from_utf16_lossy(&all))
 }

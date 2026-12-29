@@ -328,26 +328,26 @@ fn objects(ids: Vec<String>) -> Vec<Id> {
     ids.iter().map(|i| object(i)).collect()
 }
 
-extern "C" fn t_identified(_: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn t_identified(_: Id, _: Sel, id: Id) -> Id {
     or_nil(string(id))
 }
-extern "C" fn t_extension(_: Id, _: Sel, ending: Id) -> Id {
+extern "C-unwind" fn t_extension(_: Id, _: Sel, ending: Id) -> Id {
     or_nil(string(ending).and_then(|e| for_extension(&e)))
 }
-extern "C" fn t_extension_of(_: Id, _: Sel, ending: Id, kind: Id) -> Id {
+extern "C-unwind" fn t_extension_of(_: Id, _: Sel, ending: Id, kind: Id) -> Id {
     or_nil(string(ending).and_then(|e| type_for(EXTENSION, &e, id_of(kind).as_deref())))
 }
-extern "C" fn t_mime(_: Id, _: Sel, mime: Id) -> Id {
+extern "C-unwind" fn t_mime(_: Id, _: Sel, mime: Id) -> Id {
     or_nil(string(mime).and_then(|m| for_mime(&m)))
 }
-extern "C" fn t_mime_of(_: Id, _: Sel, mime: Id, kind: Id) -> Id {
+extern "C-unwind" fn t_mime_of(_: Id, _: Sel, mime: Id, kind: Id) -> Id {
     or_nil(string(mime).filter(|m| m.contains('/')).and_then(|m| type_for(MIME, &m, id_of(kind).as_deref())))
 }
-extern "C" fn t_tag(_: Id, _: Sel, tag: Id, class: Id, kind: Id) -> Id {
+extern "C-unwind" fn t_tag(_: Id, _: Sel, tag: Id, class: Id, kind: Id) -> Id {
     let (Some(tag), Some(class)) = (string(tag), string(class)) else { return NIL };
     or_nil(type_for(&class, &tag, id_of(kind).as_deref()))
 }
-extern "C" fn t_all(_: Id, _: Sel, tag: Id, class: Id, kind: Id) -> Id {
+extern "C-unwind" fn t_all(_: Id, _: Sel, tag: Id, class: Id, kind: Id) -> Id {
     let (Some(tag), Some(class)) = (string(tag), string(class)) else { return array(Vec::new()) };
     let kind = id_of(kind);
     let mut all = tagged(&class, &tag, kind.as_deref());
@@ -366,43 +366,43 @@ fn said(id: Id, kind: Id) -> Id {
     }
     uttype(&id)
 }
-extern "C" fn t_said(_: Id, _: Sel, id: Id) -> Id {
+extern "C-unwind" fn t_said(_: Id, _: Sel, id: Id) -> Id {
     said(id, NIL)
 }
-extern "C" fn t_said_of(_: Id, _: Sel, id: Id, kind: Id) -> Id {
+extern "C-unwind" fn t_said_of(_: Id, _: Sel, id: Id, kind: Id) -> Id {
     said(id, kind)
 }
 
-extern "C" fn t_id(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_id(this: Id, _: Sel) -> Id {
     text(&me(this))
 }
-extern "C" fn t_ending(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_ending(this: Id, _: Sel) -> Id {
     text_or_nil(preferred(&me(this), EXTENSION))
 }
-extern "C" fn t_preferred_mime(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_preferred_mime(this: Id, _: Sel) -> Id {
     text_or_nil(preferred(&me(this), MIME))
 }
-extern "C" fn t_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_description(this: Id, _: Sel) -> Id {
     text_or_nil(description(&me(this)))
 }
-extern "C" fn t_version(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_version(this: Id, _: Sel) -> Id {
     let v = find(&me(this)).and_then(|d| d.version.as_ref()?.trim().parse::<f64>().ok());
     v.map_or(NIL, |v| obuntu_abi_objc::dispatch::objc_autorelease(if v.fract() == 0.0 { crate::values::nsnumber_int(v as i64) } else { crate::values::nsnumber_double(v) }))
 }
-extern "C" fn t_reference(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_reference(this: Id, _: Sel) -> Id {
     let u = find(&me(this)).and_then(|d| d.reference.clone());
     u.map_or(NIL, |u| send(class("NSURL"), "URLWithString:", &[text(&u) as usize]))
 }
-extern "C" fn t_dynamic(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_dynamic(this: Id, _: Sel) -> bool {
     me(this).starts_with("dyn.")
 }
-extern "C" fn t_declared(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_declared(this: Id, _: Sel) -> bool {
     find(&me(this)).is_some_and(|d| d.declared)
 }
-extern "C" fn t_public(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_public(this: Id, _: Sel) -> bool {
     me(this).starts_with("public.")
 }
-extern "C" fn t_tags(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_tags(this: Id, _: Sel) -> Id {
     let all = send(class("NSMutableDictionary"), "dictionary", &[]);
     for (k, v) in find(&me(this)).map(|d| d.tags.clone()).unwrap_or_default() {
         let v = array(v.iter().map(|t| text(t)).collect());
@@ -410,34 +410,34 @@ extern "C" fn t_tags(this: Id, _: Sel) -> Id {
     }
     all
 }
-extern "C" fn t_supertypes(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_supertypes(this: Id, _: Sel) -> Id {
     send(class("NSSet"), "setWithArray:", &[array(objects(ancestors(&me(this)))) as usize])
 }
-extern "C" fn t_conforms(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn t_conforms(this: Id, _: Sel, other: Id) -> bool {
     id_of(other).is_some_and(|o| conforms(&me(this), &o))
 }
-extern "C" fn t_below(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn t_below(this: Id, _: Sel, other: Id) -> bool {
     id_of(other).is_some_and(|o| this != other && conforms(&me(this), &o))
 }
-extern "C" fn t_above(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn t_above(this: Id, _: Sel, other: Id) -> bool {
     id_of(other).is_some_and(|o| this != other && conforms(&o, &me(this)))
 }
-extern "C" fn t_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn t_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || id_of(other).is_some_and(|o| o.eq_ignore_ascii_case(&me(this)))
 }
-extern "C" fn t_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn t_hash(this: Id, _: Sel) -> usize {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     me(this).to_lowercase().hash(&mut h);
     h.finish() as usize
 }
-extern "C" fn t_encode(this: Id, _: Sel, coder: Id) {
+extern "C-unwind" fn t_encode(this: Id, _: Sel, coder: Id) {
     send(coder, "encodeObject:forKey:", &[text(&me(this)) as usize, text("identifier") as usize]);
 }
-extern "C" fn t_decode(_: Id, _: Sel, coder: Id) -> Id {
+extern "C-unwind" fn t_decode(_: Id, _: Sel, coder: Id) -> Id {
     said(send(coder, "decodeObjectForKey:", &[text("identifier") as usize]), NIL)
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
 
@@ -450,7 +450,7 @@ fn named(name: &str, kind: Id) -> String {
         _ => name.into(),
     }
 }
-extern "C" fn appending_component(this: Id, _: Sel, name: Id, kind: Id) -> Id {
+extern "C-unwind" fn appending_component(this: Id, _: Sel, name: Id, kind: Id) -> Id {
     let name = named(&string(name).unwrap_or_default(), kind);
     if is_a(this, "NSURL") {
         let folder = id_of(kind).is_some_and(|k| conforms(&k, "public.directory"));
@@ -459,7 +459,7 @@ extern "C" fn appending_component(this: Id, _: Sel, name: Id, kind: Id) -> Id {
         send(this, "stringByAppendingPathComponent:", &[text(&name) as usize])
     }
 }
-extern "C" fn appending_ending(this: Id, _: Sel, kind: Id) -> Id {
+extern "C-unwind" fn appending_ending(this: Id, _: Sel, kind: Id) -> Id {
     let last = string(send(this, "lastPathComponent", &[])).unwrap_or_default();
     let new = named(&last, kind);
     match new.strip_prefix(&format!("{last}.")) {

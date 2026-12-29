@@ -158,15 +158,15 @@ extern "C-unwind" fn constrain(_: Id, _: Sel, r: CGRect, screen: Id) -> CGRect {
     let top = v.origin.y + v.size.height;
     CGRect::new(r.origin.x, if r.origin.y + r.size.height > top { top - r.size.height } else { r.origin.y }, r.size.width, r.size.height)
 }
-extern "C" fn resize_time(_: Id, _: Sel, _: CGRect) -> f64 {
+extern "C-unwind" fn resize_time(_: Id, _: Sel, _: CGRect) -> f64 {
     0.2
 }
 macro_rules! sizes {
     ($($get:ident $set:ident $w:literal $h:literal $usual:expr),*) => {$(
-        extern "C" fn $get(o: Id, _: Sel) -> CGSize {
+        extern "C-unwind" fn $get(o: Id, _: Sel) -> CGSize {
             CGSize { width: f64::from_bits(props::load_or(o, $w, f64::to_bits($usual))), height: f64::from_bits(props::load_or(o, $h, f64::to_bits($usual))) }
         }
-        extern "C" fn $set(o: Id, _: Sel, s: CGSize) {
+        extern "C-unwind" fn $set(o: Id, _: Sel, s: CGSize) {
             props::store(o, $w, Kind::Real, s.width.to_bits());
             props::store(o, $h, Kind::Real, s.height.to_bits());
         }
@@ -293,12 +293,12 @@ extern "C-unwind" fn try_perform(o: Id, _: Sel, what: Sel, with: Id) -> bool {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Insets(f64, f64, f64, f64);
-extern "C" fn no_insets(_: Id, _: Sel) -> Insets {
+extern "C-unwind" fn no_insets(_: Id, _: Sel) -> Insets {
     // Nothing of the screen or the window lies over a view here.
     Insets::default()
 }
 /// How much of a view is under its window's toolbar.
-extern "C" fn safe_insets(v: Id, _: Sel) -> Insets {
+extern "C-unwind" fn safe_insets(v: Id, _: Sel) -> Insets {
     Insets(crate::toolbar::covers(v as usize), 0.0, 0.0, 0.0)
 }
 extern "C-unwind" fn safe_rect(v: Id, _: Sel) -> CGRect {
@@ -392,10 +392,10 @@ extern "C-unwind" fn must_draw(v: Id, _: Sel, r: CGRect) -> bool {
     let b = rect_of(v, "bounds");
     r.origin.x < b.origin.x + b.size.width && b.origin.x < r.origin.x + r.size.width && r.origin.y < b.origin.y + b.size.height && b.origin.y < r.origin.y + r.size.height
 }
-extern "C" fn yes(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> bool {
     true
 }
-extern "C" fn no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel) -> bool {
     false
 }
 fn scale_of(o: Id) -> f64 {
@@ -607,7 +607,7 @@ extern "C-unwind" fn present_error_for(o: Id, s: Sel, e: Id, _window: Id, delega
         obuntu_abi_objc::runtime::objc_msgSend(delegate, said, recovered as usize, context, 0, 0);
     }
 }
-extern "C" fn as_it_is(_: Id, _: Sel, e: Id) -> Id {
+extern "C-unwind" fn as_it_is(_: Id, _: Sel, e: Id) -> Id {
     e
 }
 extern "C-unwind" fn no_responder(_: Id, _: Sel, what: Sel) {
@@ -770,10 +770,10 @@ extern "C-unwind" fn show_help(_: Id, _: Sel, _: Id) {
 
 /// `NSWindowDepth` of what is drawn here: eight bits for each of three colours.
 const DEPTH: i32 = 520;
-extern "C" fn depth(_: Id, _: Sel) -> i32 {
+extern "C-unwind" fn depth(_: Id, _: Sel) -> i32 {
     DEPTH
 }
-extern "C" fn depths(_: Id, _: Sel) -> *const i32 {
+extern "C-unwind" fn depths(_: Id, _: Sel) -> *const i32 {
     static ALL: [i32; 2] = [DEPTH, 0];
     ALL.as_ptr()
 }
@@ -798,26 +798,26 @@ extern "C-unwind" fn screen_to_pixels(s: Id, _: Sel, r: CGRect) -> CGRect {
 extern "C-unwind" fn screen_from_pixels(s: Id, _: Sel, r: CGRect) -> CGRect {
     screen_scaled(s, r, true)
 }
-extern "C" fn no_rect(_: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn no_rect(_: Id, _: Sel) -> CGRect {
     CGRect::new(0.0, 0.0, 0.0, 0.0)
 }
 /// What a mouse here does not say is as a Mac's says it for a plain mouse.
 /// The application takes what it is told of a change nobody in it wants to know of; other objects
 /// raise an error then.
-extern "C" fn app_told(_: Id, _: Sel, _path: Id, _of: Id, _change: Id, _context: P) {}
-extern "C" fn nothing_f64(_: Id, _: Sel) -> f64 {
+extern "C-unwind" fn app_told(_: Id, _: Sel, _path: Id, _of: Id, _change: Id, _context: P) {}
+extern "C-unwind" fn nothing_f64(_: Id, _: Sel) -> f64 {
     0.0
 }
-extern "C" fn nothing_isize(_: Id, _: Sel) -> isize {
+extern "C-unwind" fn nothing_isize(_: Id, _: Sel) -> isize {
     0
 }
-extern "C" fn nothing_bool(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn nothing_bool(_: Id, _: Sel) -> bool {
     false
 }
-extern "C" fn nothing_f32(_: Id, _: Sel) -> f32 {
+extern "C-unwind" fn nothing_f32(_: Id, _: Sel) -> f32 {
     0.0
 }
-extern "C" fn nothing_point(_: Id, _: Sel) -> CGPoint {
+extern "C-unwind" fn nothing_point(_: Id, _: Sel) -> CGPoint {
     CGPoint { x: 0.0, y: 0.0 }
 }
 extern "C-unwind" fn no_touches(_: Id, _: Sel) -> Id {

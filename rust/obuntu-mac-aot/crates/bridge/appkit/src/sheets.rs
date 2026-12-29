@@ -76,16 +76,16 @@ extern "C-unwind" fn w_end(_: Id, _: Sel, sheet: Id) {
 extern "C-unwind" fn w_end_code(_: Id, _: Sel, sheet: Id, code: isize) {
     end(sheet, code);
 }
-extern "C" fn w_attached(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn w_attached(this: Id, _: Sel) -> Id {
     attached(this as usize) as Id
 }
-extern "C" fn w_sheets(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn w_sheets(this: Id, _: Sel) -> Id {
     array(sheets(|s| s.iter().filter(|s| s.parent == this as usize).map(|s| objc_retain(s.window.get())).collect()))
 }
-extern "C" fn w_parent(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn w_parent(this: Id, _: Sel) -> Id {
     sheets(|s| s.iter().find(|s| s.window.get() == this).map_or(NIL, |s| s.parent as Id))
 }
-extern "C" fn w_is_sheet(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn w_is_sheet(this: Id, _: Sel) -> bool {
     sheets(|s| s.iter().any(|s| s.window.get() == this))
 }
 /// The older way, which sends a message at the end: `sheetDidEnd:returnCode:contextInfo:`.
@@ -127,10 +127,10 @@ fn alert<R>(o: Id, f: impl FnOnce(&mut Alert) -> R) -> R {
 
 macro_rules! kept {
     ($($get:ident $set:ident $field:ident;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             alert(this, |a| a.$field.clone()).get()
         }
-        extern "C" fn $set(this: Id, _: Sel, v: Id) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, v: Id) {
             let v = Held::new(v);
             let _old = alert(this, |a| {
                 a.laid_out = false;
@@ -148,10 +148,10 @@ kept! {
 }
 macro_rules! plain {
     ($($get:ident $set:ident $field:ident $ty:ty;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> $ty {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> $ty {
             alert(this, |a| a.$field as $ty)
         }
-        extern "C" fn $set(this: Id, _: Sel, v: $ty) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, v: $ty) {
             alert(this, |a| (a.$field, a.laid_out) = (v as _, false));
         }
     )* };
@@ -163,7 +163,7 @@ plain! {
     al_shows_help al_set_shows_help shows_help bool;
 }
 
-extern "C" fn al_add_button(this: Id, _: Sel, title: Id) -> Id {
+extern "C-unwind" fn al_add_button(this: Id, _: Sel, title: Id) -> Id {
     let n = alert(this, |a| a.buttons.len());
     let b = send(class("NSButton"), "buttonWithTitle:target:action:", &[title as usize, this as usize, intern_sel("_obuntuPressed:") as usize]);
     send(b, "setTag:", &[(FIRST_BUTTON + n as isize) as usize]);
@@ -185,10 +185,10 @@ extern "C" fn al_add_button(this: Id, _: Sel, title: Id) -> Id {
     });
     b
 }
-extern "C" fn al_buttons(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn al_buttons(this: Id, _: Sel) -> Id {
     array(alert(this, |a| a.buttons.iter().map(|b| objc_retain(b.get())).collect()))
 }
-extern "C" fn al_suppression(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn al_suppression(this: Id, _: Sel) -> Id {
     if alert(this, |a| a.suppression.get().is_null()) {
         let b = send(class("NSButton"), "checkboxWithTitle:target:action:", &[text("Do not show this message again") as usize, 0, 0]);
         let b = Held::new(b);
@@ -216,7 +216,7 @@ extern "C-unwind" fn al_help(this: Id, _: Sel, _button: Id) {
     let anchor = al_anchor(this, std::ptr::null());
     send(send(class("NSHelpManager"), "sharedHelpManager", &[]), "openHelpAnchor:inBook:", &[anchor as usize, 0]);
 }
-extern "C" fn al_window(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn al_window(this: Id, _: Sel) -> Id {
     if alert(this, |a| a.window.get().is_null()) {
         const TITLED: usize = 1;
         let w = create_window_for_class(class("NSPanel") as *const _, "Alert", CGRect::new(0.0, 0.0, 420.0, 160.0), TITLED);
@@ -235,13 +235,13 @@ fn label(s: &str, size: f64, bold: bool, width: f64) -> (Id, f64) {
     let make = if bold { "boldSystemFontOfSize:" } else { "systemFontOfSize:" };
     let l = send(class("NSTextField"), "wrappingLabelWithString:", &[text(s) as usize]);
     let sel = intern_sel(make);
-    let f: extern "C" fn(Id, Sel, f64) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(class("NSFont")), sel)) };
+    let f: extern "C-unwind" fn(Id, Sel, f64) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(class("NSFont")), sel)) };
     send(l, "setFont:", &[f(class("NSFont"), sel, size) as usize]);
     let lines = wrap(s, &CTFont::styled("SF Pro", size, bold), width - 8.0).len();
     (l, lines as f64 * (size * 1.25).ceil() + 4.0)
 }
 /// Builds what the alert shows, from the top down, and gives the window its size.
-extern "C" fn al_layout(this: Id, s: Sel) {
+extern "C-unwind" fn al_layout(this: Id, s: Sel) {
     if alert(this, |a| std::mem::replace(&mut a.laid_out, true)) {
         return;
     }
@@ -312,7 +312,7 @@ extern "C" fn al_layout(this: Id, s: Sel) {
         place(content, b, CGRect::new(EDGE, EDGE, BUTTON, BUTTON));
     }
     let sel = intern_sel("setContentSize:");
-    let f: extern "C" fn(Id, Sel, obuntu_bridge_cg::CGSize) =
+    let f: extern "C-unwind" fn(Id, Sel, obuntu_bridge_cg::CGSize) =
         unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(window), sel)) };
     f(window, sel, obuntu_bridge_cg::CGSize { width: widest, height });
     send(window, "setContentView:", &[content as usize]);
@@ -351,7 +351,7 @@ extern "C-unwind" fn al_sheet(this: Id, _: Sel, parent: Id, done: Id) {
     begin(parent, al_window(this, std::ptr::null()), ended as Id, false);
     obuntu_abi_objc::blocks::block_release(ended);
 }
-extern "C" fn al_with_error(class: Id, _: Sel, error: Id) -> Id {
+extern "C-unwind" fn al_with_error(class: Id, _: Sel, error: Id) -> Id {
     let a = make(class, Alert::default());
     let of = |m: &str| send(error, m, &[]);
     send(a, "setMessageText:", &[of("localizedDescription") as usize]);

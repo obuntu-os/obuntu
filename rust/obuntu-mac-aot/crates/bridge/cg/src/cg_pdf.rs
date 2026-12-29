@@ -320,7 +320,7 @@ pub extern "C" fn cg_pdf_operator_table_create() -> *mut c_void {
     })) as *mut c_void
 }
 
-pub extern "C" fn cg_pdf_operator_table_set_callback(
+pub extern "C-unwind" fn cg_pdf_operator_table_set_callback(
     table: *mut c_void,
     name: *const c_char,
     callback: *const c_void,

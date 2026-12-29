@@ -67,27 +67,27 @@ fn is_heard(name: &str) -> bool {
     let c = command(name);
     asks(c, "isEnabled", &[]) && with::<Targets, _>(targets(c), |t| !t.0.is_empty())
 }
-extern "C" fn center_command(_: Id, sel: Sel) -> Id {
+extern "C-unwind" fn center_command(_: Id, sel: Sel) -> Id {
     command(&unsafe { std::ffi::CStr::from_ptr(sel) }.to_string_lossy())
 }
-extern "C" fn center_shared(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn center_shared(c: Id, _: Sel) -> Id {
     static ONE: OnceLock<usize> = OnceLock::new();
     *ONE.get_or_init(|| send(c, "new", &[]) as usize) as Id
 }
-extern "C" fn command_init(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn command_init(c: Id, _: Sel) -> Id {
     store(c, "enabled", Kind::Int, 1);
     targets(c);
     c
 }
-extern "C" fn command_enable(c: Id, _: Sel, on: bool) {
+extern "C-unwind" fn command_enable(c: Id, _: Sel, on: bool) {
     store(c, "enabled", Kind::Int, on as u64);
     changed();
 }
-extern "C" fn command_add(c: Id, _: Sel, target: Id, action: Sel) {
+extern "C-unwind" fn command_add(c: Id, _: Sel, target: Id, action: Sel) {
     with::<Targets, _>(targets(c), |t| t.0.push(Target::Method(Weak::new(target), action as usize)));
     changed();
 }
-extern "C" fn command_block(c: Id, _: Sel, block: Id) -> Id {
+extern "C-unwind" fn command_block(c: Id, _: Sel, block: Id) -> Id {
     let name = objc_autorelease(send(class("NSObject"), "new", &[]));
     with::<Targets, _>(targets(c), |t| t.0.push(Target::Block(keep_block(block), Held::new(name))));
     changed();
@@ -108,13 +108,13 @@ fn is_target(t: &Target, o: Id) -> bool {
         Target::Block(_, name) => name.get() == o,
     }
 }
-extern "C" fn command_remove(c: Id, _: Sel, target: Id) {
+extern "C-unwind" fn command_remove(c: Id, _: Sel, target: Id) {
     remove(c, |t| target.is_null() || is_target(t, target));
 }
-extern "C" fn command_remove_action(c: Id, _: Sel, target: Id, action: Sel) {
+extern "C-unwind" fn command_remove_action(c: Id, _: Sel, target: Id, action: Sel) {
     remove(c, |t| (target.is_null() || is_target(t, target)) && (action.is_null() || matches!(t, Target::Method(_, a) if *a == action as usize)));
 }
-extern "C" fn command_changed(_: Id, _: Sel) {
+extern "C-unwind" fn command_changed(_: Id, _: Sel) {
     changed();
 }
 
@@ -193,14 +193,14 @@ fn real(info: Id, key: &str) -> Option<f64> {
     let v = value(info, key);
     is_a(v, "NSNumber").then(|| asks_real(v, "doubleValue")).filter(|n| n.is_finite())
 }
-extern "C" fn info_center(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn info_center(c: Id, _: Sel) -> Id {
     center_of_info(c)
 }
 fn center_of_info(c: Id) -> Id {
     static ONE: OnceLock<usize> = OnceLock::new();
     *ONE.get_or_init(|| send(c, "new", &[]) as usize) as Id
 }
-extern "C" fn info_set(c: Id, _: Sel, info: Id) {
+extern "C-unwind" fn info_set(c: Id, _: Sel, info: Id) {
     store(c, "nowPlayingInfo", Kind::Copy, info as u64);
     if info.is_null() {
         let old = now().playing.take();
@@ -273,10 +273,10 @@ fn picture_is(song: u64, w: u32, h: u32, dots: Vec<u8>) {
     }
     changed();
 }
-extern "C" fn info_state(_: Id, _: Sel) -> u64 {
+extern "C-unwind" fn info_state(_: Id, _: Sel) -> u64 {
     now().said
 }
-extern "C" fn info_set_state(_: Id, _: Sel, state: u64) {
+extern "C-unwind" fn info_set_state(_: Id, _: Sel, state: u64) {
     let mut n = now();
     n.said = state;
     if let Some(p) = n.playing.as_mut() {
@@ -304,13 +304,13 @@ pub fn dots(image: Id) -> Option<(u32, u32, Vec<u8>)> {
     let i = send(image, m, &[0, 0, 0]) as *const obuntu_bridge_cg::CGImage;
     unsafe { i.as_ref() }.filter(|i| i.width > 0 && i.height > 0).map(|i| (i.width, i.height, i.rgba.clone()))
 }
-extern "C" fn artwork_new(a: Id, _: Sel, size: obuntu_bridge_cg::CGSize, block: Id) -> Id {
+extern "C-unwind" fn artwork_new(a: Id, _: Sel, size: obuntu_bridge_cg::CGSize, block: Id) -> Id {
     store(a, "width", Kind::Real, size.width.to_bits());
     store(a, "height", Kind::Real, size.height.to_bits());
     store(a, "block", Kind::Copy, block as u64);
     a
 }
-extern "C" fn artwork_of(a: Id, _: Sel, image: Id) -> Id {
+extern "C-unwind" fn artwork_of(a: Id, _: Sel, image: Id) -> Id {
     if let Some((w, h, _)) = dots(image) {
         store(a, "width", Kind::Real, (w as f64).to_bits());
         store(a, "height", Kind::Real, (h as f64).to_bits());
@@ -326,10 +326,10 @@ fn artwork_at(a: Id, w: f64, h: f64) -> Id {
     }
     guest_call::call_c_fp(unsafe { *(block as *const usize).add(2) }, &[block as u64], &[w, h]) as Id
 }
-extern "C" fn artwork_image(a: Id, _: Sel, size: obuntu_bridge_cg::CGSize) -> Id {
+extern "C-unwind" fn artwork_image(a: Id, _: Sel, size: obuntu_bridge_cg::CGSize) -> Id {
     artwork_at(a, size.width, size.height)
 }
-extern "C" fn artwork_bounds(a: Id, _: Sel) -> obuntu_bridge_cg::CGRect {
+extern "C-unwind" fn artwork_bounds(a: Id, _: Sel) -> obuntu_bridge_cg::CGRect {
     let real = |k| f64::from_bits(load(a, k));
     obuntu_bridge_cg::CGRect::new(0.0, 0.0, real("width"), real("height"))
 }
@@ -580,7 +580,7 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
         }
     }
     // A rate is a float, not a double, in a command's event.
-    extern "C" fn rate(e: Id, _: Sel) -> f32 {
+    extern "C-unwind" fn rate(e: Id, _: Sel) -> f32 {
         f64::from_bits(load(e, "playbackRate")) as f32
     }
     obuntu_abi_foundation::payload::override_method(class("MPChangePlaybackRateCommandEvent") as *mut _, "playbackRate", rate as P);
@@ -589,7 +589,7 @@ pub fn register(syms: &mut HashMap<&'static str, usize>) {
     class_methods(c, &[("sharedCommandCenter", center_shared as P)]);
     COMMANDS.iter().for_each(|n| methods(c, &[(n.0, center_command as P)]));
     for (name, m) in [("MPChangeRepeatModeCommand", "setCurrentRepeatType:"), ("MPChangeShuffleModeCommand", "setCurrentShuffleType:")] {
-        extern "C" fn set(c: Id, sel: Sel, v: u64) {
+        extern "C-unwind" fn set(c: Id, sel: Sel, v: u64) {
             let repeat = unsafe { std::ffi::CStr::from_ptr(sel) }.to_bytes().starts_with(b"setCurrentRepeat");
             store(c, if repeat { "currentRepeatType" } else { "currentShuffleType" }, Kind::Int, v);
             command_changed(c, sel);

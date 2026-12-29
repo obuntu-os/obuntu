@@ -198,6 +198,20 @@ fn answers_all(cls: *const ObjcClass, proto: *const ObjcProtocol) -> bool {
     asked.clone().all(|m| crate::runtime::class_respondsToSelector(cls, m.sel as *const c_char)) && adopted.iter().all(|&a| a == proto as usize || answers_all(cls, a as *const ObjcProtocol))
 }
 
+/// The types of a method a protocol or one it has adopted asks for, or null.
+pub fn method_types(proto: *const ObjcProtocol, sel: *const c_char) -> *const c_char {
+    fn look(proto: *const ObjcProtocol, sel: usize, deep: u32) -> Option<String> {
+        const DEEPEST: u32 = 32;
+        if proto.is_null() || deep > DEEPEST {
+            return None;
+        }
+        let p = unsafe { &*proto };
+        let own = p.methods.read().unwrap_or_else(|e| e.into_inner()).iter().find(|m| m.sel == sel && m.instance).map(|m| m.types.clone());
+        own.filter(|t| !t.is_empty()).or_else(|| p.adopted.read().unwrap_or_else(|e| e.into_inner()).iter().find_map(|&a| look(a as *const ObjcProtocol, sel, deep + 1)))
+    }
+    look(known(proto), sel as usize, 0).map_or(std::ptr::null(), |t| intern_sel(&t))
+}
+
 pub extern "C" fn class_addProtocol(cls: *mut ObjcClass, proto: *const ObjcProtocol) -> bool {
     if cls.is_null() || proto.is_null() {
         return false;

@@ -105,7 +105,7 @@ extern "C" fn with_bytes(_: Ref, b: *const u8, n: isize, e: u32, external: bool)
     let b = if b.is_null() || n <= 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(b, n as usize) } };
     text_of(b, e, external).map_or(NIL, |t| new_cf_string_from_str(&t))
 }
-extern "C" fn with_c_string(_: Ref, s: *const c_char, e: u32) -> *mut c_void {
+extern "C-unwind" fn with_c_string(_: Ref, s: *const c_char, e: u32) -> *mut c_void {
     if s.is_null() {
         return NIL;
     }
@@ -130,7 +130,7 @@ extern "C" fn with_bytes_taken(a: Ref, b: *const u8, n: isize, e: u32, external:
     }
     s
 }
-extern "C" fn with_c_string_taken(a: Ref, c: *const c_char, e: u32, by: Ref) -> *mut c_void {
+extern "C-unwind" fn with_c_string_taken(a: Ref, c: *const c_char, e: u32, by: Ref) -> *mut c_void {
     let s = with_c_string(a, c, e);
     if !s.is_null() {
         let_go(c.cast(), by);

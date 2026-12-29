@@ -12,7 +12,7 @@ extern "C" {
 #[allow(clippy::type_complexity)]
 struct Xkb {
     context_new: extern "C" fn(c_int) -> *mut c_void,
-    keymap_new_from_string: extern "C" fn(*mut c_void, *const c_char, c_int, c_int) -> *mut c_void,
+    keymap_new_from_string: extern "C-unwind" fn(*mut c_void, *const c_char, c_int, c_int) -> *mut c_void,
     keymap_new_from_names: extern "C" fn(*mut c_void, *const c_void, c_int) -> *mut c_void,
     keymap_unref: extern "C" fn(*mut c_void),
     state_new: extern "C" fn(*mut c_void) -> *mut c_void,
@@ -20,7 +20,7 @@ struct Xkb {
     state_update_mask: extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> c_int,
     state_key_get_utf8: extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
     state_key_get_one_sym: extern "C" fn(*mut c_void, u32) -> u32,
-    state_mod_name_is_active: extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int,
+    state_mod_name_is_active: extern "C-unwind" fn(*mut c_void, *const c_char, c_int) -> c_int,
     keymap_key_repeats: extern "C" fn(*mut c_void, u32) -> c_int,
     keymap_num_layouts: extern "C" fn(*mut c_void) -> u32,
     keymap_layout_get_name: extern "C" fn(*mut c_void, u32) -> *const c_char,

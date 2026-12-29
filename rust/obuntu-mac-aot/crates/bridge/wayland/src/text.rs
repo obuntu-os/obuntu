@@ -122,6 +122,32 @@ unsafe fn smaller(from: *const u8, pitch: usize, (w, h): (u32, u32), (nw, nh): (
 /// Glyphs in the order they are shown, each with its font.
 pub type Shaped = std::sync::Arc<[(std::sync::Arc<str>, ShapedGlyph)]>;
 
+/// The kind of a font that comes with a Mac, and its style, by the name of its family or its own
+/// full name, as `Menlo-Bold`.
+fn apple_font(name: &str) -> Option<(&'static str, String)> {
+    let (family, face) = name.split_once('-').unwrap_or((name, ""));
+    let plain: String = family.chars().filter(|c| !matches!(c, ' ' | '.')).collect::<String>().to_ascii_lowercase();
+    const FIXED: [&str; 7] = ["sfmono", "sfnsmono", "menlo", "monaco", "courier", "andalemono", "applesystemuifontmonospaced"];
+    const PLAIN: [&str; 9] = ["sfpro", "sfprotext", "sfprodisplay", "sfcompact", "sfns", "sfnstext", "applesystemuifont", "helvetica", "helveticaneue"];
+    let kind = if FIXED.contains(&plain.as_str()) {
+        "monospace"
+    } else if PLAIN.contains(&plain.as_str()) || plain.starts_with("applesystemuifont") {
+        "sans-serif"
+    } else {
+        return None;
+    };
+    let face = format!("{face} {plain}").to_ascii_lowercase();
+    let mut style = String::new();
+    // The more particular first: half of "semibold" is another.
+    if let Some(w) = [("semibold", ":semibold"), ("demibold", ":semibold"), ("heavy", ":black"), ("black", ":black"), ("bold", ":bold"), ("medium", ":medium"), ("ultralight", ":extralight"), ("thin", ":thin"), ("light", ":light")].iter().find(|w| face.contains(w.0)) {
+        style.push_str(w.1);
+    }
+    if face.contains("italic") || face.contains("oblique") {
+        style.push_str(":italic");
+    }
+    Some((kind, style))
+}
+
 /// A size as HarfBuzz takes it.
 fn scale_of(size_pt: f64) -> c_int {
     (size_pt.max(1.0) * 64.0) as c_int
@@ -210,10 +236,11 @@ impl TextEngine {
         }
         // A style can follow the family's name, as in "SF Pro:bold".
         let (name, style) = family.split_at(family.find(':').unwrap_or(family.len()));
-        let mapped = match name {
-            "SF Pro" | "SF Pro Text" | "SF Pro Display" | ".AppleSystemUIFont" | "Helvetica" | "Helvetica Neue" => "sans-serif",
-            "SF Mono" | "Menlo" | "Monaco" | "Courier" => "monospace",
-            other => other,
+        let like = apple_font(name);
+        let mapped = like.as_ref().map_or(name, |l| l.0);
+        let style = match &like {
+            Some((_, said)) if style.is_empty() => said.as_str(),
+            _ => style,
         };
         let resolved = unsafe {
             macro_rules! fc { ($n:literal, $t:ty) => { std::mem::transmute::<_, $t>(dlsym(self.fc_lib, concat!($n, "\0").as_ptr() as *const c_char)) }; }
@@ -222,7 +249,7 @@ impl TextEngine {
             let fc_cfg_sub = fc!("FcConfigSubstitute", extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int);
             let fc_def_sub = fc!("FcDefaultSubstitute", extern "C" fn(*mut c_void));
             let fc_font_match = fc!("FcFontMatch", extern "C" fn(*mut c_void, *mut c_void, *mut c_int) -> *mut c_void);
-            let fc_pat_get_str = fc!("FcPatternGetString", extern "C" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
+            let fc_pat_get_str = fc!("FcPatternGetString", extern "C-unwind" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
             let fc_pat_destroy = fc!("FcPatternDestroy", extern "C" fn(*mut c_void));
 
             // Read once: it takes milliseconds, and there are many names.
@@ -290,10 +317,10 @@ impl TextEngine {
             let fc_init = fc!("FcInitLoadConfigAndFonts", extern "C" fn() -> *mut c_void);
             let fc_pat_create = fc!("FcPatternCreate", extern "C" fn() -> *mut c_void);
             let fc_os_build = fc!("FcObjectSetCreate", extern "C" fn() -> *mut c_void);
-            let fc_os_add = fc!("FcObjectSetAdd", extern "C" fn(*mut c_void, *const c_char) -> c_int);
+            let fc_os_add = fc!("FcObjectSetAdd", extern "C-unwind" fn(*mut c_void, *const c_char) -> c_int);
             let fc_font_list = fc!("FcFontList", extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut FcFontSet);
-            let fc_pat_get_str = fc!("FcPatternGetString", extern "C" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
-            let fc_pat_get_int = fc!("FcPatternGetInteger", extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_int) -> c_int);
+            let fc_pat_get_str = fc!("FcPatternGetString", extern "C-unwind" fn(*mut c_void, *const c_char, c_int, *mut *const c_char) -> c_int);
+            let fc_pat_get_int = fc!("FcPatternGetInteger", extern "C-unwind" fn(*mut c_void, *const c_char, c_int, *mut c_int) -> c_int);
             let fc_set_destroy = fc!("FcFontSetDestroy", extern "C" fn(*mut FcFontSet));
             let fc_os_destroy = fc!("FcObjectSetDestroy", extern "C" fn(*mut c_void));
             let fc_pat_destroy = fc!("FcPatternDestroy", extern "C" fn(*mut c_void));
@@ -473,7 +500,7 @@ impl TextEngine {
             macro_rules! hb { ($n:literal, $t:ty) => { std::mem::transmute::<_, $t>(dlsym(self.hb_lib, concat!($n, "\0").as_ptr() as *const c_char)) }; }
             let hb_font_set_scale = hb!("hb_font_set_scale", extern "C" fn(*mut c_void, c_int, c_int));
             let hb_buf_create = hb!("hb_buffer_create", extern "C" fn() -> *mut c_void);
-            let hb_buf_add_utf8 = hb!("hb_buffer_add_utf8", extern "C" fn(*mut c_void, *const c_char, c_int, c_uint, c_int));
+            let hb_buf_add_utf8 = hb!("hb_buffer_add_utf8", extern "C-unwind" fn(*mut c_void, *const c_char, c_int, c_uint, c_int));
             let hb_buf_guess = hb!("hb_buffer_guess_segment_properties", extern "C" fn(*mut c_void));
             let hb_shape = hb!("hb_shape", extern "C" fn(*mut c_void, *mut c_void, *const c_void, c_uint));
             let hb_buf_infos = hb!("hb_buffer_get_glyph_infos", extern "C" fn(*mut c_void, *mut c_uint) -> *const HbGlyphInfo);
@@ -540,7 +567,7 @@ impl TextEngine {
         unsafe {
             let ft_init: extern "C" fn(*mut *mut c_void) -> c_int =
                 std::mem::transmute(dlsym(self.ft_lib, b"FT_Init_FreeType\0".as_ptr() as *const c_char));
-            let ft_new_face: extern "C" fn(*mut c_void, *const c_char, c_long, *mut *mut c_void) -> c_int =
+            let ft_new_face: extern "C-unwind" fn(*mut c_void, *const c_char, c_long, *mut *mut c_void) -> c_int =
                 std::mem::transmute(dlsym(self.ft_lib, b"FT_New_Face\0".as_ptr() as *const c_char));
             let ft_set_px: extern "C" fn(*mut c_void, c_uint, c_uint) -> c_int =
                 std::mem::transmute(dlsym(self.ft_lib, b"FT_Set_Pixel_Sizes\0".as_ptr() as *const c_char));

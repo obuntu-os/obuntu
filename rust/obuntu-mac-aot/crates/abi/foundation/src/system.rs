@@ -238,7 +238,7 @@ impl Drop for BundleData {
     }
 }
 
-extern "C" fn bundle_main(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_main(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *MAIN_BUNDLE_SINGLETON.get_or_init(|| {
         let exec_s = MAIN_EXEC_PATH
             .get()
@@ -268,31 +268,31 @@ extern "C" fn bundle_main(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c
         pin_immortal(obj) as usize
     }) as *mut c_void
 }
-extern "C" fn bundle_with_path(cls: *const ObjcClass, _sel: *const c_char, path: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_with_path(cls: *const ObjcClass, _sel: *const c_char, path: *const c_void) -> *mut c_void {
     let p = nsstring_to_string(path).unwrap_or_default();
     if p.is_empty() || !Path::new(&p).exists() {
         return std::ptr::null_mut();
     }
     alloc_with_payload(cls, build_bundle_data(Path::new(&p), None))
 }
-extern "C" fn bundle_with_url(cls: *const ObjcClass, _sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_with_url(cls: *const ObjcClass, _sel: *const c_char, url: *const c_void) -> *mut c_void {
     let Some(p) = crate::url_date::nsurl_to_path(url) else { return std::ptr::null_mut(); };
     if p.is_empty() || !Path::new(&p).exists() {
         return std::ptr::null_mut();
     }
     alloc_with_payload(cls, build_bundle_data(Path::new(&p), None))
 }
-extern "C" fn bundle_init_with_url(obj: *mut c_void, _sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_init_with_url(obj: *mut c_void, _sel: *const c_char, url: *const c_void) -> *mut c_void {
     let cls = obuntu_abi_objc::runtime::object_getClass(obj);
     let target = if cls.is_null() { *NS_BUNDLE_CLS.get().unwrap() as *const ObjcClass } else { cls };
     bundle_with_url(target, _sel, url)
 }
-extern "C" fn bundle_init_with_path(obj: *mut c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_init_with_path(obj: *mut c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
     let cls = obuntu_abi_objc::runtime::object_getClass(obj);
     let target = if cls.is_null() { *NS_BUNDLE_CLS.get().unwrap() as *const ObjcClass } else { cls };
     bundle_with_path(target, _sel, path)
 }
-extern "C" fn bundle_for_class(cls: *const ObjcClass, sel: *const c_char, target_cls: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_for_class(cls: *const ObjcClass, sel: *const c_char, target_cls: *const c_void) -> *mut c_void {
     if !target_cls.is_null() {
         let addr = target_cls as usize;
         let img_path = lookup_image_path_for_addr(addr)
@@ -383,7 +383,7 @@ fn kept_bundle(key: &str, make: impl FnOnce() -> Option<BundleData>) -> *mut c_v
 fn is_main(b: *mut c_void, dir: &Path) -> bool {
     unsafe { payload_ref::<BundleData>(b) }.is_some_and(|m| Path::new(&m.path) == dir)
 }
-extern "C" fn bundle_with_id(cls: *const ObjcClass, sel: *const c_char, id: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_with_id(cls: *const ObjcClass, sel: *const c_char, id: *const c_void) -> *mut c_void {
     let Some(id) = nsstring_to_string(id) else { return std::ptr::null_mut() };
     let main = bundle_main(cls, sel);
     if unsafe { payload_ref::<BundleData>(main) }.is_some_and(|m| m.identifier == id) {
@@ -418,16 +418,16 @@ pub(crate) fn bundle_of_id(id: &str) -> Option<(String, Option<String>)> {
     }
     system_bundle(id).map(|b| (b.path.clone(), None))
 }
-extern "C" fn bundle_all(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_all(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
     bundles_that(cls, sel, false)
 }
-extern "C" fn bundle_frameworks(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_frameworks(cls: *const ObjcClass, sel: *const c_char) -> *mut c_void {
     bundles_that(cls, sel, true)
 }
-extern "C" fn bundle_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.path.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.path.clone()).unwrap_or_default())
 }
 /// A folder inside a bundle, by its name in one that has `Contents` and in one that has not.
@@ -439,10 +439,10 @@ fn bundle_folder(obj: *const c_void, name: &str) -> String {
 }
 macro_rules! bundle_folders {
     ($($path:ident $url:ident $name:literal;)*) => { $(
-        extern "C" fn $path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn $path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
             nsstring_from_str(&bundle_folder(obj, $name))
         }
-        extern "C" fn $url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn $url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
             nsurl_file_path(&bundle_folder(obj, $name))
         }
     )* };
@@ -453,22 +453,35 @@ bundle_folders! {
     bundle_private_path bundle_private_url "Frameworks";
     bundle_support_path bundle_support_url "SharedSupport";
 }
-extern "C" fn bundle_resource_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+/// Another program that came with the bundle: beside its own, or in a folder for those.
+fn auxiliary(obj: *const c_void, name: *const c_void) -> Option<String> {
+    let (own, name) = (unsafe { payload_ref::<BundleData>(obj) }?.executable_path.clone(), nsstring_to_string(name).filter(|n| !n.is_empty())?);
+    let beside = std::path::Path::new(&own).parent().map(|p| p.join(&name));
+    let folders = ["Helpers", "SharedSupport", "Resources"].map(|f| std::path::PathBuf::from(bundle_folder(obj, f)).join(&name));
+    beside.into_iter().chain(folders).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+}
+extern "C-unwind" fn bundle_auxiliary_path(obj: *const c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
+    auxiliary(obj, name).map_or(std::ptr::null_mut(), |p| nsstring_from_str(&p))
+}
+extern "C-unwind" fn bundle_auxiliary_url(obj: *const c_void, _sel: *const c_char, name: *const c_void) -> *mut c_void {
+    auxiliary(obj, name).map_or(std::ptr::null_mut(), |p| nsurl_file_path(&p))
+}
+extern "C-unwind" fn bundle_resource_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.resource_path.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_resource_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_resource_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.resource_path.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_exec_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_exec_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.executable_path.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_exec_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_exec_url(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.executable_path.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_id(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_id(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&unsafe { payload_ref::<BundleData>(obj) }.map(|b| b.identifier.clone()).unwrap_or_default())
 }
-extern "C" fn bundle_info_dict(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_info_dict(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let Some(b) = (unsafe { payload_ref::<BundleData>(obj) }) else { return nsdict_from_pairs(Vec::new()) };
     if b.info_dict != 0 {
         b.info_dict as *mut c_void
@@ -476,7 +489,7 @@ extern "C" fn bundle_info_dict(obj: *const c_void, _sel: *const c_char) -> *mut 
         nsdict_from_pairs(Vec::new())
     }
 }
-extern "C" fn bundle_obj_for_info_key(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_obj_for_info_key(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
     let Some(b) = (unsafe { payload_ref::<BundleData>(obj) }) else { return std::ptr::null_mut() };
     if b.info_dict != 0 {
         let v = objc_msgSend(b.info_dict as *mut c_void, intern_sel("objectForKey:"), key as usize, 0, 0, 0);
@@ -487,14 +500,14 @@ extern "C" fn bundle_obj_for_info_key(obj: *const c_void, _sel: *const c_char, k
     let k = nsstring_to_string(key).unwrap_or_default();
     b.info.get(&k).map(|v| nsstring_from_str(v)).unwrap_or(std::ptr::null_mut())
 }
-extern "C" fn bundle_principal_class(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_principal_class(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let name = unsafe { payload_ref::<BundleData>(obj) }
         .and_then(|b| b.info.get("NSPrincipalClass"))
         .map(|s| s.as_str())
         .unwrap_or("NSApplication");
     CString::new(name).ok().map(|c| objc_getClass(c.as_ptr()) as *mut c_void).unwrap_or(std::ptr::null_mut())
 }
-extern "C" fn bundle_path_for_res(obj: *const c_void, _sel: *const c_char, name: *const c_void, ext: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_path_for_res(obj: *const c_void, _sel: *const c_char, name: *const c_void, ext: *const c_void) -> *mut c_void {
     let Some(b) = (unsafe { payload_ref::<BundleData>(obj) }) else { return std::ptr::null_mut() };
     let n = nsstring_to_string(name).unwrap_or_default();
     let e = nsstring_to_string(ext).unwrap_or_default();
@@ -599,28 +612,28 @@ fn names(all: Vec<String>) -> *mut c_void {
     items.into_iter().for_each(|i| objc_release(i));
     array
 }
-extern "C" fn bundle_localizations(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_localizations(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     names(languages_of(obj))
 }
 fn wanted_languages() -> Vec<String> {
     crate::support::list(locale_preferred_langs(std::ptr::null(), std::ptr::null())).into_iter().filter_map(|l| nsstring_to_string(l)).collect()
 }
-extern "C" fn bundle_preferred(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_preferred(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let usual = unsafe { payload_ref::<BundleData>(obj) }.and_then(|b| b.info.get("CFBundleDevelopmentRegion").cloned());
     let have: Vec<String> = languages_of(obj).into_iter().filter(|l| l != "Base").collect();
     names(chosen_languages(&have, &wanted_languages(), usual.as_deref()))
 }
-extern "C" fn bundle_development_localization(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn bundle_development_localization(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let dev = unsafe { payload_ref::<BundleData>(obj) }
         .and_then(|b| b.info.get("CFBundleDevelopmentRegion").cloned())
         .unwrap_or_else(|| "en".to_owned());
     nsstring_from_str(&dev)
 }
-extern "C" fn bundle_preferred_from(_cls: *const c_void, _sel: *const c_char, all: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_preferred_from(_cls: *const c_void, _sel: *const c_char, all: *mut c_void) -> *mut c_void {
     let have: Vec<String> = crate::support::list(all).into_iter().filter_map(|l| nsstring_to_string(l)).collect();
     names(chosen_languages(&have, &wanted_languages(), None))
 }
-extern "C" fn bundle_path_for_res_in_dir(
+extern "C-unwind" fn bundle_path_for_res_in_dir(
     obj: *const c_void,
     _sel: *const c_char,
     name: *const c_void,
@@ -643,7 +656,7 @@ extern "C" fn bundle_path_for_res_in_dir(
     }
     std::ptr::null_mut()
 }
-extern "C" fn bundle_path_for_res_in_dir_loc(
+extern "C-unwind" fn bundle_path_for_res_in_dir_loc(
     obj: *const c_void,
     _sel: *const c_char,
     name: *const c_void,
@@ -685,7 +698,7 @@ extern "C" fn bundle_path_for_res_in_dir_loc(
     }
     std::ptr::null_mut()
 }
-extern "C" fn bundle_url_for_res_sub_loc(
+extern "C-unwind" fn bundle_url_for_res_sub_loc(
     obj: *const c_void,
     sel: *const c_char,
     name: *const c_void,
@@ -696,7 +709,7 @@ extern "C" fn bundle_url_for_res_sub_loc(
     let p = bundle_path_for_res_in_dir_loc(obj, sel, name, ext, sub, loc);
     if p.is_null() { std::ptr::null_mut() } else { nsurl_file_path(&nsstring_to_string(p).unwrap_or_default()) }
 }
-extern "C" fn bundle_url_for_res_sub(
+extern "C-unwind" fn bundle_url_for_res_sub(
     obj: *const c_void,
     sel: *const c_char,
     name: *const c_void,
@@ -706,7 +719,7 @@ extern "C" fn bundle_url_for_res_sub(
     let p = bundle_path_for_res_in_dir(obj, sel, name, ext, sub);
     if p.is_null() { std::ptr::null_mut() } else { nsurl_file_path(&nsstring_to_string(p).unwrap_or_default()) }
 }
-extern "C" fn bundle_url_for_res(obj: *const c_void, sel: *const c_char, name: *const c_void, ext: *const c_void) -> *mut c_void {
+extern "C-unwind" fn bundle_url_for_res(obj: *const c_void, sel: *const c_char, name: *const c_void, ext: *const c_void) -> *mut c_void {
     let p = bundle_path_for_res(obj, sel, name, ext);
     if p.is_null() { std::ptr::null_mut() } else { nsurl_file_path(&nsstring_to_string(p).unwrap_or_default()) }
 }
@@ -780,7 +793,7 @@ fn collect_bundle_resource_paths(
     out
 }
 
-extern "C" fn bundle_paths_for_res_in_dir_loc(
+extern "C-unwind" fn bundle_paths_for_res_in_dir_loc(
     obj: *const c_void,
     _sel: *const c_char,
     ext: *const c_void,
@@ -797,7 +810,7 @@ extern "C" fn bundle_paths_for_res_in_dir_loc(
     }
     arr
 }
-extern "C" fn bundle_paths_for_res_in_dir(
+extern "C-unwind" fn bundle_paths_for_res_in_dir(
     obj: *const c_void,
     sel: *const c_char,
     ext: *const c_void,
@@ -805,7 +818,7 @@ extern "C" fn bundle_paths_for_res_in_dir(
 ) -> *mut c_void {
     bundle_paths_for_res_in_dir_loc(obj, sel, ext, sub, std::ptr::null())
 }
-extern "C" fn bundle_urls_for_res_sub_loc(
+extern "C-unwind" fn bundle_urls_for_res_sub_loc(
     obj: *const c_void,
     _sel: *const c_char,
     ext: *const c_void,
@@ -825,7 +838,7 @@ extern "C" fn bundle_urls_for_res_sub_loc(
     }
     arr
 }
-extern "C" fn bundle_urls_for_res_sub(
+extern "C-unwind" fn bundle_urls_for_res_sub(
     obj: *const c_void,
     sel: *const c_char,
     ext: *const c_void,
@@ -833,7 +846,7 @@ extern "C" fn bundle_urls_for_res_sub(
 ) -> *mut c_void {
     bundle_urls_for_res_sub_loc(obj, sel, ext, sub, std::ptr::null())
 }
-extern "C" fn bundle_load_nib(_obj: *const c_void, _sel: *const c_char, _nib: *const c_void, owner: *mut c_void, _tlo: *mut *mut c_void) -> bool {
+extern "C-unwind" fn bundle_load_nib(_obj: *const c_void, _sel: *const c_char, _nib: *const c_void, owner: *mut c_void, _tlo: *mut *mut c_void) -> bool {
     if !owner.is_null() {
         for cand in ["AppDelegate", "NSAppDelegate", "AppController", "SPTAppDelegate"] {
             if let Ok(cs) = CString::new(cand) {
@@ -1008,7 +1021,7 @@ fn parse_openstep_strings(text: &str) -> HashMap<String, String> {
     out
 }
 
-extern "C" fn bundle_localized_string(
+extern "C-unwind" fn bundle_localized_string(
     obj: *const c_void,
     _sel: *const c_char,
     key: *const c_void,
@@ -1031,7 +1044,7 @@ extern "C" fn bundle_localized_string(
     }
     nsstring_from_str(&key_str)
 }
-extern "C" fn bundle_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn bundle_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     if obj == other {
         return true;
     }
@@ -1046,12 +1059,12 @@ extern "C" fn bundle_is_equal(obj: *const c_void, _sel: *const c_char, other: *c
 #[derive(Default)]
 struct FileManagerData;
 
-extern "C" fn fm_default(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_default(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *DEFAULT_FM_SINGLETON.get_or_init(|| {
         pin_immortal(alloc_with_payload(*NS_FM_CLS.get().unwrap() as *const ObjcClass, FileManagerData)) as usize
     }) as *mut c_void
 }
-extern "C" fn fm_exists(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_exists(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     nsstring_to_string(path).is_some_and(|p| Path::new(&p).exists())
 }
 fn can_access(path: *const c_void, mode: i32) -> bool {
@@ -1060,17 +1073,17 @@ fn can_access(path: *const c_void, mode: i32) -> bool {
     }
     nsstring_to_string(path).and_then(|p| std::ffi::CString::new(p).ok()).is_some_and(|p| unsafe { access(p.as_ptr(), mode) } == 0)
 }
-extern "C" fn fm_readable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_readable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     can_access(path, 4)
 }
-extern "C" fn fm_writable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_writable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     can_access(path, 2)
 }
-extern "C" fn fm_executable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_executable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     can_access(path, 1)
 }
 /// Removing an entry takes writing its folder, and in a sticky one owning either.
-extern "C" fn fm_deletable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_deletable(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Some(p) = nsstring_to_string(path) else { return false };
     let p = Path::new(&p);
@@ -1095,7 +1108,7 @@ fn file_attribute(dict: *const c_void, key: &str) -> *mut c_void {
 }
 macro_rules! file_attributes {
     ($($name:ident = $key:literal;)*) => {$(
-        extern "C" fn $name(dict: *const c_void, _sel: *const c_char) -> *mut c_void {
+        extern "C-unwind" fn $name(dict: *const c_void, _sel: *const c_char) -> *mut c_void {
             file_attribute(dict, $key)
         }
     )*};
@@ -1105,14 +1118,14 @@ file_attributes! {
     attr_modification_date = "NSFileModificationDate";
     attr_type = "NSFileType";
 }
-extern "C" fn attr_size(dict: *const c_void, _sel: *const c_char) -> u64 {
+extern "C-unwind" fn attr_size(dict: *const c_void, _sel: *const c_char) -> u64 {
     objc_msgSend(file_attribute(dict, "NSFileSize"), intern_sel("unsignedLongLongValue"), 0, 0, 0, 0) as u64
 }
-extern "C" fn attr_permissions(dict: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn attr_permissions(dict: *const c_void, _sel: *const c_char) -> usize {
     objc_msgSend(file_attribute(dict, "NSFilePosixPermissions"), intern_sel("unsignedIntegerValue"), 0, 0, 0, 0) as usize
 }
 
-extern "C" fn fm_exists_dir(_obj: *const c_void, _sel: *const c_char, path: *const c_void, is_dir: *mut bool) -> bool {
+extern "C-unwind" fn fm_exists_dir(_obj: *const c_void, _sel: *const c_char, path: *const c_void, is_dir: *mut bool) -> bool {
     let Some(p) = nsstring_to_string(path) else { return false };
     match std::fs::metadata(&p) {
         Ok(m) => { if !is_dir.is_null() { unsafe { *is_dir = m.is_dir(); } } true }
@@ -1187,7 +1200,7 @@ fn move_path_any(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-extern "C" fn fm_create_dir(
+extern "C-unwind" fn fm_create_dir(
     _obj: *const c_void,
     _sel: *const c_char,
     path: *const c_void,
@@ -1209,7 +1222,7 @@ extern "C" fn fm_create_dir(
         }
     }
 }
-extern "C" fn fm_create_dir_url(
+extern "C-unwind" fn fm_create_dir_url(
     _obj: *const c_void,
     _sel: *const c_char,
     url: *const c_void,
@@ -1231,7 +1244,7 @@ extern "C" fn fm_create_dir_url(
         }
     }
 }
-extern "C" fn fm_remove(_obj: *const c_void, _sel: *const c_char, path: *const c_void, err: *mut *mut c_void) -> bool {
+extern "C-unwind" fn fm_remove(_obj: *const c_void, _sel: *const c_char, path: *const c_void, err: *mut *mut c_void) -> bool {
     clear_fm_err(err);
     let Some(p) = nsstring_to_string(path) else {
         set_fm_err(err, 4, "Invalid path");
@@ -1245,7 +1258,7 @@ extern "C" fn fm_remove(_obj: *const c_void, _sel: *const c_char, path: *const c
         }
     }
 }
-extern "C" fn fm_remove_url(_obj: *const c_void, _sel: *const c_char, url: *const c_void, err: *mut *mut c_void) -> bool {
+extern "C-unwind" fn fm_remove_url(_obj: *const c_void, _sel: *const c_char, url: *const c_void, err: *mut *mut c_void) -> bool {
     clear_fm_err(err);
     let Some(p) = crate::url_date::nsurl_to_path(url) else {
         set_fm_err(err, 4, "Invalid URL");
@@ -1259,7 +1272,7 @@ extern "C" fn fm_remove_url(_obj: *const c_void, _sel: *const c_char, url: *cons
         }
     }
 }
-extern "C" fn fm_copy_path(
+extern "C-unwind" fn fm_copy_path(
     _obj: *const c_void,
     _sel: *const c_char,
     src: *const c_void,
@@ -1279,7 +1292,7 @@ extern "C" fn fm_copy_path(
         }
     }
 }
-extern "C" fn fm_copy_url(
+extern "C-unwind" fn fm_copy_url(
     _obj: *const c_void,
     _sel: *const c_char,
     src_url: *const c_void,
@@ -1319,7 +1332,7 @@ fn apply_file_attributes(path: &Path, attrs: *const c_void) -> std::io::Result<(
     Ok(())
 }
 
-extern "C" fn fm_create_file(
+extern "C-unwind" fn fm_create_file(
     _obj: *const c_void,
     _sel: *const c_char,
     path: *const c_void,
@@ -1341,7 +1354,7 @@ extern "C" fn fm_create_file(
     true
 }
 
-extern "C" fn fm_set_attributes(
+extern "C-unwind" fn fm_set_attributes(
     _obj: *const c_void,
     _sel: *const c_char,
     attrs: *const c_void,
@@ -1362,7 +1375,7 @@ extern "C" fn fm_set_attributes(
     }
 }
 
-extern "C" fn fm_move_path(
+extern "C-unwind" fn fm_move_path(
     _obj: *const c_void,
     _sel: *const c_char,
     src: *const c_void,
@@ -1382,7 +1395,7 @@ extern "C" fn fm_move_path(
         }
     }
 }
-extern "C" fn fm_move_url(
+extern "C-unwind" fn fm_move_url(
     _obj: *const c_void,
     _sel: *const c_char,
     src_url: *const c_void,
@@ -1402,7 +1415,7 @@ extern "C" fn fm_move_url(
         }
     }
 }
-extern "C" fn fm_replace_item_at_url(
+extern "C-unwind" fn fm_replace_item_at_url(
     _obj: *const c_void,
     _sel: *const c_char,
     orig_url: *const c_void,
@@ -1446,7 +1459,7 @@ extern "C" fn fm_replace_item_at_url(
         }
     }
 }
-extern "C" fn fm_contents_dir(_obj: *const c_void, _sel: *const c_char, path: *const c_void, err: *mut *mut c_void) -> *mut c_void {
+extern "C-unwind" fn fm_contents_dir(_obj: *const c_void, _sel: *const c_char, path: *const c_void, err: *mut *mut c_void) -> *mut c_void {
     clear_fm_err(err);
     let Some(p) = nsstring_to_string(path) else {
         set_fm_err(err, 260, "Invalid directory path");
@@ -1465,7 +1478,7 @@ extern "C" fn fm_contents_dir(_obj: *const c_void, _sel: *const c_char, path: *c
     for item in items { objc_release(item); }
     arr
 }
-extern "C" fn fm_contents_dir_url(
+extern "C-unwind" fn fm_contents_dir_url(
     _obj: *const c_void,
     _sel: *const c_char,
     url: *const c_void,
@@ -1498,14 +1511,14 @@ extern "C" fn fm_contents_dir_url(
     for item in items { objc_release(item); }
     arr
 }
-extern "C" fn fm_contents_at_path(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
+extern "C-unwind" fn fm_contents_at_path(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
     nsstring_to_string(path).and_then(|p| std::fs::read(&p).ok()).map(|b| nsdata_from_bytes(&b)).unwrap_or(std::ptr::null_mut())
 }
-extern "C" fn fm_cwd(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_cwd(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into());
     nsstring_from_str(&cwd)
 }
-extern "C" fn fm_tmp_dir(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_tmp_dir(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsurl_file_path(&std::env::temp_dir().to_string_lossy())
 }
 /// `NSSearchPathDirectory` values (Foundation/NSPathUtilities.h).
@@ -1626,7 +1639,7 @@ fn item_replacement_dir(near: Option<&str>) -> Option<String> {
 fn nsurl_folder(path: &str) -> *mut c_void {
     crate::url::url_object(crate::url::UrlData::file(path, true, None))
 }
-extern "C" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, mask: usize) -> *mut c_void {
+extern "C-unwind" fn fm_urls_for_dir(_obj: *const c_void, _sel: *const c_char, dir: usize, mask: usize) -> *mut c_void {
     let urls: Vec<*mut c_void> = search_dir_paths(dir, mask).iter().map(|p| nsurl_folder(p)).collect();
     let arr = nsarray_from_vec(urls.clone());
     for u in urls {
@@ -1646,7 +1659,7 @@ pub fn url_for_directory(
     fm_url_for_dir(std::ptr::null(), std::ptr::null(), dir, mask, near, create, err)
 }
 
-extern "C" fn fm_url_for_dir(
+extern "C-unwind" fn fm_url_for_dir(
     _obj: *const c_void,
     _sel: *const c_char,
     dir: usize,
@@ -1674,21 +1687,21 @@ extern "C" fn fm_url_for_dir(
     nsurl_folder(&path)
 }
 /// `-[NSFileManager changeCurrentDirectoryPath:]`: the process working directory, as on macOS.
-extern "C" fn fm_change_cwd(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
+extern "C-unwind" fn fm_change_cwd(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> bool {
     nsstring_to_string(path).is_some_and(|p| std::env::set_current_dir(p).is_ok())
 }
-extern "C" fn fm_container_url(_obj: *const c_void, _sel: *const c_char, group_id: *const c_void) -> *mut c_void {
+extern "C-unwind" fn fm_container_url(_obj: *const c_void, _sel: *const c_char, group_id: *const c_void) -> *mut c_void {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     let gid = nsstring_to_string(group_id).unwrap_or_else(|| "default".into());
     let full = format!("{home}/Library/Group Containers/{gid}");
     let _ = std::fs::create_dir_all(&full);
     nsurl_file_path(&full)
 }
-extern "C" fn fm_home_dir(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn fm_home_dir(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     nsurl_file_path(&home)
 }
-extern "C" fn fm_attrs_of_item(
+extern "C-unwind" fn fm_attrs_of_item(
     _obj: *const c_void,
     _sel: *const c_char,
     path: *const c_void,
@@ -1737,7 +1750,7 @@ extern "C" fn fm_attrs_of_item(
     }
     dict
 }
-extern "C" fn fm_display_name(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
+extern "C-unwind" fn fm_display_name(_obj: *const c_void, _sel: *const c_char, path: *const c_void) -> *mut c_void {
     let p = nsstring_to_string(path).unwrap_or_default();
     let name = Path::new(&p)
         .file_name()
@@ -1768,7 +1781,7 @@ pub(crate) fn enumerator_of(all: Vec<*mut c_void>) -> *mut c_void {
     let made = alloc_with_payload(crate::payload::get_class("NSEnumerator"), EnumeratorData { items: Mutex::new((items, 0)) });
     obuntu_abi_objc::dispatch::objc_autorelease(made)
 }
-extern "C" fn enum_next_obj(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn enum_next_obj(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return std::ptr::null_mut() };
     let mut g = e.items.lock().unwrap();
     if g.1 >= g.0.len() {
@@ -1778,7 +1791,7 @@ extern "C" fn enum_next_obj(obj: *const c_void, _sel: *const c_char) -> *mut c_v
     g.1 += 1;
     item
 }
-extern "C" fn enum_all_objects(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn enum_all_objects(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return nsarray_from_vec(Vec::new()) };
     let mut g = e.items.lock().unwrap();
     let rem: Vec<*mut c_void> = g.0[g.1..].iter().map(|&p| p as *mut c_void).collect();
@@ -1789,7 +1802,7 @@ fn enum_item_path(ptr: *const c_void) -> Option<String> {
     crate::url_date::nsurl_to_path(ptr).or_else(|| nsstring_to_string(ptr))
 }
 
-extern "C" fn enum_skip_descendants(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn enum_skip_descendants(obj: *mut c_void, _sel: *const c_char) {
     let Some(e) = (unsafe { payload_ref::<EnumeratorData>(obj) }) else { return };
     let mut g = e.items.lock().unwrap();
     if g.1 == 0 || g.1 > g.0.len() {
@@ -1810,7 +1823,7 @@ extern "C" fn enum_skip_descendants(obj: *mut c_void, _sel: *const c_char) {
         break;
     }
 }
-extern "C" fn enum_fast_enum(
+extern "C-unwind" fn enum_fast_enum(
     obj: *const c_void,
     _sel: *const c_char,
     state: *mut crate::collections::NSFastEnumerationState,
@@ -1860,7 +1873,7 @@ fn collect_dir_rel_paths(root: &Path, dir: &Path, out: &mut Vec<usize>, depth: u
     }
 }
 
-extern "C" fn fm_enumerator_at_path(
+extern "C-unwind" fn fm_enumerator_at_path(
     _obj: *const c_void,
     _sel: *const c_char,
     path: *const c_void,
@@ -1896,7 +1909,7 @@ fn collect_dir_urls(dir: &Path, skip_hidden: bool, shallow: bool, out: &mut Vec<
     }
 }
 
-extern "C" fn fm_enumerator_at_url(
+extern "C-unwind" fn fm_enumerator_at_url(
     _obj: *const c_void,
     _sel: *const c_char,
     url: *const c_void,
@@ -1936,7 +1949,7 @@ pub(crate) fn guest_process_args() -> Vec<String> {
 #[derive(Default)]
 struct ProcessInfoData;
 
-extern "C" fn procinfo_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *PROCINFO_SINGLETON.get_or_init(|| {
         pin_immortal(alloc_with_payload(
             *NS_PROCINFO_CLS.get().unwrap() as *const ObjcClass,
@@ -1944,10 +1957,10 @@ extern "C" fn procinfo_shared(_cls: *const ObjcClass, _sel: *const c_char) -> *m
         )) as usize
     }) as *mut c_void
 }
-extern "C" fn procinfo_thermal_state(_obj: *const c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn procinfo_thermal_state(_obj: *const c_void, _sel: *const c_char) -> isize {
     obuntu_abi_darwin::power::heat() as isize
 }
-extern "C" fn procinfo_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let guest_first = GUEST_PROCESS_ARGS
         .get()
         .and_then(|m| m.lock().ok().and_then(|v| v.first().cloned()));
@@ -1957,8 +1970,8 @@ extern "C" fn procinfo_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_
         .unwrap_or_default();
     nsstring_from_str(&name)
 }
-extern "C" fn procinfo_pid(_obj: *const c_void, _sel: *const c_char) -> i32 { std::process::id() as i32 }
-extern "C" fn procinfo_args(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_pid(_obj: *const c_void, _sel: *const c_char) -> i32 { std::process::id() as i32 }
+extern "C-unwind" fn procinfo_args(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let guest = GUEST_PROCESS_ARGS
         .get()
         .and_then(|m| m.lock().ok().map(|v| v.clone()))
@@ -1971,14 +1984,14 @@ extern "C" fn procinfo_args(_obj: *const c_void, _sel: *const c_char) -> *mut c_
     for i in items { objc_release(i); }
     arr
 }
-extern "C" fn procinfo_env(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_env(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let pairs: Vec<(*mut c_void, *mut c_void)> = std::env::vars().map(|(k, v)| (nsstring_from_str(&k), nsstring_from_str(&v))).collect();
     let dict = nsdict_from_pairs(pairs.clone());
     for (k, v) in pairs { objc_release(k); objc_release(v); }
     dict
 }
 /// Seconds since the computer started, not counting time asleep (as on a Mac).
-extern "C" fn procinfo_uptime(_obj: *const c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn procinfo_uptime(_obj: *const c_void, _sel: *const c_char) -> f64 {
     let mut ts = libc_timespec { tv_sec: 0, tv_nsec: 0 };
     // CLOCK_MONOTONIC
     unsafe { clock_gettime(1, &mut ts) };
@@ -1992,10 +2005,10 @@ struct libc_timespec {
 extern "C" {
     fn clock_gettime(clock: i32, ts: *mut libc_timespec) -> i32;
 }
-extern "C" fn procinfo_ncpu(_obj: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn procinfo_ncpu(_obj: *const c_void, _sel: *const c_char) -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
-extern "C" fn procinfo_host_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_host_name(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let mut buf = [0u8; 256];
     let mut len = buf.len();
     let key = CString::new("kern.hostname").unwrap();
@@ -2008,18 +2021,18 @@ extern "C" fn procinfo_host_name(_obj: *const c_void, _sel: *const c_char) -> *m
     };
     nsstring_from_str(&host)
 }
-extern "C" fn procinfo_os_ver(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_os_ver(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     use obuntu_abi_darwin::os_identity::{MACOS_BUILD, MACOS_VERSION_STRING};
     nsstring_from_str(&format!("Version {MACOS_VERSION_STRING} (Build {MACOS_BUILD})"))
 }
-extern "C" fn procinfo_phys_mem(_obj: *const c_void, _sel: *const c_char) -> u64 {
+extern "C-unwind" fn procinfo_phys_mem(_obj: *const c_void, _sel: *const c_char) -> u64 {
     let mut mem = 0u64;
     let mut len = std::mem::size_of::<u64>();
     let key = CString::new("hw.memsize").unwrap();
     let rc = obuntu_abi_darwin::sysctl::darwin_sysctlbyname(key.as_ptr(), &mut mem as *mut u64 as *mut c_void, &mut len, std::ptr::null_mut(), 0);
     if rc == 0 && mem > 0 { mem } else { 8 * 1024 * 1024 * 1024u64 }
 }
-extern "C" fn procinfo_globally_unique_str(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn procinfo_globally_unique_str(_obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&format_uuid_bytes(&gen_uuid_v4_bytes()))
 }
 
@@ -2052,18 +2065,18 @@ pub extern "C" fn ns_openstep_root_directory() -> *mut c_void {
     nsstring_from_str("/")
 }
 
-extern "C" fn nsobject_class_name(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_class_name(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let cls = obuntu_abi_objc::runtime::object_getClass(obj);
     let cname = unsafe { CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(cls)).to_string_lossy() };
     nsstring_from_str(&cname)
 }
 
-extern "C" fn nsobject_cls_class_name(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_cls_class_name(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     let cname = unsafe { CStr::from_ptr(obuntu_abi_objc::runtime::class_getName(cls)).to_string_lossy() };
     nsstring_from_str(&cname)
 }
 
-extern "C" fn procinfo_false(_obj: *const c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn procinfo_false(_obj: *const c_void, _sel: *const c_char) -> bool {
     false
 }
 
@@ -2092,6 +2105,8 @@ pub fn register_system_classes() {
     add_method(bundle, "resourcePath", bundle_resource_path as *const c_void);
     add_method(bundle, "resourceURL", bundle_resource_url as *const c_void);
     add_method(bundle, "executablePath", bundle_exec_path as *const c_void);
+    add_method(bundle, "pathForAuxiliaryExecutable:", bundle_auxiliary_path as *const c_void);
+    add_method(bundle, "URLForAuxiliaryExecutable:", bundle_auxiliary_url as *const c_void);
     for (sel, f) in [
         ("builtInPlugInsPath", bundle_plugins_path as *const c_void), ("builtInPlugInsURL", bundle_plugins_url as *const c_void),
         ("sharedFrameworksPath", bundle_shared_path as *const c_void), ("sharedFrameworksURL", bundle_shared_url as *const c_void),
@@ -2253,27 +2268,27 @@ pub fn register_system_classes() {
     register_platform_service_classes();
 }
 
-extern "C" fn ps_ret_false(_: *mut c_void, _: *const c_char) -> bool { false }
-extern "C" fn ps_ret_nil(_: *mut c_void, _: *const c_char) -> *mut c_void { std::ptr::null_mut() }
-extern "C" fn ps_ret_self(this: *mut c_void, _: *const c_char) -> *mut c_void { this }
-extern "C" fn ps_ret_empty_array(_: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ps_ret_false(_: *mut c_void, _: *const c_char) -> bool { false }
+extern "C-unwind" fn ps_ret_nil(_: *mut c_void, _: *const c_char) -> *mut c_void { std::ptr::null_mut() }
+extern "C-unwind" fn ps_ret_self(this: *mut c_void, _: *const c_char) -> *mut c_void { this }
+extern "C-unwind" fn ps_ret_empty_array(_: *mut c_void, _: *const c_char) -> *mut c_void {
     obuntu_abi_objc::dispatch::objc_autorelease(crate::collections::nsarray_from_vec(Vec::new()))
 }
-extern "C" fn ps_ret_two(_: *mut c_void, _: *const c_char) -> isize { 2 }
-extern "C" fn ps_noop(_: *mut c_void, _: *const c_char) {}
-extern "C" fn ps_wifi_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn ps_ret_two(_: *mut c_void, _: *const c_char) -> isize { 2 }
+extern "C-unwind" fn ps_noop(_: *mut c_void, _: *const c_char) {}
+extern "C-unwind" fn ps_wifi_shared(cls: *mut c_void, _: *const c_char) -> *mut c_void {
     static SHARED: OnceLock<usize> = OnceLock::new();
     *SHARED.get_or_init(|| {
         obuntu_abi_objc::runtime::class_createInstance(cls as *const ObjcClass, 0) as usize
     }) as *mut c_void
 }
-extern "C" fn ps_la_can_eval(_: *mut c_void, _: *const c_char, _policy: isize, err_out: *mut *mut c_void) -> bool {
+extern "C-unwind" fn ps_la_can_eval(_: *mut c_void, _: *const c_char, _policy: isize, err_out: *mut *mut c_void) -> bool {
     if !err_out.is_null() {
         unsafe { *err_out = obuntu_abi_objc::dispatch::objc_autorelease(crate::extras::nserror_new("com.apple.LocalAuthentication", -6, "Biometry not available")); }
     }
     false
 }
-extern "C" fn ps_cb_init_delegate(this: *mut c_void, _: *const c_char, _del: *mut c_void, _q: *mut c_void, _opts: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn ps_cb_init_delegate(this: *mut c_void, _: *const c_char, _del: *mut c_void, _q: *mut c_void, _opts: *mut c_void) -> *mut c_void {
     this
 }
 
@@ -2389,14 +2404,14 @@ fn parse_uuid_string(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-extern "C" fn uuid_new(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uuid_new(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, UuidData(gen_uuid_v4_bytes()))
 }
-extern "C" fn uuid_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uuid_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = unsafe { crate::payload::payload_init_if_null::<UuidData>(obj) };
     obj
 }
-extern "C" fn uuid_init_with_string(obj: *mut c_void, _sel: *const c_char, s: *const c_void) -> *mut c_void {
+extern "C-unwind" fn uuid_init_with_string(obj: *mut c_void, _sel: *const c_char, s: *const c_void) -> *mut c_void {
     let Some(text) = nsstring_to_string(s) else { return std::ptr::null_mut() };
     let Some(bytes) = parse_uuid_string(&text) else { return std::ptr::null_mut() };
     if set_payload(obj, UuidData(bytes)) {
@@ -2405,7 +2420,7 @@ extern "C" fn uuid_init_with_string(obj: *mut c_void, _sel: *const c_char, s: *c
         alloc_with_payload(*NS_UUID_CLS.get().unwrap() as *const ObjcClass, UuidData(bytes))
     }
 }
-extern "C" fn uuid_init_with_bytes(obj: *mut c_void, _sel: *const c_char, bytes_ptr: *const u8) -> *mut c_void {
+extern "C-unwind" fn uuid_init_with_bytes(obj: *mut c_void, _sel: *const c_char, bytes_ptr: *const u8) -> *mut c_void {
     if (bytes_ptr as usize) < 0x1000 {
         return std::ptr::null_mut();
     }
@@ -2417,7 +2432,7 @@ extern "C" fn uuid_init_with_bytes(obj: *mut c_void, _sel: *const c_char, bytes_
         alloc_with_payload(*NS_UUID_CLS.get().unwrap() as *const ObjcClass, UuidData(bytes))
     }
 }
-extern "C" fn uuid_get_bytes(obj: *const c_void, _sel: *const c_char, out_ptr: *mut u8) {
+extern "C-unwind" fn uuid_get_bytes(obj: *const c_void, _sel: *const c_char, out_ptr: *mut u8) {
     if (out_ptr as usize) < 0x1000 {
         return;
     }
@@ -2427,11 +2442,11 @@ extern "C" fn uuid_get_bytes(obj: *const c_void, _sel: *const c_char, out_ptr: *
 impl Default for UuidData {
     fn default() -> Self { Self(gen_uuid_v4_bytes()) }
 }
-extern "C" fn uuid_string(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn uuid_string(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let bytes = unsafe { payload_ref::<UuidData>(obj) }.map(|u| u.0).unwrap_or_else(gen_uuid_v4_bytes);
     nsstring_from_str(&format_uuid_bytes(&bytes))
 }
-extern "C" fn uuid_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn uuid_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     match (unsafe { payload_ref::<UuidData>(obj) }, unsafe { payload_ref::<UuidData>(other) }) {
         (Some(a), Some(b)) => a.0 == b.0,
         _ => obj == other,
@@ -2525,15 +2540,15 @@ pub struct NSOperatingSystemVersion {
     pub patch: isize,
 }
 
-extern "C" fn procinfo_os_ver_struct(_obj: *const c_void, _sel: *const c_char) -> NSOperatingSystemVersion {
+extern "C-unwind" fn procinfo_os_ver_struct(_obj: *const c_void, _sel: *const c_char) -> NSOperatingSystemVersion {
     let (major, minor, patch) = obuntu_abi_darwin::os_identity::MACOS_VERSION;
     NSOperatingSystemVersion { major: major as isize, minor: minor as isize, patch: patch as isize }
 }
-extern "C" fn procinfo_is_os_at_least(_obj: *const c_void, _sel: *const c_char, v: NSOperatingSystemVersion) -> bool {
+extern "C-unwind" fn procinfo_is_os_at_least(_obj: *const c_void, _sel: *const c_char, v: NSOperatingSystemVersion) -> bool {
     let part = |x: isize| u32::try_from(x).unwrap_or(0);
     obuntu_abi_darwin::os_identity::is_at_least(part(v.major), part(v.minor), part(v.patch))
 }
-extern "C" fn locale_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *CURRENT_LOCALE_SINGLETON.get_or_init(|| {
         let data = parse_locale_identifier(&default_env_locale_id());
         pin_immortal(alloc_with_payload(
@@ -2542,7 +2557,7 @@ extern "C" fn locale_current(_cls: *const ObjcClass, _sel: *const c_char) -> *mu
         )) as usize
     }) as *mut c_void
 }
-extern "C" fn locale_system(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_system(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     *SYSTEM_LOCALE_SINGLETON.get_or_init(|| {
         let data = parse_locale_identifier("en_US_POSIX");
         pin_immortal(alloc_with_payload(
@@ -2551,18 +2566,18 @@ extern "C" fn locale_system(_cls: *const ObjcClass, _sel: *const c_char) -> *mut
         )) as usize
     }) as *mut c_void
 }
-extern "C" fn locale_with_id(cls: *const ObjcClass, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
+extern "C-unwind" fn locale_with_id(cls: *const ObjcClass, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
     let raw = nsstring_to_string(ident).unwrap_or_else(default_env_locale_id);
     alloc_with_payload(cls, Mutex::new(parse_locale_identifier(&raw)))
 }
-extern "C" fn locale_init_with_id(obj: *mut c_void, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
+extern "C-unwind" fn locale_init_with_id(obj: *mut c_void, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
     let raw = nsstring_to_string(ident).unwrap_or_else(default_env_locale_id);
     if let Some(m) = unsafe { payload_init_if_null::<Mutex<LocaleData>>(obj) } {
         *m.lock().unwrap() = parse_locale_identifier(&raw);
     }
     obj
 }
-extern "C" fn locale_preferred_langs(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_preferred_langs(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     // `LANGUAGE` lists several, most wanted first.
     let listed = std::env::var("LANGUAGE").unwrap_or_default();
     let mut languages: Vec<String> = listed.split(':').filter(|l| !l.is_empty() && *l != "C").map(|l| l.replace('_', "-")).collect();
@@ -2574,7 +2589,7 @@ extern "C" fn locale_preferred_langs(_cls: *const ObjcClass, _sel: *const c_char
     items.into_iter().for_each(|i| objc_release(i));
     arr
 }
-extern "C" fn locale_available_ids(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_available_ids(_cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     let items: Vec<*mut c_void> = crate::icu::locales().iter().map(|s| nsstring_from_str(s)).collect();
     let arr = nsarray_from_vec(items.clone());
     for p in items {
@@ -2587,31 +2602,31 @@ fn locale_snapshot(obj: *const c_void) -> LocaleData {
         .map(|m| m.lock().unwrap().clone())
         .unwrap_or_default()
 }
-extern "C" fn locale_id(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_id(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&locale_snapshot(obj).identifier)
 }
-extern "C" fn locale_lang_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_lang_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&locale_snapshot(obj).language_code)
 }
-extern "C" fn locale_country_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_country_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     match locale_snapshot(obj).country_code {
         Some(c) => nsstring_from_str(&c),
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn locale_script_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_script_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     match locale_snapshot(obj).script_code {
         Some(s) => nsstring_from_str(&s),
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn locale_variant_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_variant_code(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     match locale_snapshot(obj).variant_code {
         Some(v) => nsstring_from_str(&v),
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
+extern "C-unwind" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *const c_void) -> *mut c_void {
     let data = locale_snapshot(obj);
     let k = nsstring_to_string(key).unwrap_or_default();
     let country = data.country_code.as_deref().unwrap_or("");
@@ -2658,7 +2673,7 @@ extern "C" fn locale_obj_for_key(obj: *const c_void, _sel: *const c_char, key: *
         _ => nsstring_from_str(&data.identifier),
     }
 }
-extern "C" fn locale_display_name(
+extern "C-unwind" fn locale_display_name(
     obj: *const c_void,
     _sel: *const c_char,
     key: *const c_void,
@@ -2679,27 +2694,27 @@ extern "C" fn locale_display_name(
     if name.is_empty() || name == v { std::ptr::null_mut() } else { nsstring_from_str(&name) }
 }
 /// `-localizedStringForLanguageCode:` and the like: the display name for that key.
-extern "C" fn locale_named<const KEY: usize>(obj: *const c_void, sel: *const c_char, val: *const c_void) -> *mut c_void {
+extern "C-unwind" fn locale_named<const KEY: usize>(obj: *const c_void, sel: *const c_char, val: *const c_void) -> *mut c_void {
     let key = nsstring_from_str(["NSLocaleIdentifier", "NSLocaleLanguageCode", "NSLocaleCountryCode", "NSLocaleScriptCode"][KEY]);
     let name = locale_display_name(obj, sel, key, val);
     objc_release(key);
     name
 }
 /// `-decimalSeparator` and the like: the locale's object for that key.
-extern "C" fn locale_property<const KEY: usize>(obj: *const c_void, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn locale_property<const KEY: usize>(obj: *const c_void, sel: *const c_char) -> *mut c_void {
     let key = nsstring_from_str(["NSLocaleDecimalSeparator", "NSLocaleGroupingSeparator", "NSLocaleCurrencySymbol", "NSLocaleCurrencyCode"][KEY]);
     let value = locale_obj_for_key(obj, sel, key);
     objc_release(key);
     value
 }
-extern "C" fn locale_is_metric(obj: *const c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn locale_is_metric(obj: *const c_void, _sel: *const c_char) -> bool {
     crate::icu::measurement_system(&locale_snapshot(obj).identifier) != 1
 }
-extern "C" fn locale_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn locale_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     obj == other || obuntu_abi_objc::runtime::objc_opt_isKindOfClass(other, *NS_LOCALE_CLS.get().unwrap() as *const ObjcClass) && locale_snapshot(obj).identifier == locale_snapshot(other).identifier
 }
 /// The parts of an identifier, by locale key.
-extern "C" fn locale_parts(_: *const c_void, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
+extern "C-unwind" fn locale_parts(_: *const c_void, _sel: *const c_char, ident: *const c_void) -> *mut c_void {
     let d = parse_locale_identifier(&nsstring_to_string(ident).unwrap_or_default());
     let parts = [
         ("kCFLocaleLanguageCodeKey", Some(d.language_code)),
@@ -2719,14 +2734,14 @@ impl IntoNs for &str {
     }
 }
 
-extern "C" fn pool_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn pool_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let tok = obuntu_abi_objc::runtime::objc_autoreleasePoolPush() as usize;
     if let Some(p) = unsafe { crate::payload::payload_init_if_null::<AutoPoolData>(obj) } {
         p.token.store(tok, std::sync::atomic::Ordering::Relaxed);
     }
     obj
 }
-extern "C" fn pool_drain(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn pool_drain(obj: *mut c_void, _sel: *const c_char) {
     if let Some(p) = unsafe { payload_ref::<AutoPoolData>(obj) } {
         let tok = p.token.swap(0, std::sync::atomic::Ordering::Relaxed);
         if tok != 0 {

@@ -364,7 +364,7 @@ extern "C-unwind" fn kind(o: Id, _: Sel) -> usize {
     const IMAGE: usize = 2;
     if is_a(o, "NSImageCell") || !(props::load(o, "image") as Id).is_null() { IMAGE } else { TEXT }
 }
-extern "C" fn set_kind(_: Id, _: Sel, _: usize) {}
+extern "C-unwind" fn set_kind(_: Id, _: Sel, _: usize) {}
 extern "C-unwind" fn own_menu(_: Id, _: Sel) -> Id {
     NIL
 }
@@ -427,7 +427,7 @@ extern "C-unwind" fn hit(o: Id, _: Sel, _event: Id, _r: CGRect, _over: Id) -> us
     const TRACKS: usize = 4;
     CONTENT | if is_a(o, "NSButtonCell") || is_a(o, "NSSliderCell") { TRACKS } else if is_a(o, "NSTextFieldCell") && asks(o, "isEditable", &[]) { TEXT } else { 0 }
 }
-extern "C" fn mostly_no(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn mostly_no(_: Id, _: Sel) -> bool {
     false
 }
 extern "C-unwind" fn perform_click_in(o: Id, _: Sel, _r: CGRect, _over: Id) {

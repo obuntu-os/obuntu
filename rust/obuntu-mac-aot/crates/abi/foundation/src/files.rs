@@ -134,28 +134,28 @@ fn fill(this: Id, b: Option<Vec<u8>>) -> Id {
         }
     }
 }
-extern "C" fn d_file(class: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn d_file(class: Id, _: Sel, p: Id) -> Id {
     from_path(p).map_or(NIL, |b| new_data(class, b))
 }
-extern "C" fn d_url(class: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn d_url(class: Id, _: Sel, u: Id) -> Id {
     from_url(u).map_or(NIL, |b| new_data(class, b))
 }
-extern "C" fn d_file_error(class: Id, _: Sel, p: Id, _options: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn d_file_error(class: Id, _: Sel, p: Id, _options: usize, error: *mut Id) -> Id {
     report(from_path(p), error).map_or(NIL, |b| new_data(class, b))
 }
-extern "C" fn d_url_error(class: Id, _: Sel, u: Id, _options: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn d_url_error(class: Id, _: Sel, u: Id, _options: usize, error: *mut Id) -> Id {
     report(from_url(u), error).map_or(NIL, |b| new_data(class, b))
 }
-extern "C" fn d_init_file(this: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn d_init_file(this: Id, _: Sel, p: Id) -> Id {
     fill(this, from_path(p).ok())
 }
-extern "C" fn d_init_url(this: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn d_init_url(this: Id, _: Sel, u: Id) -> Id {
     fill(this, from_url(u).ok())
 }
-extern "C" fn d_init_file_error(this: Id, _: Sel, p: Id, _options: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn d_init_file_error(this: Id, _: Sel, p: Id, _options: usize, error: *mut Id) -> Id {
     fill(this, report(from_path(p), error))
 }
-extern "C" fn d_init_url_error(this: Id, _: Sel, u: Id, _options: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn d_init_url_error(this: Id, _: Sel, u: Id, _options: usize, error: *mut Id) -> Id {
     fill(this, report(from_url(u), error))
 }
 unsafe extern "C" {
@@ -164,32 +164,32 @@ unsafe extern "C" {
 fn bytes_at(p: *const u8, n: usize) -> Vec<u8> {
     if p.is_null() || n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() }
 }
-extern "C" fn d_init_bytes(this: Id, _: Sel, p: *const u8, n: usize) -> Id {
+extern "C-unwind" fn d_init_bytes(this: Id, _: Sel, p: *const u8, n: usize) -> Id {
     fill(this, Some(bytes_at(p, n)))
 }
-extern "C" fn d_init_own_bytes(this: Id, _: Sel, p: *mut u8, n: usize, give_away: bool) -> Id {
+extern "C-unwind" fn d_init_own_bytes(this: Id, _: Sel, p: *mut u8, n: usize, give_away: bool) -> Id {
     let b = bytes_at(p, n);
     if give_away {
         unsafe { free(p as Id) };
     }
     fill(this, Some(b))
 }
-extern "C" fn d_bytes(class: Id, _: Sel, p: *const u8, n: usize) -> Id {
+extern "C-unwind" fn d_bytes(class: Id, _: Sel, p: *const u8, n: usize) -> Id {
     new_data(class, bytes_at(p, n))
 }
 fn contents(this: Id) -> Vec<u8> {
     nsdata_to_vec(this).unwrap_or_default()
 }
-extern "C" fn d_write_file(this: Id, _: Sel, p: Id, atomic: bool) -> bool {
+extern "C-unwind" fn d_write_file(this: Id, _: Sel, p: Id, atomic: bool) -> bool {
     write_path(&string(p).unwrap_or_default(), &contents(this), atomic as usize).is_ok()
 }
-extern "C" fn d_write_url(this: Id, _: Sel, u: Id, atomic: bool) -> bool {
+extern "C-unwind" fn d_write_url(this: Id, _: Sel, u: Id, atomic: bool) -> bool {
     write_url(&url_data(u).unwrap_or_default(), &contents(this), atomic as usize).is_ok()
 }
-extern "C" fn d_write_file_error(this: Id, _: Sel, p: Id, options: usize, error: *mut Id) -> bool {
+extern "C-unwind" fn d_write_file_error(this: Id, _: Sel, p: Id, options: usize, error: *mut Id) -> bool {
     report(write_path(&string(p).unwrap_or_default(), &contents(this), options), error).is_some()
 }
-extern "C" fn d_write_url_error(this: Id, _: Sel, u: Id, options: usize, error: *mut Id) -> bool {
+extern "C-unwind" fn d_write_url_error(this: Id, _: Sel, u: Id, options: usize, error: *mut Id) -> bool {
     report(write_url(&url_data(u).unwrap_or_default(), &contents(this), options), error).is_some()
 }
 
@@ -214,19 +214,19 @@ fn init_text(this: Id, b: Result<Vec<u8>, Id>, encoding: usize, error: *mut Id) 
         }
     }
 }
-extern "C" fn s_init_file(this: Id, _: Sel, p: Id, encoding: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn s_init_file(this: Id, _: Sel, p: Id, encoding: usize, error: *mut Id) -> Id {
     init_text(this, from_path(p), encoding, error)
 }
-extern "C" fn s_init_url(this: Id, _: Sel, u: Id, encoding: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn s_init_url(this: Id, _: Sel, u: Id, encoding: usize, error: *mut Id) -> Id {
     init_text(this, from_url(u), encoding, error)
 }
 fn kept(o: Id) -> Id {
     if o.is_null() { NIL } else { objc_autorelease(o) }
 }
-extern "C" fn s_file(class: Id, s: Sel, p: Id, encoding: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn s_file(class: Id, s: Sel, p: Id, encoding: usize, error: *mut Id) -> Id {
     kept(s_init_file(send(class, "alloc", &[]), s, p, encoding, error))
 }
-extern "C" fn s_url(class: Id, s: Sel, u: Id, encoding: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn s_url(class: Id, s: Sel, u: Id, encoding: usize, error: *mut Id) -> Id {
     kept(s_init_url(send(class, "alloc", &[]), s, u, encoding, error))
 }
 fn encoded(this: Id, encoding: usize) -> Result<Vec<u8>, Id> {
@@ -236,11 +236,11 @@ fn encoded(this: Id, encoding: usize) -> Result<Vec<u8>, Id> {
     }
     Ok(contents(d))
 }
-extern "C" fn s_write_file(this: Id, _: Sel, p: Id, atomic: bool, encoding: usize, error: *mut Id) -> bool {
+extern "C-unwind" fn s_write_file(this: Id, _: Sel, p: Id, atomic: bool, encoding: usize, error: *mut Id) -> bool {
     let r = encoded(this, encoding).and_then(|b| write_path(&string(p).unwrap_or_default(), &b, atomic as usize));
     report(r, error).is_some()
 }
-extern "C" fn s_write_url(this: Id, _: Sel, u: Id, atomic: bool, encoding: usize, error: *mut Id) -> bool {
+extern "C-unwind" fn s_write_url(this: Id, _: Sel, u: Id, atomic: bool, encoding: usize, error: *mut Id) -> bool {
     let r = encoded(this, encoding).and_then(|b| write_url(&url_data(u).unwrap_or_default(), &b, atomic as usize));
     report(r, error).is_some()
 }

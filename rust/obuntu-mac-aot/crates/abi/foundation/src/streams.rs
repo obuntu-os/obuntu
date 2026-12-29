@@ -467,7 +467,7 @@ fn set_secure(s: &Stream) {
     let checks = !matches!(nsnumber_to_val(setting(CHECKS)), Some(NumberVal::Bool(false) | NumberVal::Int(0)));
     locked(&n.state).secure = Some((string(setting(PEER)), checks));
 }
-extern "C" fn s_open(o: Id, _: Sel) {
+extern "C-unwind" fn s_open(o: Id, _: Sel) {
     let ends = on(o, |s| {
         if s.status != NOT_OPEN {
             return None;
@@ -503,7 +503,7 @@ extern "C" fn s_open(o: Id, _: Sel) {
     }
     wake(o);
 }
-extern "C" fn s_close(o: Id, _: Sel) {
+extern "C-unwind" fn s_close(o: Id, _: Sel) {
     let end = on(o, |s| {
         let was_open = !matches!(s.status, NOT_OPEN | CLOSED);
         s.status = CLOSED;
@@ -643,16 +643,16 @@ pub fn read_all(o: Id) -> Vec<u8> {
     }
 }
 
-extern "C" fn s_read(o: Id, _: Sel, to: *mut u8, most: usize) -> isize {
+extern "C-unwind" fn s_read(o: Id, _: Sel, to: *mut u8, most: usize) -> isize {
     if to.is_null() { -1 } else { read(o, unsafe { std::slice::from_raw_parts_mut(to, most) }) }
 }
-extern "C" fn s_write(o: Id, _: Sel, from: *const u8, n: usize) -> isize {
+extern "C-unwind" fn s_write(o: Id, _: Sel, from: *const u8, n: usize) -> isize {
     if from.is_null() { -1 } else { write(o, unsafe { std::slice::from_raw_parts(from, n) }) }
 }
-extern "C" fn s_ready(o: Id, _: Sel) -> bool {
+extern "C-unwind" fn s_ready(o: Id, _: Sel) -> bool {
     on(o, |s| matches!(s.status, OPENING | OPEN) && s.ready())
 }
-extern "C" fn s_buffer(o: Id, _: Sel, at: *mut usize, n: *mut usize) -> bool {
+extern "C-unwind" fn s_buffer(o: Id, _: Sel, at: *mut usize, n: *mut usize) -> bool {
     on(o, |s| {
         let End::Bytes(b, from) = &s.end else { return false };
         unsafe {
@@ -666,29 +666,29 @@ extern "C" fn s_buffer(o: Id, _: Sel, at: *mut usize, n: *mut usize) -> bool {
         true
     })
 }
-extern "C" fn s_status(o: Id, _: Sel) -> usize {
+extern "C-unwind" fn s_status(o: Id, _: Sel) -> usize {
     on(o, |s| {
         s.due();
         s.status
     })
 }
-extern "C" fn s_error(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn s_error(o: Id, _: Sel) -> Id {
     let t = on(o, |s| {
         s.due();
         s.trouble.clone()
     });
     t.map_or(NIL, |t| objc_autorelease(nserror_new(t.domain, t.code, &t.text)))
 }
-extern "C" fn s_delegate(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn s_delegate(o: Id, _: Sel) -> Id {
     let d = on(o, |s| s.delegate.get());
     if d.is_null() { o } else { d }
 }
-extern "C" fn s_set_delegate(o: Id, _: Sel, d: Id) {
+extern "C-unwind" fn s_set_delegate(o: Id, _: Sel, d: Id) {
     let old = on(o, |s| std::mem::replace(&mut s.delegate, Weak::new(if d == o { NIL } else { d })));
     drop(old);
     wake(o);
 }
-extern "C" fn s_property(o: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn s_property(o: Id, _: Sel, key: Id) -> Id {
     let key = string(key).unwrap_or_default();
     let (known, net) = on(o, |s| {
         let v = match (key.as_str(), &mut s.end) {
@@ -708,7 +708,7 @@ extern "C" fn s_property(o: Id, _: Sel, key: Id) -> Id {
         _ => NIL,
     }
 }
-extern "C" fn s_set_property(o: Id, _: Sel, v: Id, key: Id) -> bool {
+extern "C-unwind" fn s_set_property(o: Id, _: Sel, v: Id, key: Id) -> bool {
     let key = string(key).unwrap_or_default();
     let v = Held::new(v);
     on(o, |s| {
@@ -749,10 +749,10 @@ fn unschedule(o: Id, l: usize, mode: Id) {
 fn loop_of(l: Id) -> usize {
     if responds(l, "getCFRunLoop") { send(l, "getCFRunLoop", &[]) as usize } else { l as usize }
 }
-extern "C" fn s_schedule(o: Id, _: Sel, l: Id, mode: Id) {
+extern "C-unwind" fn s_schedule(o: Id, _: Sel, l: Id, mode: Id) {
     schedule(o, loop_of(l), mode);
 }
-extern "C" fn s_unschedule(o: Id, _: Sel, l: Id, mode: Id) {
+extern "C-unwind" fn s_unschedule(o: Id, _: Sel, l: Id, mode: Id) {
     unschedule(o, loop_of(l), mode);
 }
 
@@ -781,46 +781,46 @@ fn to_init(o: Id, end: End, writes: bool) -> Id {
 fn bytes_of(data: Id) -> End {
     End::Bytes(Arc::new(nsdata_to_vec(data).unwrap_or_default()), 0)
 }
-extern "C" fn i_data(o: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn i_data(o: Id, _: Sel, d: Id) -> Id {
     to_init(o, bytes_of(d), false)
 }
-extern "C" fn i_path(o: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn i_path(o: Id, _: Sel, p: Id) -> Id {
     to_init(o, End::Path(string(p).unwrap_or_default(), false), false)
 }
-extern "C" fn i_url(o: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn i_url(o: Id, _: Sel, u: Id) -> Id {
     to_init(o, End::Path(path(u), false), false)
 }
-extern "C" fn o_memory(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn o_memory(o: Id, _: Sel) -> Id {
     to_init(o, End::Collect(Vec::new()), true)
 }
-extern "C" fn o_buffer(o: Id, _: Sel, at: usize, room: usize) -> Id {
+extern "C-unwind" fn o_buffer(o: Id, _: Sel, at: usize, room: usize) -> Id {
     to_init(o, End::Room(at, room, 0), true)
 }
-extern "C" fn o_path(o: Id, _: Sel, p: Id, append: bool) -> Id {
+extern "C-unwind" fn o_path(o: Id, _: Sel, p: Id, append: bool) -> Id {
     to_init(o, End::Path(string(p).unwrap_or_default(), append), true)
 }
-extern "C" fn o_url(o: Id, _: Sel, u: Id, append: bool) -> Id {
+extern "C-unwind" fn o_url(o: Id, _: Sel, u: Id, append: bool) -> Id {
     to_init(o, End::Path(path(u), append), true)
 }
-extern "C" fn c_data(_: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn c_data(_: Id, _: Sel, d: Id) -> Id {
     reader(bytes_of(d))
 }
-extern "C" fn c_path(_: Id, _: Sel, p: Id) -> Id {
+extern "C-unwind" fn c_path(_: Id, _: Sel, p: Id) -> Id {
     reader(End::Path(string(p).unwrap_or_default(), false))
 }
-extern "C" fn c_url(_: Id, _: Sel, u: Id) -> Id {
+extern "C-unwind" fn c_url(_: Id, _: Sel, u: Id) -> Id {
     reader(End::Path(path(u), false))
 }
-extern "C" fn c_memory(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_memory(_: Id, _: Sel) -> Id {
     writer(End::Collect(Vec::new()))
 }
-extern "C" fn c_buffer(_: Id, _: Sel, at: usize, room: usize) -> Id {
+extern "C-unwind" fn c_buffer(_: Id, _: Sel, at: usize, room: usize) -> Id {
     writer(End::Room(at, room, 0))
 }
-extern "C" fn c_to_path(_: Id, _: Sel, p: Id, append: bool) -> Id {
+extern "C-unwind" fn c_to_path(_: Id, _: Sel, p: Id, append: bool) -> Id {
     writer(End::Path(string(p).unwrap_or_default(), append))
 }
-extern "C" fn c_to_url(_: Id, _: Sel, u: Id, append: bool) -> Id {
+extern "C-unwind" fn c_to_url(_: Id, _: Sel, u: Id, append: bool) -> Id {
     writer(End::Path(path(u), append))
 }
 /// Puts new streams where they are wanted: the caller's own in C.
@@ -840,11 +840,11 @@ fn connected(to: Where) -> (Id, Id) {
     let n = Net::new(to);
     (reader(End::Net(n.clone())), writer(End::Net(n)))
 }
-extern "C" fn c_bound(_: Id, _: Sel, room: usize, r: *mut Id, w: *mut Id) {
+extern "C-unwind" fn c_bound(_: Id, _: Sel, room: usize, r: *mut Id, w: *mut Id) {
     let (a, b) = bound(room);
     give([(r, a), (w, b)], false);
 }
-extern "C" fn c_host(_: Id, _: Sel, host: Id, port: isize, r: *mut Id, w: *mut Id) {
+extern "C-unwind" fn c_host(_: Id, _: Sel, host: Id, port: isize, r: *mut Id, w: *mut Id) {
     let (a, b) = connected(Where::Host(string(host).unwrap_or_default(), port as u16));
     give([(r, a), (w, b)], false);
 }
@@ -1122,7 +1122,7 @@ pub fn init() {
         ("outputStreamWithURL:append:", c_to_url as P),
     ]);
 }
-extern "C" fn init_plain(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn init_plain(o: Id, _: Sel) -> Id {
     on(o, |_| ());
     o
 }

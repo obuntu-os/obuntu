@@ -82,7 +82,7 @@ fn no_view() -> Id {
     static NO_VIEW: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *NO_VIEW.get_or_init(|| objc_retain(crate::views::make_view_with_frame(CGRect::default())) as usize) as Id
 }
-extern "C" fn ce_no_view(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn ce_no_view(_: Id, _: Sel) -> Id {
     no_view()
 }
 fn fill(c: Id, v: Id) {
@@ -155,20 +155,20 @@ fn new_grid(c: Id) -> Id {
     grid(g, |_| ());
     g
 }
-extern "C" fn gr_with_views(c: Id, _: Sel, rows: Id) -> Id {
+extern "C-unwind" fn gr_with_views(c: Id, _: Sel, rows: Id) -> Id {
     let g = new_grid(c);
     list(rows).into_iter().enumerate().for_each(|(i, row)| fill_row(g, i, &list(row)));
     g
 }
-extern "C" fn gr_with_size(c: Id, _: Sel, columns: isize, rows: isize) -> Id {
+extern "C-unwind" fn gr_with_size(c: Id, _: Sel, columns: isize, rows: isize) -> Id {
     let g = new_grid(c);
     grow(g, rows.max(0) as usize, columns.max(0) as usize);
     g
 }
-extern "C" fn gr_rows(g: Id, _: Sel) -> isize {
+extern "C-unwind" fn gr_rows(g: Id, _: Sel) -> isize {
     grid(g, |g| g.rows.len() as isize)
 }
-extern "C" fn gr_columns(g: Id, _: Sel) -> isize {
+extern "C-unwind" fn gr_columns(g: Id, _: Sel) -> isize {
     grid(g, |g| g.columns.len() as isize)
 }
 fn nth(g: Id, all: impl FnOnce(&Grid) -> &Vec<Held>, i: isize) -> Id {
@@ -177,58 +177,58 @@ fn nth(g: Id, all: impl FnOnce(&Grid) -> &Vec<Held>, i: isize) -> Id {
         NIL
     })
 }
-extern "C" fn gr_row(g: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn gr_row(g: Id, _: Sel, i: isize) -> Id {
     nth(g, |g| &g.rows, i)
 }
-extern "C" fn gr_column(g: Id, _: Sel, i: isize) -> Id {
+extern "C-unwind" fn gr_column(g: Id, _: Sel, i: isize) -> Id {
     nth(g, |g| &g.columns, i)
 }
-extern "C" fn gr_index_of_row(g: Id, _: Sel, r: Id) -> isize {
+extern "C-unwind" fn gr_index_of_row(g: Id, _: Sel, r: Id) -> isize {
     grid(g, |g| g.rows.iter().position(|x| x.get() == r)).map_or(NOT_FOUND as isize, |i| i as isize)
 }
-extern "C" fn gr_index_of_column(g: Id, _: Sel, c: Id) -> isize {
+extern "C-unwind" fn gr_index_of_column(g: Id, _: Sel, c: Id) -> isize {
     grid(g, |g| g.columns.iter().position(|x| x.get() == c)).map_or(NOT_FOUND as isize, |i| i as isize)
 }
-extern "C" fn gr_cell(g: Id, _: Sel, column: isize, row: isize) -> Id {
+extern "C-unwind" fn gr_cell(g: Id, _: Sel, column: isize, row: isize) -> Id {
     cell_at(g, column as usize, row as usize)
 }
 /// The cell a view is in, or is somewhere inside of.
-extern "C" fn gr_cell_for(g: Id, _: Sel, v: Id) -> Id {
+extern "C-unwind" fn gr_cell_for(g: Id, _: Sel, v: Id) -> Id {
     let over = above(v as usize);
     let all: Vec<Id> = grid(g, |g| g.cells.iter().flatten().map(Held::get).collect());
     all.into_iter().find(|&c| over.contains(&(cell(c, |c| c.content.get()) as usize))).unwrap_or(NIL)
 }
-extern "C" fn gr_add_row(g: Id, _: Sel, views: Id) -> Id {
+extern "C-unwind" fn gr_add_row(g: Id, _: Sel, views: Id) -> Id {
     let (at, views) = (grid(g, |g| g.rows.len()), list(views));
     let r = put_row(g, at);
     fill_row(g, at, &views);
     r
 }
-extern "C" fn gr_insert_row(g: Id, _: Sel, at: isize, views: Id) -> Id {
+extern "C-unwind" fn gr_insert_row(g: Id, _: Sel, at: isize, views: Id) -> Id {
     let (at, views) = (at.max(0) as usize, list(views));
     let r = put_row(g, at);
     fill_row(g, at.min(grid(g, |g| g.rows.len()) - 1), &views);
     r
 }
-extern "C" fn gr_add_column(g: Id, _: Sel, views: Id) -> Id {
+extern "C-unwind" fn gr_add_column(g: Id, _: Sel, views: Id) -> Id {
     let (at, views) = (grid(g, |g| g.columns.len()), list(views));
     let c = put_column(g, at);
     fill_column(g, at, &views);
     c
 }
-extern "C" fn gr_insert_column(g: Id, _: Sel, at: isize, views: Id) -> Id {
+extern "C-unwind" fn gr_insert_column(g: Id, _: Sel, at: isize, views: Id) -> Id {
     let (at, views) = (at.max(0) as usize, list(views));
     let c = put_column(g, at);
     fill_column(g, at.min(grid(g, |g| g.columns.len()) - 1), &views);
     c
 }
 /// Their views go with them, but for those of cells that reach further.
-extern "C" fn gr_remove_row(g: Id, _: Sel, i: isize) {
+extern "C-unwind" fn gr_remove_row(g: Id, _: Sel, i: isize) {
     let gone = grid(g, |g| ((i as usize) < g.rows.len()).then(|| (g.rows.remove(i as usize), g.cells.remove(i as usize))));
     let Some((_row, cells)) = gone else { return };
     empty(g, cells);
 }
-extern "C" fn gr_remove_column(g: Id, _: Sel, i: isize) {
+extern "C-unwind" fn gr_remove_column(g: Id, _: Sel, i: isize) {
     let i = i as usize;
     let gone = grid(g, |g| (i < g.columns.len()).then(|| (g.columns.remove(i), g.cells.iter_mut().map(|r| r.remove(i)).collect::<Vec<_>>())));
     let Some((_column, cells)) = gone else { return };
@@ -257,15 +257,15 @@ fn merge(g: Id, columns: NSRange, rows: NSRange) {
     });
     empty(g, extra);
 }
-extern "C" fn gr_merge(g: Id, _: Sel, columns: NSRange, rows: NSRange) {
+extern "C-unwind" fn gr_merge(g: Id, _: Sel, columns: NSRange, rows: NSRange) {
     merge(g, columns, rows);
 }
-extern "C" fn ro_merge(r: Id, s: Sel, columns: NSRange) {
+extern "C-unwind" fn ro_merge(r: Id, s: Sel, columns: NSRange) {
     let g = line(r, |r| r.grid.held());
     let at = gr_index_of_row(g.get(), s, r) as usize;
     merge(g.get(), columns, NSRange { location: at, length: 1 });
 }
-extern "C" fn co_merge(c: Id, s: Sel, rows: NSRange) {
+extern "C-unwind" fn co_merge(c: Id, s: Sel, rows: NSRange) {
     let g = line(c, |c| c.grid.held());
     let at = gr_index_of_column(g.get(), s, c) as usize;
     merge(g.get(), NSRange { location: at, length: 1 }, rows);
@@ -273,10 +273,10 @@ extern "C" fn co_merge(c: Id, s: Sel, rows: NSRange) {
 
 macro_rules! values {
     ($of:ident: $($get:ident $set:ident $t:ty = |$x:ident| $field:expr;)*) => {$(
-        extern "C" fn $get(o: Id, _: Sel) -> $t {
+        extern "C-unwind" fn $get(o: Id, _: Sel) -> $t {
             $of(o, |$x| $field)
         }
-        extern "C" fn $set(o: Id, _: Sel, v: $t) {
+        extern "C-unwind" fn $set(o: Id, _: Sel, v: $t) {
             $of(o, |$x| $field = v);
             changed();
         }
@@ -301,13 +301,13 @@ values! { cell:
     ce_y ce_set_y usize = |x| x.place[1];
     ce_lines ce_set_lines usize = |x| x.lines;
 }
-extern "C" fn li_grid(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn li_grid(o: Id, _: Sel) -> Id {
     objc_autorelease(objc_retain(line(o, |l| l.grid.held()).get()))
 }
-extern "C" fn li_hidden(o: Id, _: Sel) -> bool {
+extern "C-unwind" fn li_hidden(o: Id, _: Sel) -> bool {
     line(o, |l| l.hidden)
 }
-extern "C" fn li_set_hidden(o: Id, _: Sel, hidden: bool) {
+extern "C-unwind" fn li_set_hidden(o: Id, _: Sel, hidden: bool) {
     line(o, |l| l.hidden = hidden);
     let g = line(o, |l| l.grid.held());
     // What is in rows and columns that are hidden is so too.
@@ -326,18 +326,18 @@ extern "C" fn li_set_hidden(o: Id, _: Sel, hidden: bool) {
     }
     changed();
 }
-extern "C" fn li_cells(o: Id, s: Sel) -> isize {
+extern "C-unwind" fn li_cells(o: Id, s: Sel) -> isize {
     let g = li_grid(o, s);
     if is_a(o, "NSGridRow") { gr_columns(g, s) } else { gr_rows(g, s) }
 }
-extern "C" fn li_cell(o: Id, s: Sel, i: isize) -> Id {
+extern "C-unwind" fn li_cell(o: Id, s: Sel, i: isize) -> Id {
     let g = li_grid(o, s);
     if is_a(o, "NSGridRow") { cell_at(g, i as usize, gr_index_of_row(g, s, o) as usize) } else { cell_at(g, gr_index_of_column(g, s, o) as usize, i as usize) }
 }
-extern "C" fn ce_content(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn ce_content(c: Id, _: Sel) -> Id {
     cell(c, |c| c.content.get())
 }
-extern "C" fn ce_set_content(c: Id, _: Sel, v: Id) {
+extern "C-unwind" fn ce_set_content(c: Id, _: Sel, v: Id) {
     fill(c, v);
 }
 fn place_of(c: Id) -> Option<(Held, usize, usize)> {
@@ -345,16 +345,16 @@ fn place_of(c: Id) -> Option<(Held, usize, usize)> {
     let (row, column) = grid(g.get(), |g| g.cells.iter().enumerate().find_map(|(r, cells)| Some((r, cells.iter().position(|x| x.get() == c)?))))?;
     Some((g, row, column))
 }
-extern "C" fn ce_row(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn ce_row(c: Id, _: Sel) -> Id {
     place_of(c).map_or(NIL, |(g, r, _)| grid(g.get(), |g| g.rows[r].get()))
 }
-extern "C" fn ce_column(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn ce_column(c: Id, _: Sel) -> Id {
     place_of(c).map_or(NIL, |(g, _, k)| grid(g.get(), |g| g.columns[k].get()))
 }
-extern "C" fn ce_own(c: Id, _: Sel) -> Id {
+extern "C-unwind" fn ce_own(c: Id, _: Sel) -> Id {
     array(cell(c, |c| c.own.clone()).iter().map(Held::get).collect())
 }
-extern "C" fn ce_set_own(c: Id, _: Sel, all: Id) {
+extern "C-unwind" fn ce_set_own(c: Id, _: Sel, all: Id) {
     let new: Vec<Held> = list(all).into_iter().map(Held::new).collect();
     let old = cell(c, |c| std::mem::replace(&mut c.own, new.clone()));
     old.iter().for_each(|k| set_active(k.get(), false));

@@ -160,22 +160,22 @@ pub(crate) fn refresh(v: usize) {
     }
 }
 
-extern "C" fn a_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn a_named(_: Id, _: Sel, name: Id) -> Id {
     string(name).map_or(NIL, |n| named(&n))
 }
-extern "C" fn a_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn a_current(_: Id, _: Sel) -> Id {
     current()
 }
-extern "C" fn a_set_current(_: Id, _: Sel, a: Id) {
+extern "C-unwind" fn a_set_current(_: Id, _: Sel, a: Id) {
     CURRENT.with(|c| c.set(a as usize));
 }
-extern "C" fn a_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn a_name(this: Id, _: Sel) -> Id {
     text(&name_of(this))
 }
-extern "C" fn a_perform(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn a_perform(this: Id, _: Sel, block: Id) {
     drawing(this, || call(block, &[]));
 }
-extern "C" fn a_best(this: Id, _: Sel, names: Id) -> Id {
+extern "C-unwind" fn a_best(this: Id, _: Sel, names: Id) -> Id {
     let (me, all) = (name_of(this), list(names));
     let has = |n: &str| all.iter().copied().find(|&a| string(a).as_deref() == Some(n));
     let dark = me.contains("Dark");
@@ -184,27 +184,27 @@ extern "C" fn a_best(this: Id, _: Sel, names: Id) -> Id {
     let base = plain.replace(if dark { "VibrantDark" } else { "VibrantLight" }, if dark { "DarkAqua" } else { "Aqua" });
     has(&me).or_else(|| has(&plain)).or_else(|| has(&base)).or_else(|| if dark { has(LIGHT) } else { None }).unwrap_or(NIL)
 }
-extern "C" fn a_vibrant(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn a_vibrant(this: Id, _: Sel) -> bool {
     name_of(this).contains("Vibrant")
 }
 
-extern "C" fn app_own(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn app_own(_: Id, _: Sel) -> Id {
     APP.load(Ordering::Acquire) as Id
 }
-extern "C" fn app_set(_: Id, _: Sel, a: Id) {
+extern "C-unwind" fn app_set(_: Id, _: Sel, a: Id) {
     let before = of_app();
     APP.store(a as usize, Ordering::Release);
     if before != of_app() {
         everything_changed();
     }
 }
-extern "C" fn app_effective(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn app_effective(_: Id, _: Sel) -> Id {
     of_app()
 }
-extern "C" fn own(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn own(this: Id, _: Sel) -> Id {
     props::load(this, "appearance") as Id
 }
-extern "C" fn set_own(this: Id, _: Sel, a: Id) {
+extern "C-unwind" fn set_own(this: Id, _: Sel, a: Id) {
     let before = of(this as usize);
     if !a.is_null() {
         OWN.fetch_add(1, Ordering::AcqRel);
@@ -215,10 +215,10 @@ extern "C" fn set_own(this: Id, _: Sel, a: Id) {
         crate::views::mark_window_of_view_dirty(this as usize);
     }
 }
-extern "C" fn effective(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn effective(this: Id, _: Sel) -> Id {
     of(this as usize)
 }
-extern "C" fn nothing(_: Id, _: Sel) {
+extern "C-unwind" fn nothing(_: Id, _: Sel) {
     // `NSView`'s own: what it has is drawn again as it is.
 }
 

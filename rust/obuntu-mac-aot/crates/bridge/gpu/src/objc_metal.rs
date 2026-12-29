@@ -117,7 +117,7 @@ static OBJC_MTL_DEVICE_SINGLETON: OnceLock<usize> = OnceLock::new();
 static PREV_CAMETAL_SET_DRAWABLE_SIZE: OnceLock<usize> = OnceLock::new();
 static PREV_CAMETAL_SET_PIXEL_FORMAT: OnceLock<usize> = OnceLock::new();
 
-type ObjcImp = extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void;
+type ObjcImp = extern "C-unwind" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void;
 
 fn add_m(c: *mut ObjcClass, sel: &str, f: ObjcImp) {
     class_addMethod(c, intern_sel(sel), f as *const c_void, std::ptr::null());
@@ -135,20 +135,20 @@ pub struct MtlSizeRet {
     pub depth: usize,
 }
 
-extern "C" fn mtl_desc_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_desc_new(cls: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     lent(objc_alloc_init(cls as *const ObjcClass))
 }
 
-extern "C" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_noop(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-extern "C" fn mtl_label_get(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_label_get(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = metal_store().lock().unwrap().labels.get(&(obj as usize)).cloned().unwrap_or_default();
     if s.is_empty() { std::ptr::null_mut() } else { lent(nsstring_from_str(&s)) }
 }
 
-extern "C" fn mtl_label_set(obj: *mut c_void, _: *const c_char, lbl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_label_set(obj: *mut c_void, _: *const c_char, lbl: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = read_nsstring(lbl);
     metal_store().lock().unwrap().labels.insert(obj as usize, s);
     std::ptr::null_mut()
@@ -156,30 +156,30 @@ extern "C" fn mtl_label_set(obj: *mut c_void, _: *const c_char, lbl: usize, _: u
 
 // ---- MTLDevice ----
 
-extern "C" fn mtl_dev_name(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_name(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let name = &default_metal_device().name;
     let display = if name.is_empty() { "Apple M2 Pro (Obuntu Vulkan)" } else { name.as_str() };
     lent(nsstring_from_str(display))
 }
-extern "C" fn mtl_dev_registry_id(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_registry_id(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     0x1000_0001usize as *mut c_void
 }
-extern "C" fn mtl_dev_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_true(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     1usize as *mut c_void
 }
-extern "C" fn mtl_dev_false(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_false(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 /// `MTLArgumentBuffersTier2`, which is 1 (tier 1 is 0).
-extern "C" fn mtl_dev_tier_2(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_tier_2(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     1usize as *mut c_void
 }
 /// `MTLReadWriteTextureTier2`: every read-write format.
-extern "C" fn mtl_dev_read_write_tier(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_read_write_tier(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     2usize as *mut c_void
 }
 /// Whether the GPU shares the computer's memory rather than having its own.
-extern "C" fn mtl_dev_unified(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_unified(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(default_metal_device().vulkan.as_ref().is_some_and(|v| v.info.device_type != "discrete")) as *mut c_void
 }
 /// A figure from the GPU's limits.
@@ -187,10 +187,10 @@ fn device_limit(read: impl Fn(&crate::vulkan::VulkanDeviceInfo) -> u32) -> usize
     default_metal_device().vulkan.as_ref().map(|v| read(&v.info) as usize).unwrap_or(0)
 }
 /// `MTLDeviceLocationUnspecified`: Vulkan does not say how a GPU is fitted.
-extern "C" fn mtl_dev_location(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_location(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::MAX as *mut c_void
 }
-extern "C" fn mtl_dev_supports_family(_: *mut c_void, _: *const c_char, family: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_supports_family(_: *mut c_void, _: *const c_char, family: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let ok = matches!(
         family,
         1001..=1007 | // MTLGPUFamilyApple1..=7
@@ -200,35 +200,35 @@ extern "C" fn mtl_dev_supports_family(_: *mut c_void, _: *const c_char, family: 
     );
     usize::from(ok) as *mut c_void
 }
-extern "C" fn mtl_dev_supports_feature_set(_: *mut c_void, _: *const c_char, fset: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_supports_feature_set(_: *mut c_void, _: *const c_char, fset: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     // Support macOS GPU family v1/v2 feature sets (10000..=10005) and base feature sets (0..=15).
     let ok = matches!(fset, 0..=15 | 10000..=10005);
     usize::from(ok) as *mut c_void
 }
-extern "C" fn mtl_dev_supports_sample_count(_: *mut c_void, _: *const c_char, count: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_supports_sample_count(_: *mut c_void, _: *const c_char, count: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let ok = matches!(count, 1 | 2 | 4 | 8);
     usize::from(ok) as *mut c_void
 }
 /// The GPU's own memory (what `recommendedMaxWorkingSetSize` reports on a Mac's GPU).
-extern "C" fn mtl_dev_vram_bytes(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_vram_bytes(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     default_metal_device().vulkan.as_ref().map(|v| v.device_local_bytes()).unwrap_or(0) as usize as *mut c_void
 }
-extern "C" fn mtl_dev_barycentric(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_barycentric(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(default_metal_device().vulkan.as_ref().is_some_and(|v| v.fragment_barycentric)) as *mut c_void
 }
-extern "C" fn mtl_dev_max_buf(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_max_buf(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     // Metal lengths are multiples of 16; Vulkan's limit is often 2^32 - 1.
     let vram = default_metal_device().vulkan.as_ref().map(|v| v.device_local_bytes()).unwrap_or(0) as usize;
     (device_limit(|i| i.max_storage_buffer).min(vram) & !15) as *mut c_void
 }
-extern "C" fn mtl_dev_max_tg_mem(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_max_tg_mem(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     device_limit(|i| i.max_shared_memory) as *mut c_void
 }
-extern "C" fn mtl_dev_max_threads_per_tg(_: *mut c_void, _: *const c_char) -> MtlSizeRet {
+extern "C-unwind" fn mtl_dev_max_threads_per_tg(_: *mut c_void, _: *const c_char) -> MtlSizeRet {
     let [width, height, depth] = std::array::from_fn(|n| device_limit(|i| i.max_group_size[n]));
     MtlSizeRet { width: width as _, height: height as _, depth: depth as _ }
 }
-extern "C" fn mtl_dev_cur_alloc_size(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_cur_alloc_size(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let total: usize = metal_store()
         .lock()
         .unwrap()
@@ -238,7 +238,7 @@ extern "C" fn mtl_dev_cur_alloc_size(_: *mut c_void, _: *const c_char, _: usize,
         .sum();
     total as *mut c_void
 }
-extern "C" fn mtl_dev_counter_sets(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_counter_sets(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let arr_cls = objc_getClass(b"NSArray\0".as_ptr() as *const c_char);
     if !arr_cls.is_null() {
         lent(objc_alloc_init(arr_cls))
@@ -246,16 +246,16 @@ extern "C" fn mtl_dev_counter_sets(_: *mut c_void, _: *const c_char, _: usize, _
         std::ptr::null_mut()
     }
 }
-extern "C" fn mtl_dev_align(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_align(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     256usize as *mut c_void
 }
 
-extern "C" fn mtl_dev_new_queue(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_queue(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLCommandQueue\0".as_ptr() as *const c_char);
     objc_alloc_init(cls)
 }
 
-extern "C" fn mtl_queue_cmd_buf(queue: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_queue_cmd_buf(queue: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLCommandBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let mut st = metal_store().lock().unwrap();
@@ -265,7 +265,7 @@ extern "C" fn mtl_queue_cmd_buf(queue: *mut c_void, _: *const c_char, _: usize, 
     lent(obj)
 }
 
-extern "C" fn mtl_dev_new_buf(_: *mut c_void, _: *const c_char, length: usize, _opts: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_buf(_: *mut c_void, _: *const c_char, length: usize, _opts: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let buf = default_metal_device().new_buffer(length);
@@ -273,7 +273,7 @@ extern "C" fn mtl_dev_new_buf(_: *mut c_void, _: *const c_char, length: usize, _
     obj
 }
 
-extern "C" fn mtl_dev_new_buf_bytes(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _opts: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_buf_bytes(_: *mut c_void, _: *const c_char, bytes: usize, length: usize, _opts: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLBuffer\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let mut buf = default_metal_device().new_buffer(length);
@@ -287,7 +287,7 @@ extern "C" fn mtl_dev_new_buf_bytes(_: *mut c_void, _: *const c_char, bytes: usi
     obj
 }
 
-extern "C" fn mtl_buf_contents(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_buf_contents(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     if let Some(b) = st.buffers.get_mut(&(obj as usize)) {
         b.contents() as *mut c_void
@@ -296,11 +296,11 @@ extern "C" fn mtl_buf_contents(obj: *mut c_void, _: *const c_char, _: usize, _: 
     }
 }
 
-extern "C" fn mtl_buf_length(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_buf_length(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().buffers.get(&(obj as usize)).map(|b| b.length).unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn mtl_dev_new_tex(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_tex(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLTexture\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let desc = metal_store()
@@ -315,7 +315,7 @@ extern "C" fn mtl_dev_new_tex(_: *mut c_void, _: *const c_char, desc_ptr: usize,
     obj
 }
 
-extern "C" fn mtl_dev_new_tex_iosurface(
+extern "C-unwind" fn mtl_dev_new_tex_iosurface(
     _: *mut c_void,
     _: *const c_char,
     desc_ptr: usize,
@@ -389,7 +389,7 @@ fn pipeline_error(err_out: usize, message: &str) -> *mut c_void {
 }
 
 /// The library an app's `default.metallib` holds, or nil if it has none.
-extern "C" fn mtl_dev_new_default_lib(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_default_lib(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let bundle = objc_msgSend(objc_getClass(c"NSBundle".as_ptr()) as *mut c_void, intern_sel("mainBundle"), 0, 0, 0, 0);
     default_library_of(bundle, 0)
 }
@@ -408,14 +408,14 @@ fn default_library_of(bundle: *mut c_void, err_out: usize) -> *mut c_void {
     mtl_dev_new_lib_file(std::ptr::null_mut(), std::ptr::null(), path as usize, err_out, 0, 0)
 }
 
-extern "C" fn mtl_dev_new_default_lib_bundle(_: *mut c_void, _: *const c_char, bundle: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_default_lib_bundle(_: *mut c_void, _: *const c_char, bundle: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
     default_library_of(bundle as *mut c_void, err_out)
 }
 
-extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: usize, opts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: usize, opts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
     if err_out != 0 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -483,7 +483,7 @@ extern "C" fn mtl_dev_new_lib_source(_: *mut c_void, _: *const c_char, src_ptr: 
     obj
 }
 
-extern "C" fn mtl_dev_new_lib_data(_: *mut c_void, _: *const c_char, data_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_lib_data(_: *mut c_void, _: *const c_char, data_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -542,7 +542,7 @@ extern "C" fn mtl_dev_new_lib_data(_: *mut c_void, _: *const c_char, data_ptr: u
     obj
 }
 
-extern "C" fn mtl_dev_new_lib_file(_: *mut c_void, _: *const c_char, path_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_lib_file(_: *mut c_void, _: *const c_char, path_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -578,11 +578,11 @@ extern "C" fn mtl_dev_new_lib_file(_: *mut c_void, _: *const c_char, path_ptr: u
     obj
 }
 
-extern "C" fn mtl_lib_new_fn(lib: *mut c_void, _: *const c_char, name_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_lib_new_fn(lib: *mut c_void, _: *const c_char, name_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     mtl_lib_new_fn_inner(lib, name_ptr, 0, 0)
 }
 
-extern "C" fn mtl_lib_new_fn_err(lib: *mut c_void, _: *const c_char, name_ptr: usize, consts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_lib_new_fn_err(lib: *mut c_void, _: *const c_char, name_ptr: usize, consts_ptr: usize, err_out: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -641,7 +641,7 @@ fn mtl_lib_new_fn_inner(lib: *mut c_void, name_ptr: usize, consts_ptr: usize, er
     obj
 }
 
-extern "C" fn mtl_lib_fn_names(lib: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_lib_fn_names(lib: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let arr_cls = objc_getClass(b"NSMutableArray\0".as_ptr() as *const c_char);
     let arr = objc_alloc_init(arr_cls);
     let names: Vec<String> = {
@@ -660,12 +660,12 @@ extern "C" fn mtl_lib_fn_names(lib: *mut c_void, _: *const c_char, _: usize, _: 
     lent(arr)
 }
 
-extern "C" fn mtl_fn_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_fn_name(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let n = metal_store().lock().unwrap().functions.get(&(obj as usize)).map(|f| f.name.clone()).unwrap_or_default();
     lent(nsstring_from_str(&n))
 }
 
-extern "C" fn mtl_fn_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_fn_type(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let t = metal_store()
         .lock()
         .unwrap()
@@ -746,7 +746,7 @@ fn create_rps_from_desc(desc_ptr: usize, err_out: usize) -> *mut c_void {
     obj
 }
 
-extern "C" fn mtl_dev_new_rps(_: *mut c_void, _: *const c_char, desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_rps(_: *mut c_void, _: *const c_char, desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -757,7 +757,7 @@ extern "C" fn mtl_dev_new_rps(_: *mut c_void, _: *const c_char, desc: usize, err
     pso
 }
 
-extern "C" fn mtl_dev_new_rps_opts(_: *mut c_void, _: *const c_char, desc: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_rps_opts(_: *mut c_void, _: *const c_char, desc: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
     if refl >= 0x1000 {
         unsafe { *(refl as *mut usize) = 0; }
     }
@@ -788,7 +788,7 @@ fn create_cps_from_fn(fn_ptr: usize, err_out: usize) -> *mut c_void {
     obj
 }
 
-extern "C" fn mtl_dev_new_cps(_: *mut c_void, _: *const c_char, fn_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_cps(_: *mut c_void, _: *const c_char, fn_ptr: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -799,7 +799,7 @@ extern "C" fn mtl_dev_new_cps(_: *mut c_void, _: *const c_char, fn_ptr: usize, e
     pso
 }
 
-extern "C" fn mtl_dev_new_cps_opts(_: *mut c_void, _: *const c_char, fn_ptr: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_cps_opts(_: *mut c_void, _: *const c_char, fn_ptr: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
     if refl >= 0x1000 {
         unsafe { *(refl as *mut usize) = 0; }
     }
@@ -813,7 +813,7 @@ extern "C" fn mtl_dev_new_cps_opts(_: *mut c_void, _: *const c_char, fn_ptr: usi
     pso
 }
 
-extern "C" fn mtl_dev_new_cps_desc_opts(_: *mut c_void, _: *const c_char, desc_ptr: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_cps_desc_opts(_: *mut c_void, _: *const c_char, desc_ptr: usize, _opts: usize, refl: usize, err_out: usize) -> *mut c_void {
     if refl >= 0x1000 {
         unsafe { *(refl as *mut usize) = 0; }
     }
@@ -834,10 +834,10 @@ extern "C" fn mtl_dev_new_cps_desc_opts(_: *mut c_void, _: *const c_char, desc_p
     pso
 }
 
-extern "C" fn cpd_fn(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cpd_fn(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().compute_pipe_descs.get(&(o as usize)).copied().unwrap_or(0) as *mut c_void
 }
-extern "C" fn cpd_set_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn cpd_set_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "function", v);
     st.compute_pipe_descs.insert(o as usize, v);
@@ -861,7 +861,7 @@ fn stencil_face(desc: usize) -> crate::vk_exec::StencilFace {
     }
 }
 
-extern "C" fn mtl_dev_new_dss(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_dss(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLDepthStencilState\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let faces = metal_store().lock().unwrap().depth_stencil_descs.get(&desc_ptr).map(|d| (d.front_face_stencil, d.back_face_stencil));
@@ -883,7 +883,7 @@ extern "C" fn mtl_dev_new_dss(_: *mut c_void, _: *const c_char, desc_ptr: usize,
     obj
 }
 
-extern "C" fn mtl_dev_new_sampler(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_sampler(_: *mut c_void, _: *const c_char, desc_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLSamplerState\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let spec = metal_store()
@@ -901,14 +901,14 @@ extern "C" fn mtl_dev_new_sampler(_: *mut c_void, _: *const c_char, desc_ptr: us
     obj
 }
 
-extern "C" fn mtl_dev_new_shared_event(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_shared_event(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLSharedEvent\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     metal_store().lock().unwrap().shared_events.insert(obj as usize, SharedEventState::default());
     obj
 }
 
-extern "C" fn mtl_dev_new_binary_archive(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_binary_archive(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
@@ -916,14 +916,14 @@ extern "C" fn mtl_dev_new_binary_archive(_: *mut c_void, _: *const c_char, _desc
     objc_alloc_init(cls)
 }
 
-extern "C" fn mtl_dev_new_counter_buf(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_dev_new_counter_buf(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
     std::ptr::null_mut()
 }
 
-extern "C" fn mtl_se_signaled_val(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_se_signaled_val(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store()
         .lock()
         .unwrap()
@@ -933,12 +933,12 @@ extern "C" fn mtl_se_signaled_val(o: *mut c_void, _: *const c_char, _: usize, _:
         .unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn mtl_se_set_signaled_val(o: *mut c_void, _: *const c_char, val: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_se_set_signaled_val(o: *mut c_void, _: *const c_char, val: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     signal_shared_event_value(o as usize, val as u64);
     std::ptr::null_mut()
 }
 
-extern "C" fn mtl_se_notify_listener(o: *mut c_void, _: *const c_char, _listener: usize, val: usize, blk: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_se_notify_listener(o: *mut c_void, _: *const c_char, _listener: usize, val: usize, blk: usize, _: usize) -> *mut c_void {
     if blk < 0x1000 {
         return std::ptr::null_mut();
     }
@@ -961,57 +961,57 @@ extern "C" fn mtl_se_notify_listener(o: *mut c_void, _: *const c_char, _listener
     std::ptr::null_mut()
 }
 
-extern "C" fn mtl_se_new_handle(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_se_new_handle(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"ObuntuMTLSharedEventHandle\0".as_ptr() as *const c_char);
     objc_alloc_init(cls)
 }
 
-extern "C" fn mtl_sel_init_with_queue(o: *mut c_void, _: *const c_char, q: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_sel_init_with_queue(o: *mut c_void, _: *const c_char, q: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().event_listener_queues.insert(o as usize, q);
     o
 }
 
-extern "C" fn mtl_sel_dispatch_queue(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_sel_dispatch_queue(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().event_listener_queues.get(&(o as usize)).copied().unwrap_or(0) as *mut c_void
 }
 
-extern "C" fn mtl_bin_arch_ok(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_bin_arch_ok(_: *mut c_void, _: *const c_char, _desc: usize, err_out: usize, _: usize, _: usize) -> *mut c_void {
     if err_out >= 0x1000 {
         unsafe { *(err_out as *mut usize) = 0; }
     }
     1usize as *mut c_void
 }
 
-extern "C" fn mtl_cps_max_threads(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_cps_max_threads(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     device_limit(|i| i.max_group_threads) as *mut c_void
 }
-extern "C" fn mtl_cps_exec_width(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_cps_exec_width(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     32usize as *mut c_void
 }
-extern "C" fn mtk_view_device(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtk_view_device(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     objc_system_default_metal_device()
 }
 
 // ---- MTLCompileOptions ----
 
-extern "C" fn co_lang_ver(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_lang_ver(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().compile_options.get(&(o as usize)).map(|c| c.language_version).unwrap_or(0x0003_0001) as *mut c_void
 }
-extern "C" fn co_set_lang_ver(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_set_lang_ver(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().compile_options.entry(o as usize).or_default().language_version = v;
     std::ptr::null_mut()
 }
-extern "C" fn co_fast_math(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_fast_math(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().compile_options.get(&(o as usize)).map(|c| c.fast_math_enabled).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn co_set_fast_math(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_set_fast_math(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().compile_options.entry(o as usize).or_default().fast_math_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn co_macros(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_macros(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().compile_options.get(&(o as usize)).map(|c| c.preprocessor_macros_obj).unwrap_or(0) as *mut c_void
 }
-extern "C" fn co_set_macros(o: *mut c_void, _: *const c_char, dict: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn co_set_macros(o: *mut c_void, _: *const c_char, dict: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut parsed = Vec::new();
     if dict >= 0x1000 {
         let keys = objc_msgSend(dict as *mut c_void, intern_sel("allKeys"), 0, 0, 0, 0);
@@ -1050,7 +1050,7 @@ extern "C" fn co_set_macros(o: *mut c_void, _: *const c_char, dict: usize, _: us
 
 // ---- MTLTextureDescriptor ----
 
-extern "C" fn td_2d_class(cls: *mut c_void, _: *const c_char, fmt: usize, w: usize, h: usize, mip: usize) -> *mut c_void {
+extern "C-unwind" fn td_2d_class(cls: *mut c_void, _: *const c_char, fmt: usize, w: usize, h: usize, mip: usize) -> *mut c_void {
     let obj = objc_alloc_init(cls as *const ObjcClass);
     let w32 = (w as u32).max(1);
     let h32 = (h as u32).max(1);
@@ -1072,7 +1072,7 @@ extern "C" fn td_2d_class(cls: *mut c_void, _: *const c_char, fmt: usize, w: usi
     lent(obj)
 }
 
-extern "C" fn td_cube_class(cls: *mut c_void, _: *const c_char, fmt: usize, sz: usize, mip: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn td_cube_class(cls: *mut c_void, _: *const c_char, fmt: usize, sz: usize, mip: usize, _: usize) -> *mut c_void {
     let obj = objc_alloc_init(cls as *const ObjcClass);
     let s32 = (sz as u32).max(1);
     let mips = if (mip & 0xff) != 0 { 32 - s32.leading_zeros() } else { 1 };
@@ -1093,10 +1093,10 @@ extern "C" fn td_cube_class(cls: *mut c_void, _: *const c_char, fmt: usize, sz: 
 
 macro_rules! td_prop {
     ($get:ident, $set:ident, $field:ident, $def:expr) => {
-        extern "C" fn $get(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn $get(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             metal_store().lock().unwrap().texture_descs.get(&(o as usize)).map(|d| d.$field as usize).unwrap_or($def) as *mut c_void
         }
-        extern "C" fn $set(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn $set(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             metal_store().lock().unwrap().texture_descs.entry(o as usize).or_default().$field = v as u32;
             std::ptr::null_mut()
         }
@@ -1116,7 +1116,7 @@ td_prop!(td_storage, td_set_storage, storage_mode, 0);
 td_prop!(td_cpu, td_set_cpu, cpu_cache_mode, 0);
 td_prop!(td_hazard, td_set_hazard, hazard_tracking_mode, 0);
 
-extern "C" fn td_copy(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn td_copy(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"MTLTextureDescriptor\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let cur = metal_store().lock().unwrap().texture_descs.get(&(o as usize)).cloned().unwrap_or_default();
@@ -1126,7 +1126,7 @@ extern "C" fn td_copy(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: u
 
 // ---- MTLVertexDescriptor ----
 
-extern "C" fn vd_attributes(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vd_attributes(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.vertex_descs.entry(o as usize).or_default().attributes_arr_obj;
     if existing != 0 {
@@ -1142,7 +1142,7 @@ extern "C" fn vd_attributes(o: *mut c_void, _: *const c_char, _: usize, _: usize
     arr
 }
 
-extern "C" fn vd_layouts(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vd_layouts(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.vertex_descs.entry(o as usize).or_default().layouts_arr_obj;
     if existing != 0 {
@@ -1158,86 +1158,86 @@ extern "C" fn vd_layouts(o: *mut c_void, _: *const c_char, _: usize, _: usize, _
     arr
 }
 
-extern "C" fn vd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.vertex_descs.remove(&(o as usize));
     st.kept.remove(&(o as usize));
     std::ptr::null_mut()
 }
 
-extern "C" fn vattr_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.get(&(o as usize)).map(|a| a.format as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn vattr_set_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_set_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.entry(o as usize).or_default().format = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn vattr_off(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_off(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.get(&(o as usize)).map(|a| a.offset as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn vattr_set_off(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_set_off(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.entry(o as usize).or_default().offset = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn vattr_bidx(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_bidx(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.get(&(o as usize)).map(|a| a.buffer_index as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn vattr_set_bidx(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vattr_set_bidx(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_attrs.entry(o as usize).or_default().buffer_index = v as u32;
     std::ptr::null_mut()
 }
 
-extern "C" fn vlay_stride(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_stride(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.get(&(o as usize)).map(|l| l.stride as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn vlay_set_stride(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_set_stride(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.entry(o as usize).or_default().stride = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn vlay_step_fn(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_step_fn(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.get(&(o as usize)).map(|l| l.step_function as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn vlay_set_step_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_set_step_fn(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.entry(o as usize).or_default().step_function = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn vlay_step_rate(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_step_rate(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.get(&(o as usize)).map(|l| l.step_rate as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn vlay_set_step_rate(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn vlay_set_step_rate(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().vertex_layouts.entry(o as usize).or_default().step_rate = v as u32;
     std::ptr::null_mut()
 }
 
 // ---- MTLRenderPipelineDescriptor & Color Attachment ----
 
-extern "C" fn rpd_label(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_label(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let s = metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.label.clone()).unwrap_or_default();
     if s.is_empty() { std::ptr::null_mut() } else { lent(nsstring_from_str(&s)) }
 }
-extern "C" fn rpd_set_label(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_label(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().label = read_nsstring(v);
     std::ptr::null_mut()
 }
-extern "C" fn rpd_vs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_vs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.vertex_function).unwrap_or(0) as *mut c_void
 }
-extern "C" fn rpd_set_vs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_vs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "vertex function", v);
     st.render_pipe_descs.entry(o as usize).or_default().vertex_function = v;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_fs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_fs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.fragment_function).unwrap_or(0) as *mut c_void
 }
-extern "C" fn rpd_set_fs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_fs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "fragment function", v);
     st.render_pipe_descs.entry(o as usize).or_default().fragment_function = v;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_vd(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_vd(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let existing = metal_store()
         .lock()
         .unwrap()
@@ -1260,55 +1260,55 @@ extern "C" fn rpd_vd(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: us
     metal_store().lock().unwrap().own(o as usize, "vertices", 0, vd as usize);
     vd
 }
-extern "C" fn rpd_set_vd(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_vd(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "vertices", v);
     st.render_pipe_descs.entry(o as usize).or_default().vertex_descriptor = v;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_depth_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_depth_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.depth_format as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn rpd_set_depth_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_depth_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().depth_format = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_stencil_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_stencil_fmt(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.stencil_format as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn rpd_set_stencil_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_stencil_fmt(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().stencil_format = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_samples(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_samples(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.sample_count as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn rpd_set_samples(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_samples(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().sample_count = (v as u32).max(1);
     std::ptr::null_mut()
 }
-extern "C" fn rpd_rast(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_rast(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.rasterization_enabled).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn rpd_set_rast(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_rast(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().rasterization_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_a2c(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_a2c(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.alpha_to_coverage).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn rpd_set_a2c(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_a2c(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().alpha_to_coverage = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_a2o(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_a2o(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().render_pipe_descs.get(&(o as usize)).map(|d| d.alpha_to_one).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn rpd_set_a2o(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_set_a2o(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_descs.entry(o as usize).or_default().alpha_to_one = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn rpd_color_attachments(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_color_attachments(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.render_pipe_descs.entry(o as usize).or_default().color_attachments_arr_obj;
     if existing != 0 {
@@ -1323,7 +1323,7 @@ extern "C" fn rpd_color_attachments(o: *mut c_void, _: *const c_char, _: usize, 
     st.own(o as usize, "colours", 0, arr as usize);
     arr
 }
-extern "C" fn rpd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.render_pipe_descs.remove(&(o as usize));
     st.kept.remove(&(o as usize));
@@ -1332,10 +1332,10 @@ extern "C" fn rpd_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _:
 
 macro_rules! rpca_prop {
     ($get:ident, $set:ident, $field:ident, $def:expr) => {
-        extern "C" fn $get(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn $get(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             metal_store().lock().unwrap().render_pipe_color_atts.get(&(o as usize)).map(|a| a.$field as usize).unwrap_or($def) as *mut c_void
         }
-        extern "C" fn $set(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+        extern "C-unwind" fn $set(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
             metal_store().lock().unwrap().render_pipe_color_atts.entry(o as usize).or_default().$field = v as u32;
             std::ptr::null_mut()
         }
@@ -1350,17 +1350,17 @@ rpca_prop!(rpca_src_a, rpca_set_src_a, src_alpha_factor, 1);
 rpca_prop!(rpca_dst_a, rpca_set_dst_a, dst_alpha_factor, 0);
 rpca_prop!(rpca_mask, rpca_set_mask, write_mask, 15);
 
-extern "C" fn rpca_blend(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpca_blend(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().render_pipe_color_atts.get(&(o as usize)).map(|a| a.blending_enabled).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn rpca_set_blend(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpca_set_blend(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pipe_color_atts.entry(o as usize).or_default().blending_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
 
 // ---- MTLRenderPassDescriptor & Attachments ----
 
-extern "C" fn rpass_color_attachments(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpass_color_attachments(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.render_pass_descs.entry(o as usize).or_default().color_attachments_arr_obj;
     if existing != 0 {
@@ -1376,7 +1376,7 @@ extern "C" fn rpass_color_attachments(o: *mut c_void, _: *const c_char, _: usize
     arr
 }
 
-extern "C" fn rpass_depth_attachment(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpass_depth_attachment(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.render_pass_descs.entry(o as usize).or_default().depth_att_obj;
     if existing != 0 {
@@ -1392,7 +1392,7 @@ extern "C" fn rpass_depth_attachment(o: *mut c_void, _: *const c_char, _: usize,
     att
 }
 
-extern "C" fn rpass_stencil_attachment(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpass_stencil_attachment(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let existing = st.render_pass_descs.entry(o as usize).or_default().stencil_att_obj;
     if existing != 0 {
@@ -1408,17 +1408,17 @@ extern "C" fn rpass_stencil_attachment(o: *mut c_void, _: *const c_char, _: usiz
     att
 }
 
-extern "C" fn rpass_set_rt_w(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpass_set_rt_w(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_descs.entry(o as usize).or_default().render_target_width = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn rpass_set_rt_h(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn rpass_set_rt_h(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_descs.entry(o as usize).or_default().render_target_height = v as u32;
     std::ptr::null_mut()
 }
 
 // Persistent indexed subscript across all 4 Metal descriptor array types!
-extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let kind = metal_store().lock().unwrap().array_parents.get(&(arr as usize)).copied();
     match kind {
         Some(ArrayKind::RenderPassColor(parent)) => {
@@ -1484,7 +1484,7 @@ extern "C" fn mtl_array_subscript(arr: *mut c_void, _: *const c_char, idx: usize
     }
 }
 
-extern "C" fn mtl_array_set_subscript(arr: *mut c_void, _: *const c_char, obj: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn mtl_array_set_subscript(arr: *mut c_void, _: *const c_char, obj: usize, idx: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     let kind = st.array_parents.get(&(arr as usize)).copied();
     let part = match kind {
@@ -1518,131 +1518,131 @@ extern "C" fn mtl_array_set_subscript(arr: *mut c_void, _: *const c_char, obj: u
 }
 
 // RenderPassColorAttachmentDescriptor methods
-extern "C" fn ca_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
-extern "C" fn ca_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "texture", v);
     st.render_pass_color_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
-extern "C" fn ca_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.load_action as usize).unwrap_or(2) as *mut c_void
 }
-extern "C" fn ca_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().load_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn ca_store(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_store(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.store_action as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn ca_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().store_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn ca_set_clear(o: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_clear(o: *mut c_void, _: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     let col = read_clear_color(a0, a1, a2, a3);
     metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().clear_color = col;
     std::ptr::null_mut()
 }
-extern "C" fn ca_resolve(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_resolve(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.resolve_texture).unwrap_or(0) as *mut c_void
 }
-extern "C" fn ca_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "resolved", v);
     st.render_pass_color_atts.entry(o as usize).or_default().resolve_texture = v;
     std::ptr::null_mut()
 }
-extern "C" fn ca_level(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_level(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.level as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn ca_set_level(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_level(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().level = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn ca_slice(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_slice(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.get(&(o as usize)).map(|a| a.slice as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn ca_set_slice(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn ca_set_slice(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_color_atts.entry(o as usize).or_default().slice = v as u32;
     std::ptr::null_mut()
 }
 
 // RenderPassDepthAttachmentDescriptor methods
-extern "C" fn da_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
-extern "C" fn da_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "texture", v);
     st.render_pass_depth_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
-extern "C" fn da_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_load(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.get(&(o as usize)).map(|a| a.load_action as usize).unwrap_or(2) as *mut c_void
 }
-extern "C" fn da_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().load_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn da_store(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_store(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.get(&(o as usize)).map(|a| a.store_action as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn da_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().store_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn da_set_clear_depth(o: *mut c_void, _: *const c_char, a0: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_clear_depth(o: *mut c_void, _: *const c_char, a0: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let d = read_f64(0, a0);
     metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().clear_depth = d;
     std::ptr::null_mut()
 }
-extern "C" fn da_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_resolve(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "resolved", v);
     st.render_pass_depth_atts.entry(o as usize).or_default().resolve_texture = v;
     std::ptr::null_mut()
 }
-extern "C" fn da_set_level(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_level(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().level = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn da_set_slice(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn da_set_slice(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_depth_atts.entry(o as usize).or_default().slice = v as u32;
     std::ptr::null_mut()
 }
 
 // RenderPassStencilAttachmentDescriptor methods
-extern "C" fn sa_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sa_tex(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_stencil_atts.get(&(o as usize)).map(|a| a.texture).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sa_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sa_set_tex(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.keep(o as usize, "texture", v);
     st.render_pass_stencil_atts.entry(o as usize).or_default().texture = v;
     std::ptr::null_mut()
 }
-extern "C" fn sa_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sa_set_load(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_stencil_atts.entry(o as usize).or_default().load_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sa_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sa_set_store(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_stencil_atts.entry(o as usize).or_default().store_action = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sa_set_clear_stencil(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sa_set_clear_stencil(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().render_pass_stencil_atts.entry(o as usize).or_default().clear_stencil = v as u32;
     std::ptr::null_mut()
 }
 
 // DepthStencilDescriptor & SamplerDescriptor
-extern "C" fn dsd_set_cmp(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_set_cmp(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().depth_compare_fn = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn dsd_set_write(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_set_write(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().depth_stencil_descs.entry(o as usize).or_default().depth_write_enabled = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
@@ -1665,10 +1665,10 @@ fn put_face(o: *mut c_void, face: usize, v: usize) {
     st.own(o as usize, "face", face, v);
     *stencil_of(st.depth_stencil_descs.entry(o as usize).or_default(), face) = v;
 }
-extern "C" fn dsd_front(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_front(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dsd_face(o, 0)
 }
-extern "C" fn dsd_back(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_back(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dsd_face(o, 1)
 }
 fn dsd_set_face(o: *mut c_void, face: usize, v: usize) -> *mut c_void {
@@ -1679,112 +1679,112 @@ fn dsd_set_face(o: *mut c_void, face: usize, v: usize) -> *mut c_void {
     crate::objc_own::let_go();
     std::ptr::null_mut()
 }
-extern "C" fn dsd_set_front(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_set_front(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dsd_set_face(o, 0, v)
 }
-extern "C" fn dsd_set_back(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn dsd_set_back(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     dsd_set_face(o, 1, v)
 }
 
-extern "C" fn sd_min(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_min(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.min_filter as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn sd_set_min(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_min(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().min_filter = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_mag(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_mag(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.mag_filter as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn sd_set_mag(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_mag(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().mag_filter = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_mip(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_mip(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.mip_filter as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn sd_set_mip(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_mip(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().mip_filter = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_s(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_s(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.s_address as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sd_set_s(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_s(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().s_address = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_t(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_t(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.t_address as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sd_set_t(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_t(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().t_address = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_r(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_r(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.r_address as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sd_set_r(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_r(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().r_address = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_border(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_border(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.border_color as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sd_set_border(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_border(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().border_color = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_aniso(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_aniso(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.max_anisotropy as usize).unwrap_or(1) as *mut c_void
 }
-extern "C" fn sd_set_aniso(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_aniso(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().max_anisotropy = (v as u32).max(1);
     std::ptr::null_mut()
 }
-extern "C" fn sd_cmp(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_cmp(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.compare_fn as usize).unwrap_or(0) as *mut c_void
 }
-extern "C" fn sd_set_cmp(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_cmp(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().compare_fn = v as u32;
     std::ptr::null_mut()
 }
-extern "C" fn sd_norm(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_norm(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.normalized_coords).unwrap_or(true)) as *mut c_void
 }
-extern "C" fn sd_set_norm(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_norm(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().normalized_coords = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn sd_lod_min(o: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn sd_lod_min(o: *mut c_void, _: *const c_char) -> f32 {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.lod_min).unwrap_or(0.0)
 }
-extern "C" fn sd_set_lod_min(o: *mut c_void, _: *const c_char, v: f32) -> *mut c_void {
+extern "C-unwind" fn sd_set_lod_min(o: *mut c_void, _: *const c_char, v: f32) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().lod_min = v;
     std::ptr::null_mut()
 }
-extern "C" fn sd_lod_max(o: *mut c_void, _: *const c_char) -> f32 {
+extern "C-unwind" fn sd_lod_max(o: *mut c_void, _: *const c_char) -> f32 {
     metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.lod_max).unwrap_or(1000.0)
 }
-extern "C" fn sd_set_lod_max(o: *mut c_void, _: *const c_char, v: f32) -> *mut c_void {
+extern "C-unwind" fn sd_set_lod_max(o: *mut c_void, _: *const c_char, v: f32) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().lod_max = v;
     std::ptr::null_mut()
 }
-extern "C" fn sd_lod_avg(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_lod_avg(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.lod_average).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn sd_set_lod_avg(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_lod_avg(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().lod_average = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn sd_arg_bufs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_arg_bufs(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     usize::from(metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).map(|d| d.support_argument_buffers).unwrap_or(false)) as *mut c_void
 }
-extern "C" fn sd_set_arg_bufs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_set_arg_bufs(o: *mut c_void, _: *const c_char, v: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     metal_store().lock().unwrap().sampler_descs.entry(o as usize).or_default().support_argument_buffers = (v & 0xff) != 0;
     std::ptr::null_mut()
 }
-extern "C" fn sd_copy(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sd_copy(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let cls = objc_getClass(b"MTLSamplerDescriptor\0".as_ptr() as *const c_char);
     let obj = objc_alloc_init(cls);
     let cur = metal_store().lock().unwrap().sampler_descs.get(&(o as usize)).cloned().unwrap_or_default();
@@ -1806,7 +1806,7 @@ fn read_fc_value(val_ptr: usize, data_type: usize) -> u64 {
     }
 }
 
-extern "C" fn fc_set_val_at_index(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, idx: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn fc_set_val_at_index(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, idx: usize, _: usize) -> *mut c_void {
     let raw = read_fc_value(val_ptr, dtype);
     metal_store()
         .lock()
@@ -1818,7 +1818,7 @@ extern "C" fn fc_set_val_at_index(o: *mut c_void, _: *const c_char, val_ptr: usi
     std::ptr::null_mut()
 }
 
-extern "C" fn fc_set_vals_range(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn fc_set_vals_range(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, loc: usize, len: usize) -> *mut c_void {
     if val_ptr < 0x1000 {
         return std::ptr::null_mut();
     }
@@ -1836,7 +1836,7 @@ extern "C" fn fc_set_vals_range(o: *mut c_void, _: *const c_char, val_ptr: usize
     std::ptr::null_mut()
 }
 
-extern "C" fn fc_set_val_with_name(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, name_ptr: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn fc_set_val_with_name(o: *mut c_void, _: *const c_char, val_ptr: usize, dtype: usize, name_ptr: usize, _: usize) -> *mut c_void {
     let raw = read_fc_value(val_ptr, dtype);
     let name = read_nsstring(name_ptr);
     if !name.is_empty() {
@@ -1851,7 +1851,7 @@ extern "C" fn fc_set_val_with_name(o: *mut c_void, _: *const c_char, val_ptr: us
     std::ptr::null_mut()
 }
 
-extern "C" fn fc_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn fc_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let mut st = metal_store().lock().unwrap();
     st.func_const_values.remove(&(o as usize));
     st.func_const_named.remove(&(o as usize));
@@ -1859,7 +1859,7 @@ extern "C" fn fc_reset(o: *mut c_void, _: *const c_char, _: usize, _: usize, _: 
 }
 
 // Wrapped CAMetalLayer setters (chains to CG's original implementation if present)
-extern "C" fn cametal_wrap_set_drawable_size(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn cametal_wrap_set_drawable_size(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     mtl_layer_set_drawable_size(obj, sel, a0, a1, a2, a3);
     if let Some(&prev) = PREV_CAMETAL_SET_DRAWABLE_SIZE.get() {
         if prev != 0 {
@@ -1870,7 +1870,7 @@ extern "C" fn cametal_wrap_set_drawable_size(obj: *mut c_void, sel: *const c_cha
     std::ptr::null_mut()
 }
 
-extern "C" fn cametal_wrap_set_pixel_format(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
+extern "C-unwind" fn cametal_wrap_set_pixel_format(obj: *mut c_void, sel: *const c_char, a0: usize, a1: usize, a2: usize, a3: usize) -> *mut c_void {
     mtl_layer_set_pixel_format(obj, sel, a0, a1, a2, a3);
     if let Some(&prev) = PREV_CAMETAL_SET_PIXEL_FORMAT.get() {
         if prev != 0 {

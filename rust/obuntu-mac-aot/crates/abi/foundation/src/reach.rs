@@ -332,7 +332,7 @@ fn source_of(o: Id, order: isize) -> *mut c_void {
 fn target(to: To) -> Id {
     objc_retain(make(class(TARGET), Target { to, ..Default::default() }))
 }
-extern "C" fn t_name(_alloc: Id, name: *const c_char) -> Id {
+extern "C-unwind" fn t_name(_alloc: Id, name: *const c_char) -> Id {
     if name.is_null() {
         return NIL;
     }

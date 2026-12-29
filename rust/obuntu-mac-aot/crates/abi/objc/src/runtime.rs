@@ -523,7 +523,7 @@ fn registry() -> &'static RwLock<ClassRegistry> {
 }
 
 /// The root class has nothing to set up.
-pub(crate) extern "C" fn nsobject_initialize(_: *mut c_void, _: *const c_char) {}
+pub(crate) extern "C-unwind" fn nsobject_initialize(_: *mut c_void, _: *const c_char) {}
 
 pub fn ns_object_class() -> *const ObjcClass {
     registry().read().unwrap().ns_object as *const ObjcClass
@@ -533,38 +533,38 @@ pub fn ns_object_metaclass() -> *const ObjcClass {
     registry().read().unwrap().ns_object_meta as *const ObjcClass
 }
 
-extern "C" fn nsobject_alloc(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_alloc(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     class_createInstance(cls, 0)
 }
-extern "C" fn nsobject_alloc_with_zone(cls: *const ObjcClass, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn nsobject_alloc_with_zone(cls: *const ObjcClass, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     class_createInstance(cls, 0)
 }
 /// `-copy` and `-mutableCopy` ask the class, which implements the methods taking a zone.
-extern "C" fn nsobject_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     objc_msgSend(obj, intern_sel("copyWithZone:"), 0, 0, 0, 0)
 }
-extern "C" fn nsobject_mutable_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_mutable_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     objc_msgSend(obj, intern_sel("mutableCopyWithZone:"), 0, 0, 0, 0)
 }
 /// Objects that cannot change are their own copies.
-extern "C" fn nsobject_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn nsobject_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     objc_retain(obj)
 }
-extern "C" fn nsobject_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void { obj }
-extern "C" fn nsobject_awake_from_nib(_obj: *mut c_void, _sel: *const c_char) {}
-pub(crate) extern "C" fn nsobject_dealloc(_obj: *mut c_void, _sel: *const c_char) {}
-pub(crate) extern "C" fn nsobject_new(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void { obj }
+extern "C-unwind" fn nsobject_awake_from_nib(_obj: *mut c_void, _sel: *const c_char) {}
+pub(crate) extern "C-unwind" fn nsobject_dealloc(_obj: *mut c_void, _sel: *const c_char) {}
+pub(crate) extern "C-unwind" fn nsobject_new(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     let inst = class_createInstance(cls, 0);
     objc_msgSend(inst, intern_sel("init"), 0, 0, 0, 0)
 }
-extern "C" fn nsobject_hash(obj: *const c_void, _sel: *const c_char) -> usize { obj as usize }
-extern "C" fn nsobject_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool { obj == other }
-extern "C" fn nsobject_superclass(obj: *const c_void, _sel: *const c_char) -> *const ObjcClass { class_getSuperclass(object_getClass(obj)) }
-extern "C" fn nsobject_cls_superclass(cls: *const ObjcClass, _sel: *const c_char) -> *const ObjcClass { class_getSuperclass(cls) }
-extern "C" fn nsobject_is_kind_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { objc_opt_isKindOfClass(obj, cls) }
-extern "C" fn nsobject_is_member_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { !obj.is_null() && object_getClass(obj) == cls }
+extern "C-unwind" fn nsobject_hash(obj: *const c_void, _sel: *const c_char) -> usize { obj as usize }
+extern "C-unwind" fn nsobject_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool { obj == other }
+extern "C-unwind" fn nsobject_superclass(obj: *const c_void, _sel: *const c_char) -> *const ObjcClass { class_getSuperclass(object_getClass(obj)) }
+extern "C-unwind" fn nsobject_cls_superclass(cls: *const ObjcClass, _sel: *const c_char) -> *const ObjcClass { class_getSuperclass(cls) }
+extern "C-unwind" fn nsobject_is_kind_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { objc_opt_isKindOfClass(obj, cls) }
+extern "C-unwind" fn nsobject_is_member_of(obj: *const c_void, _sel: *const c_char, cls: *const ObjcClass) -> bool { !obj.is_null() && object_getClass(obj) == cls }
 /// `-methodForSelector:`: the receiver's implementation (class methods for a class receiver).
-extern "C" fn nsobject_method_for_selector(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_method_for_selector(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
     if query.is_null() {
         return std::ptr::null_mut();
     }
@@ -572,14 +572,14 @@ extern "C" fn nsobject_method_for_selector(obj: *const c_void, _sel: *const c_ch
 }
 
 /// `+instanceMethodForSelector:`: the implementation instances of the receiver use.
-extern "C" fn nsobject_instance_method_for_selector(cls: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsobject_instance_method_for_selector(cls: *const c_void, _sel: *const c_char, query: *const c_char) -> *mut c_void {
     if query.is_null() {
         return std::ptr::null_mut();
     }
     crate::runtime::class_getMethodImplementation(cls as *const ObjcClass, query) as *mut c_void
 }
 
-pub(crate) extern "C" fn nsobject_responds_to(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> bool {
+pub(crate) extern "C-unwind" fn nsobject_responds_to(obj: *const c_void, _sel: *const c_char, query: *const c_char) -> bool {
     let cls = object_getClass(obj);
     let ok = class_respondsToSelector(cls, query);
     static TRACE: OnceLock<bool> = OnceLock::new();
@@ -590,7 +590,7 @@ pub(crate) extern "C" fn nsobject_responds_to(obj: *const c_void, _sel: *const c
     }
     ok
 }
-extern "C" fn nsobject_instances_respond(cls: *const ObjcClass, _sel: *const c_char, query: *const c_char) -> bool {
+extern "C-unwind" fn nsobject_instances_respond(cls: *const ObjcClass, _sel: *const c_char, query: *const c_char) -> bool {
     let ok = class_respondsToSelector(cls, query);
     static TRACE: OnceLock<bool> = OnceLock::new();
     if *TRACE.get_or_init(|| std::env::var_os("OBUNTU_MAC_TRACE_RESPONDS").is_some()) {
@@ -601,9 +601,9 @@ extern "C" fn nsobject_instances_respond(cls: *const ObjcClass, _sel: *const c_c
     }
     ok
 }
-extern "C" fn nsobject_conforms_to(obj: *const c_void, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(object_getClass(obj), proto) }
-extern "C" fn nsobject_cls_conforms_to(cls: *const ObjcClass, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(cls, proto) }
-extern "C" fn nsobject_is_subclass_of(cls: *const ObjcClass, _sel: *const c_char, target: *const ObjcClass) -> bool {
+extern "C-unwind" fn nsobject_conforms_to(obj: *const c_void, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(object_getClass(obj), proto) }
+extern "C-unwind" fn nsobject_cls_conforms_to(cls: *const ObjcClass, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(cls, proto) }
+extern "C-unwind" fn nsobject_is_subclass_of(cls: *const ObjcClass, _sel: *const c_char, target: *const ObjcClass) -> bool {
     let mut cur = cls;
     let mut depth = 0;
     while !cur.is_null() && depth < 64 {
@@ -716,7 +716,7 @@ pub extern "C" fn objc_getMetaClass(name: *const c_char) -> *const ObjcClass {
     if cls.is_null() { std::ptr::null() } else { unsafe { (*cls).isa } }
 }
 
-pub extern "C" fn objc_allocateClassPair(
+pub extern "C-unwind" fn objc_allocateClassPair(
     superclass: *const ObjcClass,
     name: *const c_char,
     extra_bytes: usize,
@@ -795,7 +795,7 @@ fn store_method_type(cls: *mut ObjcClass, sel_key: usize, types: *const c_char) 
     }
 }
 
-pub extern "C" fn class_addMethod(cls: *mut ObjcClass, sel: *const c_char, imp: *const c_void, types: *const c_char) -> bool {
+pub extern "C-unwind" fn class_addMethod(cls: *mut ObjcClass, sel: *const c_char, imp: *const c_void, types: *const c_char) -> bool {
     if cls.is_null() || sel.is_null() || imp.is_null() { return false; }
     let key = sel as usize;
     {
@@ -808,7 +808,7 @@ pub extern "C" fn class_addMethod(cls: *mut ObjcClass, sel: *const c_char, imp: 
     true
 }
 
-pub extern "C" fn class_replaceMethod(cls: *mut ObjcClass, sel: *const c_char, imp: *const c_void, types: *const c_char) -> *const c_void {
+pub extern "C-unwind" fn class_replaceMethod(cls: *mut ObjcClass, sel: *const c_char, imp: *const c_void, types: *const c_char) -> *const c_void {
     if cls.is_null() || sel.is_null() || imp.is_null() { return std::ptr::null(); }
     let key = sel as usize;
     let prev = {
@@ -1134,7 +1134,7 @@ pub extern "C" fn object_getClass(obj: *const c_void) -> *const ObjcClass {
     std::ptr::null()
 }
 
-pub extern "C" fn class_getMethodImplementation(cls: *const ObjcClass, sel: *const c_char) -> *const c_void {
+pub extern "C-unwind" fn class_getMethodImplementation(cls: *const ObjcClass, sel: *const c_char) -> *const c_void {
     if let Some(imp) = crate::cache::recall(cls as usize, sel as usize) {
         return imp;
     }
@@ -1177,6 +1177,6 @@ fn find_method_implementation(cls: *const ObjcClass, sel: *const c_char) -> *con
     std::ptr::null()
 }
 
-pub extern "C" fn class_respondsToSelector(cls: *const ObjcClass, sel: *const c_char) -> bool {
+pub extern "C-unwind" fn class_respondsToSelector(cls: *const ObjcClass, sel: *const c_char) -> bool {
     !class_getMethodImplementation(cls, sel).is_null()
 }

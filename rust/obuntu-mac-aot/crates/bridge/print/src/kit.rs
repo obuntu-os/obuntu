@@ -56,33 +56,33 @@ fn part(info: Id, k: &'static str, new: impl FnOnce() -> Id) -> Id {
     }
     get(info, k)
 }
-extern "C" fn i_session(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_session(this: Id, _: Sel) -> Id {
     part(this, "session", carbon::new_session)
 }
-extern "C" fn i_settings(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_settings(this: Id, _: Sel) -> Id {
     part(this, "settings", || carbon::new_settings(Settings::default()))
 }
-extern "C" fn i_format(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_format(this: Id, _: Sel) -> Id {
     part(this, "format", || carbon::new_format(Format::default()))
 }
-extern "C" fn nothing(_: Id, _: Sel) {
+extern "C-unwind" fn nothing(_: Id, _: Sel) {
     // An info and its parts are the same thing here, so neither has to be told.
 }
-extern "C" fn i_shared(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_shared(_: Id, _: Sel) -> Id {
     static S: OnceLock<usize> = OnceLock::new();
     *S.get_or_init(|| objc_retain(new_info()) as usize) as Id
 }
-extern "C" fn i_set_shared(_: Id, _: Sel, _info: Id) {}
-extern "C" fn i_dictionary(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_set_shared(_: Id, _: Sel, _info: Id) {}
+extern "C-unwind" fn i_dictionary(this: Id, _: Sel) -> Id {
     part(this, "attributes", || send(class("NSMutableDictionary"), "new", &[]))
 }
-extern "C" fn i_init(this: Id, _: Sel, all: Id) -> Id {
+extern "C-unwind" fn i_init(this: Id, _: Sel, all: Id) -> Id {
     if !all.is_null() {
         send(i_dictionary(this, std::ptr::null()), "addEntriesFromDictionary:", &[all as usize]);
     }
     this
 }
-extern "C" fn i_copy(this: Id, _: Sel, _: usize) -> Id {
+extern "C-unwind" fn i_copy(this: Id, _: Sel, _: usize) -> Id {
     let new = send(class("NSPrintInfo"), "new", &[]);
     let (s, f) = (carbon::new_settings(settings(this)), carbon::new_format(format(this)));
     keep(new, "settings", s);
@@ -109,11 +109,11 @@ fn change_format(info: Id, f: impl FnOnce(&mut Format)) {
     f(&mut x);
     carbon::set_format(i_format(info, std::ptr::null()), x);
 }
-extern "C" fn i_size(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn i_size(this: Id, _: Sel) -> CGSize {
     let (width, height) = format(this).size();
     CGSize { width, height }
 }
-extern "C" fn i_set_size(this: Id, _: Sel, s: CGSize) {
+extern "C-unwind" fn i_set_size(this: Id, _: Sel, s: CGSize) {
     if s.width <= 0.0 || s.height <= 0.0 {
         return;
     }
@@ -125,56 +125,56 @@ extern "C" fn i_set_size(this: Id, _: Sel, s: CGSize) {
         f.paper = job::papers().into_iter().find(near).unwrap_or(job::Paper { name: format!("Custom.{w}x{h}"), title: format!("{w} × {h}"), size: (w, h), margins: f.paper.margins });
     });
 }
-extern "C" fn i_paper(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_paper(this: Id, _: Sel) -> Id {
     text(&format(this).paper.name)
 }
-extern "C" fn i_set_paper(this: Id, _: Sel, name: Id) {
+extern "C-unwind" fn i_set_paper(this: Id, _: Sel, name: Id) {
     let name = string(name).unwrap_or_default().to_lowercase();
     if let Some(p) = job::papers().into_iter().find(|p| name == p.name.to_lowercase() || name.ends_with(&format!("-{}", p.name.to_lowercase()))) {
         change_format(this, |f| f.paper = p);
     }
 }
-extern "C" fn i_paper_title(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_paper_title(this: Id, _: Sel) -> Id {
     text(&format(this).paper.title)
 }
-extern "C" fn i_turn(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn i_turn(this: Id, _: Sel) -> isize {
     // `NSPaperOrientation`: upright or on its side.
     format(this).is_sideways() as isize
 }
-extern "C" fn i_set_turn(this: Id, _: Sel, n: isize) {
+extern "C-unwind" fn i_set_turn(this: Id, _: Sel, n: isize) {
     change_format(this, |f| f.orientation = if n == 1 { job::ON_ITS_SIDE } else { job::UPRIGHT });
 }
-extern "C" fn i_scale(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn i_scale(this: Id, _: Sel) -> f64 {
     format(this).scale / 100.0
 }
-extern "C" fn i_set_scale(this: Id, _: Sel, n: f64) {
+extern "C-unwind" fn i_set_scale(this: Id, _: Sel, n: f64) {
     if n > 0.0 {
         change_format(this, |f| f.scale = n * 100.0);
     }
 }
-extern "C" fn i_edges(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn i_edges(this: Id, _: Sel) -> CGRect {
     let f = format(this);
     let ((w, h), [t, l, b, r]) = (f.size(), f.margins());
     CGRect::new(l, b, w - l - r, h - t - b)
 }
-extern "C" fn i_print_settings(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_print_settings(this: Id, _: Sel) -> Id {
     part(this, "own", || send(class("NSMutableDictionary"), "new", &[]))
 }
-extern "C" fn printer(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn printer(_: Id, _: Sel) -> Id {
     static S: OnceLock<usize> = OnceLock::new();
     *S.get_or_init(|| send(class("NSPrinter"), "new", &[]) as usize) as Id
 }
-extern "C" fn i_printer_default(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn i_printer_default(_: Id, _: Sel) -> Id {
     printer(NIL, std::ptr::null())
 }
 const PRINTER: &str = "Desktop";
-extern "C" fn r_names(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn r_names(_: Id, _: Sel) -> Id {
     array(vec![text(PRINTER)])
 }
-extern "C" fn r_named(_: Id, _: Sel, name: Id) -> Id {
+extern "C-unwind" fn r_named(_: Id, _: Sel, name: Id) -> Id {
     if string(name).as_deref() == Some(PRINTER) { printer(NIL, std::ptr::null()) } else { NIL }
 }
-extern "C" fn r_name(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn r_name(_: Id, _: Sel) -> Id {
     text(PRINTER)
 }
 const USUAL_MARGIN: f64 = 72.0;
@@ -254,7 +254,7 @@ fn ask_beside(info: Id, then: impl FnOnce(isize) + Send + 'static) {
     };
     let _ = obuntu_abi_darwin::gs_tls::spawn_named("print dialog", work);
 }
-extern "C" fn p_new(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_new(_: Id, _: Sel) -> Id {
     objc_autorelease(send(class("NSPrintPanel"), "new", &[]))
 }
 extern "C-unwind" fn p_run_with(this: Id, _: Sel, info: Id) -> isize {
@@ -275,26 +275,26 @@ fn tell(delegate: &Held, this: Id, sel: usize, how: u64, context: u64) {
         }
     }
 }
-extern "C" fn p_sheet(this: Id, _: Sel, info: Id, _window: Id, delegate: Id, sel: usize, context: u64) {
+extern "C-unwind" fn p_sheet(this: Id, _: Sel, info: Id, _window: Id, delegate: Id, sel: usize, context: u64) {
     keep(this, "printInfo", info);
     let (this, delegate) = (Held::new(this), Held::new(delegate));
     ask_beside(info, move |code| tell(&delegate, this.get(), sel, code as u64, context));
 }
-extern "C" fn p_sheet_block(this: Id, _: Sel, info: Id, _window: Id, block: Id) {
+extern "C-unwind" fn p_sheet_block(this: Id, _: Sel, info: Id, _window: Id, block: Id) {
     keep(this, "printInfo", info);
     let block = keep_block(block);
     ask_beside(info, move |code| {
         call(block.get(), &[code as u64]);
     });
 }
-extern "C" fn p_add(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn p_add(this: Id, _: Sel, c: Id) {
     let all = part(this, "accessories", || send(class("NSMutableArray"), "new", &[]));
     send(all, "addObject:", &[c as usize]);
 }
-extern "C" fn p_remove(this: Id, _: Sel, c: Id) {
+extern "C-unwind" fn p_remove(this: Id, _: Sel, c: Id) {
     send(get(this, "accessories"), "removeObject:", &[c as usize]);
 }
-extern "C" fn p_added(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn p_added(this: Id, _: Sel) -> Id {
     part(this, "accessories", || send(class("NSMutableArray"), "new", &[]))
 }
 
@@ -311,20 +311,20 @@ fn operation(view: Id, info: Id) -> Id {
     keep(o, "printInfo", own);
     o
 }
-extern "C" fn o_view(_: Id, _: Sel, view: Id) -> Id {
+extern "C-unwind" fn o_view(_: Id, _: Sel, view: Id) -> Id {
     operation(view, NIL)
 }
-extern "C" fn o_view_info(_: Id, _: Sel, view: Id, info: Id) -> Id {
+extern "C-unwind" fn o_view_info(_: Id, _: Sel, view: Id, info: Id) -> Id {
     operation(view, info)
 }
-extern "C" fn o_pdf(_: Id, _: Sel, view: Id, r: CGRect, to: Id) -> Id {
+extern "C-unwind" fn o_pdf(_: Id, _: Sel, view: Id, r: CGRect, to: Id) -> Id {
     let o = operation(view, NIL);
     keep(o, "data", to);
     store(o, "showsPrintPanel", Kind::Int, 0);
     with_rect(o, r);
     o
 }
-extern "C" fn o_pdf_info(_: Id, _: Sel, view: Id, r: CGRect, to: Id, info: Id) -> Id {
+extern "C-unwind" fn o_pdf_info(_: Id, _: Sel, view: Id, r: CGRect, to: Id, info: Id) -> Id {
     let o = operation(view, info);
     keep(o, "data", to);
     store(o, "showsPrintPanel", Kind::Int, 0);
@@ -336,15 +336,15 @@ fn with_rect(o: Id, r: CGRect) {
         store(o, k, Kind::Real, v.to_bits());
     }
 }
-extern "C" fn o_current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn o_current(_: Id, _: Sel) -> Id {
     let o = OPERATION.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if o.get().is_null() { NIL } else { objc_autorelease(objc_retain(o.get())) }
 }
-extern "C" fn o_set_current(_: Id, _: Sel, o: Id) {
+extern "C-unwind" fn o_set_current(_: Id, _: Sel, o: Id) {
     let old = std::mem::replace(&mut *OPERATION.lock().unwrap_or_else(|e| e.into_inner()), Held::new(o));
     drop(old);
 }
-extern "C" fn o_range(this: Id, _: Sel) -> obuntu_abi_foundation::strings::NSRange {
+extern "C-unwind" fn o_range(this: Id, _: Sel) -> obuntu_abi_foundation::strings::NSRange {
     let n = pages(get(this, "view"), get(this, "printInfo")).len();
     obuntu_abi_foundation::strings::NSRange { location: 1, length: n }
 }
@@ -501,30 +501,30 @@ extern "C-unwind" fn o_run_beside(this: Id, _: Sel, _window: Id, delegate: Id, s
         obuntu_abi_darwin::queues::on_main_queue(move || pooled(|| then(OK)));
     }
 }
-extern "C" fn o_context(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn o_context(this: Id, _: Sel) -> Id {
     let c = carbon::context_of(i_session(get(this, "printInfo"), std::ptr::null()));
     if c.is_null() { NIL } else { send(class("NSGraphicsContext"), "graphicsContextWithCGContext:flipped:", &[c as usize, 0]) }
 }
 
 // ---------------------------------------------------------------- What views have
 
-extern "C" fn v_knows(_: Id, _: Sel, _range: usize) -> bool {
+extern "C-unwind" fn v_knows(_: Id, _: Sel, _range: usize) -> bool {
     false
 }
-extern "C" fn v_rect(_: Id, _: Sel, _page: isize) -> CGRect {
+extern "C-unwind" fn v_rect(_: Id, _: Sel, _page: isize) -> CGRect {
     CGRect::new(0.0, 0.0, 0.0, 0.0)
 }
-extern "C" fn v_title(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_title(this: Id, _: Sel) -> Id {
     let w = send(this, "window", &[]);
     if w.is_null() { NIL } else { send(w, "title", &[]) }
 }
 extern "C-unwind" fn v_print(this: Id, _: Sel, _sender: Id) {
     send(operation(this, NIL), "runOperation", &[]);
 }
-extern "C" fn v_pdf(this: Id, _: Sel, r: CGRect) -> Id {
+extern "C-unwind" fn v_pdf(this: Id, _: Sel, r: CGRect) -> Id {
     data(&pdf_of(this, r))
 }
-extern "C" fn v_write_pdf(this: Id, _: Sel, r: CGRect, board: Id) {
+extern "C-unwind" fn v_write_pdf(this: Id, _: Sel, r: CGRect, board: Id) {
     let d = data(&pdf_of(this, r));
     send(board, "setData:forType:", &[d as usize, text("com.adobe.pdf") as usize]);
 }
@@ -542,7 +542,7 @@ extern "C-unwind" fn l_run_with(_: Id, _: Sel, info: Id) -> isize {
         Err(_) => CANCEL,
     }
 }
-extern "C" fn l_new(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn l_new(_: Id, _: Sel) -> Id {
     objc_autorelease(send(class("NSPageLayout"), "new", &[]))
 }
 
@@ -652,7 +652,7 @@ mod tests {
 
     static DRAWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
     /// Red in its upper half, blue in the lower: 300 by 1200 points.
-    extern "C" fn paint(_: Id, _: Sel, _: CGRect) {
+    extern "C-unwind" fn paint(_: Id, _: Sel, _: CGRect) {
         DRAWN.lock().unwrap().push(send(send(class("NSPrintOperation"), "currentOperation", &[]), "currentPage", &[]) as isize);
         let g = send(class("NSGraphicsContext"), "currentContext", &[]);
         let c = unsafe { &mut *(send(g, "CGContext", &[]) as *mut CGContext) };

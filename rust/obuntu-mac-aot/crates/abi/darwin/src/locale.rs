@@ -721,7 +721,7 @@ pub extern "C" fn libcxx_locale_ctor_cstr(this: *mut c_void, name: *const c_char
     static HOST_CTOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let p = *HOST_CTOR.get_or_init(|| host_libcxx_sym(b"_ZNSt3__16localeC1EPKc\0"));
     if p != 0 {
-        let f: extern "C" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(p) };
+        let f: extern "C-unwind" fn(*mut c_void, *const c_char) = unsafe { std::mem::transmute(p) };
         f(this, effective);
     }
 }

@@ -116,7 +116,7 @@ fn field_text(field: Id, v: &ViewState, ink: [f32; 4]) -> Rich {
 fn field_layout(field: Id, r: &Rich, room: f64) -> Layout {
     layout(r, room, if wraps(field) { number(field, "maximumNumberOfLines") } else { 1 })
 }
-extern "C" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn tf_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(v), Some(c)) = (view(this), context()) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -226,13 +226,13 @@ fn label(class: Id, s: Id, one_line: bool) -> Id {
     send(f, "sizeToFit", &[]);
     objc_autorelease(f)
 }
-extern "C" fn tf_label(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn tf_label(class: Id, _: Sel, s: Id) -> Id {
     label(class, s, true)
 }
-extern "C" fn tf_wrapping_label(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn tf_wrapping_label(class: Id, _: Sel, s: Id) -> Id {
     label(class, s, false)
 }
-extern "C" fn tf_field(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn tf_field(class: Id, _: Sel, s: Id) -> Id {
     let f = label(class, s, true);
     for key in ["editable", "selectable", "bezeled"] {
         props::store(f, key, Kind::Int, 1);
@@ -241,7 +241,7 @@ extern "C" fn tf_field(class: Id, _: Sel, s: Id) -> Id {
     f
 }
 /// The text with its looks, or as an attributed string with the control's own.
-extern "C" fn c_attributed(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_attributed(this: Id, _: Sel) -> Id {
     let own = props::load(this, "attributed") as Id;
     if !own.is_null() {
         return own;
@@ -254,10 +254,10 @@ extern "C" fn c_attributed(this: Id, _: Sel) -> Id {
     send(d, "setObject:forKey:", &[objc_autorelease(crate::color::make_color(ink[0], ink[1], ink[2], ink[3])) as usize, text("NSColor") as usize]);
     objc_autorelease(send(send(class("NSAttributedString"), "alloc", &[]), "initWithString:attributes:", &[text(&v.text) as usize, d as usize]))
 }
-extern "C" fn c_font(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn c_font(this: Id, _: Sel) -> Id {
     view(this).map_or(NIL, |v| crate::views::font_object(this, &v))
 }
-extern "C" fn c_set_attributed(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn c_set_attributed(this: Id, _: Sel, s: Id) {
     let plain = if s.is_null() { text("") } else { send(s, "string", &[]) };
     // This forgets the attributes there were.
     send(this, if is_a(this, "NSButton") { "setTitle:" } else { "setStringValue:" }, &[plain as usize]);
@@ -267,10 +267,10 @@ extern "C" fn c_set_attributed(this: Id, _: Sel, s: Id) {
     crate::autolayout::may_have_changed();
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn tf_draws_background(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn tf_draws_background(this: Id, _: Sel) -> bool {
     view(this).is_some_and(|v| v.draws_background)
 }
-extern "C" fn tf_set_draws_background(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn tf_set_draws_background(this: Id, _: Sel, on: bool) {
     change(this, |v| v.draws_background = on);
 }
 
@@ -335,7 +335,7 @@ fn is_default(this: Id) -> bool {
     string(send(this, "keyEquivalent", &[])).as_deref() == Some("\r")
 }
 /// `hit` presses the button; it is told apart from the button being drawn pressed.
-extern "C" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn b_draw(this: Id, _: Sel, _dirty: CGRect) {
     let (Some(l), Some(c)) = (look(this), context()) else { return };
     let b = view_bounds_rect(this as usize);
     let (w, h) = (b.size.width, b.size.height);
@@ -495,7 +495,7 @@ extern "C-unwind" fn b_set_next_state(this: Id, _: Sel) {
         send(this, "setState:", &[next_state(this, &v) as usize]);
     }
 }
-extern "C" fn b_set_state(this: Id, _: Sel, state: isize) {
+extern "C-unwind" fn b_set_state(this: Id, _: Sel, state: isize) {
     let state = if state == -1 && number(this, "allowsMixedState") & 0xff == 0 { 1 } else { state.clamp(-1, 1) };
     let Some((kind, action, superview)) = change(this, |v| {
         v.control_state = state;
@@ -513,7 +513,7 @@ extern "C" fn b_set_state(this: Id, _: Sel, state: isize) {
         }
     }
 }
-extern "C" fn b_state(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn b_state(this: Id, _: Sel) -> isize {
     view(this).map_or(0, |v| v.control_state)
 }
 extern "C-unwind" fn b_key(this: Id, _: Sel, event: Id) -> bool {
@@ -552,19 +552,19 @@ fn new_button(class: Id, title: Id, image: Id, target: Id, action: Sel, kind: us
     objc_autorelease(b)
 }
 const PUSH_IN: usize = 7;
-extern "C" fn b_make(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn b_make(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
     new_button(class, title, NIL, target, action, PUSH_IN)
 }
-extern "C" fn b_make_image(class: Id, _: Sel, image: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn b_make_image(class: Id, _: Sel, image: Id, target: Id, action: Sel) -> Id {
     new_button(class, NIL, image, target, action, PUSH_IN)
 }
-extern "C" fn b_make_both(class: Id, _: Sel, title: Id, image: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn b_make_both(class: Id, _: Sel, title: Id, image: Id, target: Id, action: Sel) -> Id {
     new_button(class, title, image, target, action, PUSH_IN)
 }
-extern "C" fn b_make_checkbox(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn b_make_checkbox(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
     new_button(class, title, NIL, target, action, CHECKBOX)
 }
-extern "C" fn b_make_radio(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
+extern "C-unwind" fn b_make_radio(class: Id, _: Sel, title: Id, target: Id, action: Sel) -> Id {
     new_button(class, title, NIL, target, action, RADIO)
 }
 
@@ -605,18 +605,18 @@ fn own_size(this: Id, most: f64) -> CGSize {
     if is_a(this, "NSButton") { button_size(this) } else { field_size(this, most) }
 }
 /// The size it is lined up by. A field to type in is as wide as there is room for.
-extern "C" fn c_intrinsic(this: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn c_intrinsic(this: Id, _: Sel) -> CGSize {
     let most = f64::from_bits(props::load(this, "preferredMaxLayoutWidth"));
     let size = own_size(this, if most > 0.0 { most } else { f64::MAX });
     let [t, l, b, r] = outside(this);
     let typed = is_a(this, "NSTextField") && is_boxed(this) && number(this, "isEditable") & 0xff != 0;
     CGSize { width: if typed { -1.0 } else { size.width - l - r }, height: size.height - t - b }
 }
-extern "C" fn c_fits(this: Id, _: Sel, within: CGSize) -> CGSize {
+extern "C-unwind" fn c_fits(this: Id, _: Sel, within: CGSize) -> CGSize {
     own_size(this, if within.width > 0.0 { (within.width - 2.0 * inset(this)).max(1.0) } else { f64::MAX })
 }
 /// The size `sizeToFit` gives: what the control's class says, which may be the app's.
-extern "C" fn c_size_to_fit(this: Id, _: Sel) {
+extern "C-unwind" fn c_size_to_fit(this: Id, _: Sel) {
     let Some(v) = view(this) else { return };
     let (w, h) = crate::autolayout::size_of(this);
     let [t, l, b, r] = outside(this);
@@ -633,35 +633,35 @@ fn value(this: Id) -> f64 {
     let end = t.char_indices().take_while(|&(i, c)| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E') || matches!(c, '-' | '+') && (i == 0 || t[..i].ends_with(['e', 'E']))).last().map_or(0, |c| c.0 + 1);
     (0..=end).rev().find_map(|e| t[..e].parse().ok()).unwrap_or(0.0)
 }
-extern "C" fn c_double(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn c_double(this: Id, _: Sel) -> f64 {
     value(this)
 }
-extern "C" fn c_float(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn c_float(this: Id, _: Sel) -> f32 {
     value(this) as f32
 }
-extern "C" fn c_integer(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn c_integer(this: Id, _: Sel) -> isize {
     value(this) as isize
 }
-extern "C" fn c_set_double(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn c_set_double(this: Id, _: Sel, v: f64) {
     send(this, "setStringValue:", &[text(&v.to_string()) as usize]);
 }
-extern "C" fn c_set_float(this: Id, _: Sel, v: f32) {
+extern "C-unwind" fn c_set_float(this: Id, _: Sel, v: f32) {
     send(this, "setStringValue:", &[text(&v.to_string()) as usize]);
 }
-extern "C" fn c_set_integer(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn c_set_integer(this: Id, _: Sel, v: isize) {
     send(this, "setStringValue:", &[text(&v.to_string()) as usize]);
 }
-extern "C" fn c_set_int(this: Id, s: Sel, v: i32) {
+extern "C-unwind" fn c_set_int(this: Id, s: Sel, v: i32) {
     c_set_integer(this, s, v as isize);
 }
-extern "C" fn is_flipped(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_flipped(_: Id, _: Sel) -> bool {
     true
 }
 /// A button's value is its state.
-extern "C" fn b_value(this: Id, s: Sel) -> isize {
+extern "C-unwind" fn b_value(this: Id, s: Sel) -> isize {
     b_state(this, s)
 }
-extern "C" fn b_set_value(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn b_set_value(this: Id, _: Sel, v: isize) {
     send(this, "setState:", &[v as usize]);
 }
 

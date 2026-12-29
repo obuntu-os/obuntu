@@ -790,7 +790,7 @@ fn app_storage_read(key: &str, defaults: usize, default_val: &Value, kind: AppSt
             unsafe { *(dst as *mut i64) = v };
         }
         AppStorageKind::Double => {
-            let f: extern "C" fn(*mut c_void, *const std::ffi::c_char) -> f64 =
+            let f: extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char) -> f64 =
                 unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
             let v = f(obj, obuntu_abi_objc::selector::intern_sel("doubleValue"));
             unsafe { *(dst as *mut f64) = v };
@@ -818,7 +818,7 @@ fn app_storage_read(key: &str, defaults: usize, default_val: &Value, kind: AppSt
             }
         }
         AppStorageKind::OptDouble => {
-            let f: extern "C" fn(*mut c_void, *const std::ffi::c_char) -> f64 =
+            let f: extern "C-unwind" fn(*mut c_void, *const std::ffi::c_char) -> f64 =
                 unsafe { std::mem::transmute(obuntu_abi_objc::runtime::objc_msgSend as *const ()) };
             let v = f(obj, obuntu_abi_objc::selector::intern_sel("doubleValue"));
             unsafe { *(dst as *mut f64) = v };

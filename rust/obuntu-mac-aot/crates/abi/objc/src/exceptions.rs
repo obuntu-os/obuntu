@@ -270,6 +270,21 @@ fn current_objc_exception() -> Option<*mut c_void> {
     Some(obj)
 }
 
+/// Runs something of an app's; what it throws is the answer, for the caller to let go of.
+pub fn catching(f: &mut dyn FnMut()) -> Result<(), *mut c_void> {
+    unsafe extern "C-unwind" fn go(f: *mut c_void) {
+        unsafe { (*(f as *mut &mut dyn FnMut()))() }
+    }
+    let mut f = f;
+    let mut thrown = std::ptr::null_mut();
+    let well = obuntu_abi_darwin::guest_call::call_catching_with(go, (&raw mut f).cast(), &mut |_, _| {
+        if let Some(o) = current_objc_exception() {
+            thrown = objc_retain(o);
+        }
+    });
+    if well { Ok(()) } else { Err(thrown) }
+}
+
 /// `std::terminate` handler: hands an escaping Objective-C exception to the uncaught
 /// exception handler, then continues with the C++ runtime's previous terminate handler.
 extern "C" fn objc_terminate() {

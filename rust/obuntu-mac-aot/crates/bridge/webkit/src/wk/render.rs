@@ -233,7 +233,7 @@ fn bounds(this: Id) -> CGRect {
     CGRect::new(0.0, 0.0, size.0, size.1)
 }
 
-extern "C" fn draw_rect(this: Id, _: Sel) {
+extern "C-unwind" fn draw_rect(this: Id, _: Sel) {
     let Some(v) = view_of(this) else { return };
     let ctx = send(send(cls("NSGraphicsContext"), "currentContext", &[]), "CGContext", &[]) as *mut CGContext;
     let Some(ctx) = (unsafe { ctx.as_mut() }) else { return };
@@ -262,7 +262,7 @@ extern "C" fn draw_rect(this: Id, _: Sel) {
     v.run(|_| {}); // the thread may be waiting without a time limit
 }
 
-extern "C" fn did_move_to_window(this: Id, _: Sel) {
+extern "C-unwind" fn did_move_to_window(this: Id, _: Sel) {
     if let Some(v) = view_of(this) {
         let shown = !send(this, "window", &[]).is_null();
         v.state().picture.on_screen = shown;
@@ -280,7 +280,7 @@ fn real(event: Id, key: &'static str) -> f64 {
 fn position(this: Id, event: Id) -> (i64, i64) {
     let sel = intern_sel("convertPoint:fromView:");
     let convert = class_getMethodImplementation(get_class("NSView"), sel);
-    let convert: extern "C" fn(Id, Sel, CGPoint, Id) -> CGPoint = unsafe { std::mem::transmute(convert) };
+    let convert: extern "C-unwind" fn(Id, Sel, CGPoint, Id) -> CGPoint = unsafe { std::mem::transmute(convert) };
     let p = convert(this, sel, CGPoint { x: real(event, "locationX"), y: real(event, "locationY") }, NIL);
     let size = bounds(this).size;
     let y = if send_bool(this, "isFlipped", &[]) { p.y } else { size.height - p.y };
@@ -324,15 +324,15 @@ fn button(this: Id, event: Id, down: bool) {
         tick(v);
     });
 }
-extern "C" fn mouse_down(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn mouse_down(this: Id, _: Sel, event: Id) {
     button(this, event, true);
 }
-extern "C" fn mouse_up(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn mouse_up(this: Id, _: Sel, event: Id) {
     button(this, event, false);
 }
 
 /// Pointer motion: only the latest position is sent, so a fast mouse cannot pile up work.
-extern "C" fn mouse_moved(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn mouse_moved(this: Id, _: Sel, event: Id) {
     let Some(v) = view_of(this) else { return };
     let at = position(this, event);
     if v.state().picture.hover.replace(at).is_some() {
@@ -349,7 +349,7 @@ extern "C" fn mouse_moved(this: Id, _: Sel, event: Id) {
     });
 }
 
-extern "C" fn scroll_wheel(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn scroll_wheel(this: Id, _: Sel, event: Id) {
     let Some(v) = view_of(this) else { return };
     let (x, y) = position(this, event);
     // Without precise deltas the event counts lines.
@@ -451,15 +451,15 @@ fn key_event(this: Id, event: Id, down: bool) {
     }
     keys(&v, actions);
 }
-extern "C" fn key_down(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn key_down(this: Id, _: Sel, event: Id) {
     key_event(this, event, true);
 }
-extern "C" fn key_up(this: Id, _: Sel, event: Id) {
+extern "C-unwind" fn key_up(this: Id, _: Sel, event: Id) {
     key_event(this, event, false);
 }
 
 /// The focused page gets editing shortcuts before the menus do.
-extern "C" fn perform_key_equivalent(this: Id, _: Sel, event: Id) -> u64 {
+extern "C-unwind" fn perform_key_equivalent(this: Id, _: Sel, event: Id) -> u64 {
     let focused = send(send(this, "window", &[]), "firstResponder", &[]) == this;
     let key = text(load(event, "charactersIgnoringModifiers") as Id).to_ascii_lowercase();
     let edit = load(event, "modifierFlags") & COMMAND != 0 && matches!(key.as_str(), "a" | "c" | "v" | "x" | "z");
@@ -476,16 +476,16 @@ fn press(this: Id, sequence: &[&str]) {
     let down = sequence.iter().map(|k| key_action(true, k));
     keys(&v, down.chain(sequence.iter().rev().map(|k| key_action(false, k))).collect());
 }
-extern "C" fn copy(this: Id, _: Sel, _sender: Id) {
+extern "C-unwind" fn copy(this: Id, _: Sel, _sender: Id) {
     press(this, &["\u{e009}", "c"]);
 }
-extern "C" fn cut(this: Id, _: Sel, _sender: Id) {
+extern "C-unwind" fn cut(this: Id, _: Sel, _sender: Id) {
     press(this, &["\u{e009}", "x"]);
 }
-extern "C" fn select_all(this: Id, _: Sel, _sender: Id) {
+extern "C-unwind" fn select_all(this: Id, _: Sel, _sender: Id) {
     press(this, &["\u{e009}", "a"]);
 }
-extern "C" fn paste(this: Id, _: Sel, _sender: Id) {
+extern "C-unwind" fn paste(this: Id, _: Sel, _sender: Id) {
     let Some(v) = view_of(this) else { return };
     let pb = send(cls("NSPasteboard"), "generalPasteboard", &[]);
     let t = text(send(pb, "stringForType:", &[ns("public.utf8-plain-text") as usize])).replace("\r\n", "\n");
@@ -495,7 +495,7 @@ extern "C" fn paste(this: Id, _: Sel, _sender: Id) {
         keys(&v, actions);
     }
 }
-extern "C" fn yes(_: Id, _: Sel) -> u64 {
+extern "C-unwind" fn yes(_: Id, _: Sel) -> u64 {
     1
 }
 

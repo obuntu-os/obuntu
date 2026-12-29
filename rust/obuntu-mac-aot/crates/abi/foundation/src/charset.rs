@@ -129,13 +129,13 @@ pub fn new_character_set(c: Characters) -> Id {
 pub(crate) fn charset_contains(o: *const std::ffi::c_void, c: char) -> bool {
     is_a(o as Id, "NSCharacterSet") && with::<Characters, _>(o as Id, |s| s.contains(c as u32))
 }
-extern "C" fn cs_named(class: Id, name: Sel) -> Id {
+extern "C-unwind" fn cs_named(class: Id, name: Sel) -> Id {
     make(class, named(unsafe { std::ffi::CStr::from_ptr(name) }.to_str().unwrap_or("")))
 }
-extern "C" fn cs_text(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn cs_text(class: Id, _: Sel, s: Id) -> Id {
     make(class, Characters::of_text(&string(s).unwrap_or_default()))
 }
-extern "C" fn cs_range(class: Id, _: Sel, r: NSRange) -> Id {
+extern "C-unwind" fn cs_range(class: Id, _: Sel, r: NSRange) -> Id {
     make(class, Characters::of_range(r.location, r.location.saturating_add(r.length)))
 }
 /// A plane is 8192 bytes, a bit for each character; those after the first begin with their number.
@@ -151,10 +151,10 @@ fn from_bitmap(b: &[u8]) -> Characters {
         b.get(PLANE..).unwrap_or_default().chunks(PLANE + 1).filter(|p| p[0] <= 16).for_each(|p| set(i, p[0] as usize, &p[1..]));
     })
 }
-extern "C" fn cs_from_bitmap(class: Id, _: Sel, data: Id) -> Id {
+extern "C-unwind" fn cs_from_bitmap(class: Id, _: Sel, data: Id) -> Id {
     make(class, from_bitmap(&crate::values::nsdata_to_vec(data).unwrap_or_default()))
 }
-extern "C" fn cs_bitmap(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cs_bitmap(this: Id, _: Sel) -> Id {
     let c = characters(this);
     let mut out = Vec::new();
     for plane in 0..17 {
@@ -171,64 +171,64 @@ extern "C" fn cs_bitmap(this: Id, _: Sel) -> Id {
     }
     objc_autorelease(crate::values::nsdata_from_bytes(&out))
 }
-extern "C" fn cs_from_file(class: Id, _: Sel, path: Id) -> Id {
+extern "C-unwind" fn cs_from_file(class: Id, _: Sel, path: Id) -> Id {
     string(path).and_then(|p| std::fs::read(p).ok()).map_or(NIL, |b| make(class, from_bitmap(&b)))
 }
-extern "C" fn cs_is_member(this: Id, _: Sel, c: u16) -> bool {
+extern "C-unwind" fn cs_is_member(this: Id, _: Sel, c: u16) -> bool {
     with::<Characters, _>(this, |s| s.contains(c as u32))
 }
-extern "C" fn cs_is_long_member(this: Id, _: Sel, c: u32) -> bool {
+extern "C-unwind" fn cs_is_long_member(this: Id, _: Sel, c: u32) -> bool {
     with::<Characters, _>(this, |s| s.contains(c))
 }
-extern "C" fn cs_inverted(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cs_inverted(this: Id, _: Sel) -> Id {
     new_character_set(characters(this).inverted())
 }
-extern "C" fn cs_superset(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn cs_superset(this: Id, _: Sel, other: Id) -> bool {
     characters(other).subtracting(&characters(this)).is_empty()
 }
-extern "C" fn cs_in_plane(this: Id, _: Sel, plane: u8) -> bool {
+extern "C-unwind" fn cs_in_plane(this: Id, _: Sel, plane: u8) -> bool {
     let from = (plane as usize) << 16;
     !characters(this).intersection(&Characters::of_range(from, from + 0x1_0000)).is_empty()
 }
-extern "C" fn cs_equal(this: Id, _: Sel, other: Id) -> bool {
+extern "C-unwind" fn cs_equal(this: Id, _: Sel, other: Id) -> bool {
     this == other || is_a(other, "NSCharacterSet") && characters(this) == characters(other)
 }
-extern "C" fn cs_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cs_hash(this: Id, _: Sel) -> usize {
     characters(this).hash()
 }
-extern "C" fn cs_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn cs_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(new_character_set(characters(this)))
 }
-extern "C" fn cs_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
+extern "C-unwind" fn cs_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     objc_retain(make(class("NSMutableCharacterSet"), characters(this)))
 }
 
 fn change(this: Id, f: impl FnOnce(&Characters) -> Characters) {
     with::<Characters, _>(this, |c| *c = f(c));
 }
-extern "C" fn mcs_add(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn mcs_add(this: Id, _: Sel, s: Id) {
     let s = Characters::of_text(&string(s).unwrap_or_default());
     change(this, |c| c.union(&s));
 }
-extern "C" fn mcs_remove(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn mcs_remove(this: Id, _: Sel, s: Id) {
     let s = Characters::of_text(&string(s).unwrap_or_default());
     change(this, |c| c.subtracting(&s));
 }
-extern "C" fn mcs_add_range(this: Id, _: Sel, r: NSRange) {
+extern "C-unwind" fn mcs_add_range(this: Id, _: Sel, r: NSRange) {
     change(this, |c| c.union(&Characters::of_range(r.location, r.location.saturating_add(r.length))));
 }
-extern "C" fn mcs_remove_range(this: Id, _: Sel, r: NSRange) {
+extern "C-unwind" fn mcs_remove_range(this: Id, _: Sel, r: NSRange) {
     change(this, |c| c.subtracting(&Characters::of_range(r.location, r.location.saturating_add(r.length))));
 }
-extern "C" fn mcs_union(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn mcs_union(this: Id, _: Sel, other: Id) {
     let o = characters(other);
     change(this, |c| c.union(&o));
 }
-extern "C" fn mcs_intersect(this: Id, _: Sel, other: Id) {
+extern "C-unwind" fn mcs_intersect(this: Id, _: Sel, other: Id) {
     let o = characters(other);
     change(this, |c| c.intersection(&o));
 }
-extern "C" fn mcs_invert(this: Id, _: Sel) {
+extern "C-unwind" fn mcs_invert(this: Id, _: Sel) {
     change(this, |c| c.inverted());
 }
 
@@ -357,48 +357,48 @@ fn begin(this: Id, s: Id) -> Id {
     scan(this, |x| *x = Scan { source, text: t.encode_utf16().collect(), skip, ..Scan::default() });
     this
 }
-extern "C" fn sc_init(this: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn sc_init(this: Id, _: Sel, s: Id) -> Id {
     begin(this, s)
 }
-extern "C" fn sc_make(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn sc_make(class: Id, _: Sel, s: Id) -> Id {
     begin(make(class, Scan::default()), s)
 }
-extern "C" fn sc_make_localized(class: Id, _: Sel, s: Id) -> Id {
+extern "C-unwind" fn sc_make_localized(class: Id, _: Sel, s: Id) -> Id {
     let o = begin(make(class, Scan::default()), s);
     let locale = Held::new(send(self::class("NSLocale"), "currentLocale", &[]));
     scan(o, |x| x.locale = locale);
     o
 }
-extern "C" fn sc_string(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sc_string(this: Id, _: Sel) -> Id {
     scan(this, |s| s.source.clone()).get()
 }
-extern "C" fn sc_location(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn sc_location(this: Id, _: Sel) -> usize {
     scan(this, |s| s.at)
 }
-extern "C" fn sc_set_location(this: Id, _: Sel, at: usize) {
+extern "C-unwind" fn sc_set_location(this: Id, _: Sel, at: usize) {
     scan(this, |s| s.at = at.min(s.text.len()));
 }
-extern "C" fn sc_skipped(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sc_skipped(this: Id, _: Sel) -> Id {
     scan(this, |s| s.skip.clone()).map_or(NIL, new_character_set)
 }
-extern "C" fn sc_set_skipped(this: Id, _: Sel, set: Id) {
+extern "C-unwind" fn sc_set_skipped(this: Id, _: Sel, set: Id) {
     let set = (!set.is_null()).then(|| characters(set));
     scan(this, |s| s.skip = set);
 }
-extern "C" fn sc_case(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn sc_case(this: Id, _: Sel) -> bool {
     scan(this, |s| s.case_sensitive)
 }
-extern "C" fn sc_set_case(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn sc_set_case(this: Id, _: Sel, on: bool) {
     scan(this, |s| s.case_sensitive = on);
 }
-extern "C" fn sc_locale(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn sc_locale(this: Id, _: Sel) -> Id {
     scan(this, |s| s.locale.clone()).get()
 }
-extern "C" fn sc_set_locale(this: Id, _: Sel, l: Id) {
+extern "C-unwind" fn sc_set_locale(this: Id, _: Sel, l: Id) {
     let l = Held::new(l);
     scan(this, |s| s.locale = l);
 }
-extern "C" fn sc_at_end(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn sc_at_end(this: Id, _: Sel) -> bool {
     scan(this, |s| s.start() >= s.text.len())
 }
 /// Gives a caller what was read, if it asked for it.
@@ -408,41 +408,41 @@ fn give<T>(v: Option<T>, out: *mut T) -> bool {
 fn give_text(v: Option<String>, out: *mut Id) -> bool {
     give(v.map(|t| text(&t)), out)
 }
-extern "C" fn sc_exact(this: Id, _: Sel, what: Id, out: *mut Id) -> bool {
+extern "C-unwind" fn sc_exact(this: Id, _: Sel, what: Id, out: *mut Id) -> bool {
     let what = string(what).unwrap_or_default();
     give_text(scan(this, |s| s.exact(&what)), out)
 }
-extern "C" fn sc_up_to(this: Id, _: Sel, what: Id, out: *mut Id) -> bool {
+extern "C-unwind" fn sc_up_to(this: Id, _: Sel, what: Id, out: *mut Id) -> bool {
     let what = string(what).unwrap_or_default();
     give_text(scan(this, |s| s.up_to(&what)), out)
 }
-extern "C" fn sc_set(this: Id, _: Sel, set: Id, out: *mut Id) -> bool {
+extern "C-unwind" fn sc_set(this: Id, _: Sel, set: Id, out: *mut Id) -> bool {
     let set = characters(set);
     give_text(scan(this, |s| s.of_set(&set, true)), out)
 }
-extern "C" fn sc_up_to_set(this: Id, _: Sel, set: Id, out: *mut Id) -> bool {
+extern "C-unwind" fn sc_up_to_set(this: Id, _: Sel, set: Id, out: *mut Id) -> bool {
     let set = characters(set);
     give_text(scan(this, |s| s.of_set(&set, false)), out)
 }
-extern "C" fn sc_int(this: Id, _: Sel, out: *mut i32) -> bool {
+extern "C-unwind" fn sc_int(this: Id, _: Sel, out: *mut i32) -> bool {
     give(scan(this, Scan::integer).map(|v| v.clamp(i32::MIN as i128, i32::MAX as i128) as i32), out)
 }
-extern "C" fn sc_long(this: Id, _: Sel, out: *mut i64) -> bool {
+extern "C-unwind" fn sc_long(this: Id, _: Sel, out: *mut i64) -> bool {
     give(scan(this, Scan::integer).map(|v| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64), out)
 }
-extern "C" fn sc_unsigned(this: Id, _: Sel, out: *mut u64) -> bool {
+extern "C-unwind" fn sc_unsigned(this: Id, _: Sel, out: *mut u64) -> bool {
     give(scan(this, Scan::integer).map(|v| v.clamp(0, u64::MAX as i128) as u64), out)
 }
-extern "C" fn sc_hex(this: Id, _: Sel, out: *mut u32) -> bool {
+extern "C-unwind" fn sc_hex(this: Id, _: Sel, out: *mut u32) -> bool {
     give(scan(this, Scan::hex).map(|v| v.min(u32::MAX as u128) as u32), out)
 }
-extern "C" fn sc_hex_long(this: Id, _: Sel, out: *mut u64) -> bool {
+extern "C-unwind" fn sc_hex_long(this: Id, _: Sel, out: *mut u64) -> bool {
     give(scan(this, Scan::hex).map(|v| v.min(u64::MAX as u128) as u64), out)
 }
-extern "C" fn sc_double(this: Id, _: Sel, out: *mut f64) -> bool {
+extern "C-unwind" fn sc_double(this: Id, _: Sel, out: *mut f64) -> bool {
     give(scan(this, Scan::number).and_then(|t| t.parse().ok()), out)
 }
-extern "C" fn sc_float(this: Id, _: Sel, out: *mut f32) -> bool {
+extern "C-unwind" fn sc_float(this: Id, _: Sel, out: *mut f32) -> bool {
     give(scan(this, Scan::number).and_then(|t| t.parse().ok()), out)
 }
 

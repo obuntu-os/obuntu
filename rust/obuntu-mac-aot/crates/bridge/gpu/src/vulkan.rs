@@ -236,7 +236,7 @@ impl VulkanContext {
             let vk_get_mem = vk_fn!(lib, "vkGetPhysicalDeviceMemoryProperties", extern "C" fn(*mut c_void, *mut VkPhysicalDeviceMemoryProperties));
             let vk_create_dev = vk_fn!(lib, "vkCreateDevice", extern "C" fn(*mut c_void, *const VkDeviceCreateInfo, *const c_void, *mut *mut c_void) -> i32);
             let vk_get_queue = vk_fn!(lib, "vkGetDeviceQueue", extern "C" fn(*mut c_void, u32, u32, *mut *mut c_void));
-            let vk_get_dev_proc = vk_fn!(lib, "vkGetDeviceProcAddr", extern "C" fn(*mut c_void, *const c_char) -> *mut c_void);
+            let vk_get_dev_proc = vk_fn!(lib, "vkGetDeviceProcAddr", extern "C-unwind" fn(*mut c_void, *const c_char) -> *mut c_void);
 
             let app = VkApplicationInfo {
                 s_type: VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -306,7 +306,7 @@ impl VulkanContext {
             // extensions Metal features map to.
             const BARYCENTRIC: &std::ffi::CStr = c"VK_KHR_fragment_shader_barycentric";
             const HOST_MEMORY: &CStr = c"VK_EXT_external_memory_host";
-            let vk_enum_ext = vk_fn!(lib, "vkEnumerateDeviceExtensionProperties", extern "C" fn(*mut c_void, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32);
+            let vk_enum_ext = vk_fn!(lib, "vkEnumerateDeviceExtensionProperties", extern "C-unwind" fn(*mut c_void, *const c_char, *mut u32, *mut VkExtensionProperties) -> i32);
             let vk_get_features = vk_fn!(lib, "vkGetPhysicalDeviceFeatures2", extern "C" fn(*mut c_void, *mut VkPhysicalDeviceFeatures2));
             let mut ext_count = 0u32;
             vk_enum_ext(chosen, std::ptr::null(), &mut ext_count, std::ptr::null_mut());

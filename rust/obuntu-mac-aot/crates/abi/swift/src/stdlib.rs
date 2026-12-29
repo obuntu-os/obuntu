@@ -403,7 +403,7 @@ pub extern "C" fn swift_errorInMain(err: *mut SwiftHeapObject) {
     LAST_ERROR.with(|c| c.set(err as usize));
 }
 
-pub extern "C" fn swift_reportError(_flags: u32, _message: *const c_char) {}
+pub extern "C-unwind" fn swift_reportError(_flags: u32, _message: *const c_char) {}
 
 // --- Stdlib Runtime Utilities ---
 
@@ -943,7 +943,7 @@ impl Drop for BoxedSwiftValue {
     }
 }
 
-extern "C" fn boxed_swift_value_description(obj: *const c_void, _sel: *const std::ffi::c_char) -> *mut c_void {
+extern "C-unwind" fn boxed_swift_value_description(obj: *const c_void, _sel: *const std::ffi::c_char) -> *mut c_void {
     if let Some(b) = unsafe { obuntu_abi_foundation::payload::payload_ref::<BoxedSwiftValue>(obj) } {
         let desc = swift_stdlib_getDescription(b.data as *const c_void, b.meta);
         return nsstring_from_str(&desc.to_utf8_string());
@@ -951,11 +951,11 @@ extern "C" fn boxed_swift_value_description(obj: *const c_void, _sel: *const std
     nsstring_from_str("_SwiftValue")
 }
 
-extern "C" fn boxed_swift_value_copy(obj: *mut c_void, _sel: *const std::ffi::c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn boxed_swift_value_copy(obj: *mut c_void, _sel: *const std::ffi::c_char, _zone: *mut c_void) -> *mut c_void {
     objc_retain(obj)
 }
 
-extern "C" fn boxed_swift_value_is_equal(obj: *const c_void, _sel: *const std::ffi::c_char, other: *const c_void) -> usize {
+extern "C-unwind" fn boxed_swift_value_is_equal(obj: *const c_void, _sel: *const std::ffi::c_char, other: *const c_void) -> usize {
     if obj == other {
         return 1;
     }

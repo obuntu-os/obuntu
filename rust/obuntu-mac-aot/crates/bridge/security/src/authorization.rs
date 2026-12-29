@@ -230,7 +230,7 @@ pub extern "C" fn authorization_right_get(name: *const c_char, out: *mut CFRef) 
     }
 }
 
-pub extern "C" fn authorization_right_set(
+pub extern "C-unwind" fn authorization_right_set(
     reference: *const c_void,
     name: *const c_char,
     value: CFRef,
@@ -251,7 +251,7 @@ pub extern "C" fn authorization_right_set(
     if saved { status::SUCCESS } else { INTERNAL }
 }
 
-pub extern "C" fn authorization_right_remove(reference: *const c_void, name: *const c_char) -> i32 {
+pub extern "C-unwind" fn authorization_right_remove(reference: *const c_void, name: *const c_char) -> i32 {
     if !is_session(reference) {
         return INVALID_REFERENCE;
     }

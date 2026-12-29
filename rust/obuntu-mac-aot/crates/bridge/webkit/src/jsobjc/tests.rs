@@ -104,40 +104,40 @@ static POINTS: Mutex<()> = Mutex::new(());
 static POINTS_ALIVE: AtomicUsize = AtomicUsize::new(0);
 const POINT_LABEL: &str = "label";
 
-extern "C" fn point_init(this: Id, _: Sel, name: Id, value: f64) -> Id {
+extern "C-unwind" fn point_init(this: Id, _: Sel, name: Id, value: f64) -> Id {
     POINTS_ALIVE.fetch_add(1, Ordering::SeqCst);
     use obuntu_abi_foundation::props::{store, Kind};
     store(this, POINT_LABEL, Kind::Copy, name as u64);
     store(this, "value", Kind::Real, value.to_bits());
     this
 }
-extern "C" fn point_dealloc(_: Id, _: Sel) {
+extern "C-unwind" fn point_dealloc(_: Id, _: Sel) {
     POINTS_ALIVE.fetch_sub(1, Ordering::SeqCst);
 }
-extern "C" fn point_label(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn point_label(this: Id, _: Sel) -> Id {
     obuntu_abi_foundation::props::load(this, POINT_LABEL) as Id
 }
-extern "C" fn point_set_label(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn point_set_label(this: Id, _: Sel, v: Id) {
     obuntu_abi_foundation::props::store(this, POINT_LABEL, obuntu_abi_foundation::props::Kind::Copy, v as u64);
 }
-extern "C" fn point_scaled(this: Id, _: Sel, by: f64, offset: f32) -> f64 {
+extern "C-unwind" fn point_scaled(this: Id, _: Sel, by: f64, offset: f32) -> f64 {
     f64::from_bits(obuntu_abi_foundation::props::load(this, "value")) * by + offset as f64
 }
-extern "C" fn point_corner(_: Id, _: Sel, p: NSPoint) -> NSPoint {
+extern "C-unwind" fn point_corner(_: Id, _: Sel, p: NSPoint) -> NSPoint {
     NSPoint { x: p.x + 1.0, y: p.y * 2.0 }
 }
-extern "C" fn point_version(_: Id, _: Sel) -> i32 {
+extern "C-unwind" fn point_version(_: Id, _: Sel) -> i32 {
     -3
 }
-extern "C" fn point_secret(_: Id, _: Sel) -> i32 {
+extern "C-unwind" fn point_secret(_: Id, _: Sel) -> i32 {
     1
 }
-extern "C" fn point_fail(_: Id, _: Sel) {
+extern "C-unwind" fn point_fail(_: Id, _: Sel) {
     let x = send(cls("JSContext"), "currentContext", &[]);
     let e = send(cls("JSValue"), "valueWithNewErrorFromMessage:inContext:", &[ns("native failure") as usize, x as usize]);
     send(x, "setException:", &[e as usize]);
 }
-extern "C" fn point_takes_string(_: Id, _: Sel, s: Id, value: Id) -> Id {
+extern "C-unwind" fn point_takes_string(_: Id, _: Sel, s: Id, value: Id) -> Id {
     ns(&format!("{}/{}", text(s), text(send(value, "toString", &[]))))
 }
 
@@ -232,7 +232,7 @@ fn typed_accessors_and_predicates() {
         assert!(send_bool(v("[]"), "isInstanceOf:", &[v("Array") as usize]));
         // `double` arguments and results, as compiled code passes them
         let made = objc_msgSend_abi(cls("JSValue"), intern_sel("valueWithDouble:inContext:"), x as usize, 0, 0, 0, 0, 0, 0, 0, 2.5, 0.0, 0.0, 0.0);
-        let to_double: extern "C" fn(Id, Sel) -> f64 = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(get_class("JSValue"), intern_sel("toDouble"))) };
+        let to_double: extern "C-unwind" fn(Id, Sel) -> f64 = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(get_class("JSValue"), intern_sel("toDouble"))) };
         assert_eq!(to_double(made, intern_sel("toDouble")), 2.5);
     });
 }

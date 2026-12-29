@@ -149,14 +149,14 @@ pub fn nsmutabledict_from_pairs(pairs: Vec<(*mut c_void, *mut c_void)>) -> *mut 
     alloc_with_payload(ns_mdict_class(), DictPayload(Mutex::new(entries.into())))
 }
 
-extern "C" fn arr_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, ArrayPayload::default())
 }
-extern "C" fn arr_cls_with_obj(cls: *const ObjcClass, _sel: *const c_char, obj: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn arr_cls_with_obj(cls: *const ObjcClass, _sel: *const c_char, obj: *mut c_void) -> *mut c_void {
     let v = if obj.is_null() { Vec::new() } else { vec![objc_retain(obj) as usize] };
     alloc_with_payload(cls, ArrayPayload(Mutex::new(v.into())))
 }
-extern "C" fn arr_cls_with_objs_count(cls: *const ObjcClass, _sel: *const c_char, objs: *const *mut c_void, count: usize) -> *mut c_void {
+extern "C-unwind" fn arr_cls_with_objs_count(cls: *const ObjcClass, _sel: *const c_char, objs: *const *mut c_void, count: usize) -> *mut c_void {
     let mut v = Vec::with_capacity(count);
     if !objs.is_null() {
         for i in 0..count {
@@ -166,7 +166,7 @@ extern "C" fn arr_cls_with_objs_count(cls: *const ObjcClass, _sel: *const c_char
     }
     alloc_with_payload(cls, ArrayPayload(Mutex::new(v.into())))
 }
-extern "C" fn arr_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let v: Vec<usize> = nsarray_to_vec(other)
         .unwrap_or_default()
         .into_iter()
@@ -175,21 +175,21 @@ extern "C" fn arr_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, oth
     alloc_with_payload(cls, ArrayPayload(Mutex::new(v.into())))
 }
 #[allow(clippy::too_many_arguments)]
-extern "C" fn arr_adding_object(obj: *const c_void, _sel: *const c_char, item: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn arr_adding_object(obj: *const c_void, _sel: *const c_char, item: *mut c_void) -> *mut c_void {
     let mut items = nsarray_to_vec(obj).unwrap_or_default();
     if !item.is_null() {
         items.push(item);
     }
     nsarray_from_vec(items)
 }
-extern "C" fn arr_adding_objects_from_array(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_adding_objects_from_array(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let mut items = nsarray_to_vec(obj).unwrap_or_default();
     if let Some(more) = nsarray_to_vec(other) {
         items.extend(more);
     }
     nsarray_from_vec(items)
 }
-extern "C" fn arr_enumerate_block(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn arr_enumerate_block(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
     if (block as usize) < 0x1000 {
         return;
     }
@@ -207,11 +207,11 @@ extern "C" fn arr_enumerate_block(obj: *const c_void, _sel: *const c_char, block
         }
     }
 }
-extern "C" fn arr_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = unsafe { payload_init_if_null::<ArrayPayload>(obj) };
     obj
 }
-extern "C" fn arr_count(obj: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn arr_count(obj: *const c_void, _sel: *const c_char) -> usize {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         return a.0.lock().unwrap().len();
     }
@@ -220,7 +220,7 @@ extern "C" fn arr_count(obj: *const c_void, _sel: *const c_char) -> usize {
     }
     obuntu_abi_darwin::cf::cf_array_get_count(obj).max(0) as usize
 }
-extern "C" fn arr_object_at(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
+extern "C-unwind" fn arr_object_at(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         return a.0.lock().unwrap().get(idx).copied().unwrap_or(0) as *mut c_void;
     }
@@ -229,14 +229,14 @@ extern "C" fn arr_object_at(obj: *const c_void, _sel: *const c_char, idx: usize)
     }
     obuntu_abi_darwin::cf::cf_array_get_value_at_index(obj, idx as isize) as *mut c_void
 }
-extern "C" fn arr_first(obj: *const c_void, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_first(obj: *const c_void, sel: *const c_char) -> *mut c_void {
     if arr_count(obj, sel) == 0 { std::ptr::null_mut() } else { arr_object_at(obj, sel, 0) }
 }
-extern "C" fn arr_last(obj: *const c_void, sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_last(obj: *const c_void, sel: *const c_char) -> *mut c_void {
     let n = arr_count(obj, sel);
     if n == 0 { std::ptr::null_mut() } else { arr_object_at(obj, sel, n - 1) }
 }
-extern "C" fn arr_contains(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> bool {
+extern "C-unwind" fn arr_contains(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> bool {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         let items: Vec<usize> = a.0.lock().unwrap().clone();
         return items.into_iter().any(|p| objc_objects_equal(p as *mut c_void, target));
@@ -246,7 +246,7 @@ extern "C" fn arr_contains(obj: *const c_void, _sel: *const c_char, target: *mut
     }
     false
 }
-extern "C" fn arr_index_of(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> usize {
+extern "C-unwind" fn arr_index_of(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> usize {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         let items: Vec<usize> = a.0.lock().unwrap().clone();
         return items.into_iter().position(|p| objc_objects_equal(p as *mut c_void, target)).unwrap_or(usize::MAX);
@@ -256,16 +256,16 @@ extern "C" fn arr_index_of(obj: *const c_void, _sel: *const c_char, target: *mut
     }
     usize::MAX
 }
-extern "C" fn arr_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn arr_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsmutablearray_from_vec(nsarray_to_vec(obj).unwrap_or_default())
 }
-extern "C" fn arr_add(obj: *mut c_void, _sel: *const c_char, item: *mut c_void) {
+extern "C-unwind" fn arr_add(obj: *mut c_void, _sel: *const c_char, item: *mut c_void) {
     if item.is_null() { return; }
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         a.0.lock().unwrap().push(objc_retain(item) as usize);
     }
 }
-extern "C" fn arr_insert_at(obj: *mut c_void, _sel: *const c_char, item: *mut c_void, idx: usize) {
+extern "C-unwind" fn arr_insert_at(obj: *mut c_void, _sel: *const c_char, item: *mut c_void, idx: usize) {
     if item.is_null() { return; }
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         let mut g = a.0.lock().unwrap();
@@ -273,7 +273,7 @@ extern "C" fn arr_insert_at(obj: *mut c_void, _sel: *const c_char, item: *mut c_
         g.insert(pos, objc_retain(item) as usize);
     }
 }
-extern "C" fn arr_remove_at(obj: *mut c_void, _sel: *const c_char, idx: usize) {
+extern "C-unwind" fn arr_remove_at(obj: *mut c_void, _sel: *const c_char, idx: usize) {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         let removed = {
             let mut g = a.0.lock().unwrap();
@@ -282,12 +282,12 @@ extern "C" fn arr_remove_at(obj: *mut c_void, _sel: *const c_char, idx: usize) {
         if let Some(p) = removed { objc_release(p as *mut c_void); }
     }
 }
-extern "C" fn arr_remove_last(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn arr_remove_last(obj: *mut c_void, _sel: *const c_char) {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         if let Some(p) = a.0.lock().unwrap().pop() { objc_release(p as *mut c_void); }
     }
 }
-extern "C" fn arr_remove_all(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn arr_remove_all(obj: *mut c_void, _sel: *const c_char) {
     if let Some(a) = unsafe { payload_ref::<ArrayPayload>(obj) } {
         let old: Vec<usize> = a.0.lock().unwrap().drain(..).collect();
         for p in old { objc_release(p as *mut c_void); }
@@ -316,10 +316,10 @@ pub fn nsdict_from_pairs(pairs: Vec<(*mut c_void, *mut c_void)>) -> *mut c_void 
     alloc_with_payload(ns_dict_class(), DictPayload(Mutex::new(entries.into())))
 }
 
-extern "C" fn dict_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, DictPayload::default())
 }
-extern "C" fn dict_cls_with_obj_key(cls: *const ObjcClass, _sel: *const c_char, val: *mut c_void, key: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn dict_cls_with_obj_key(cls: *const ObjcClass, _sel: *const c_char, val: *mut c_void, key: *mut c_void) -> *mut c_void {
     let v = if val.is_null() || key.is_null() {
         Vec::new()
     } else {
@@ -327,7 +327,7 @@ extern "C" fn dict_cls_with_obj_key(cls: *const ObjcClass, _sel: *const c_char, 
     };
     alloc_with_payload(cls, DictPayload(Mutex::new(v.into())))
 }
-extern "C" fn dict_cls_with_objs_keys_count(
+extern "C-unwind" fn dict_cls_with_objs_keys_count(
     cls: *const ObjcClass,
     _sel: *const c_char,
     vals: *const *mut c_void,
@@ -394,7 +394,7 @@ pub fn nsdict_to_pairs(obj: *const c_void) -> Option<Vec<(*mut c_void, *mut c_vo
 }
 
 /// `initWithObjects:forKeys:count:`. A nil object or key is an error in the caller, as it is there.
-extern "C" fn dict_init_with_objects(obj: *mut c_void, _sel: *const c_char, vals: *const *mut c_void, keys: *const *mut c_void, count: usize) -> *mut c_void {
+extern "C-unwind" fn dict_init_with_objects(obj: *mut c_void, _sel: *const c_char, vals: *const *mut c_void, keys: *const *mut c_void, count: usize) -> *mut c_void {
     let made = dict_cls_with_objs_keys_count(crate::payload::get_class("NSDictionary"), std::ptr::null(), vals, keys, count);
     // SAFETY: a dictionary just made, and the one being set up.
     let entries = unsafe { payload_ref::<DictPayload>(made) }.map(|d| std::mem::take(&mut *d.0.lock().unwrap())).unwrap_or_default();
@@ -407,17 +407,17 @@ extern "C" fn dict_init_with_objects(obj: *mut c_void, _sel: *const c_char, vals
         None => std::ptr::null_mut(),
     }
 }
-extern "C" fn dict_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = unsafe { payload_init_if_null::<DictPayload>(obj) };
     obj
 }
-extern "C" fn dict_count(obj: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn dict_count(obj: *const c_void, _sel: *const c_char) -> usize {
     if let Some(d) = unsafe { payload_ref::<DictPayload>(obj) } {
         return d.0.lock().unwrap().len();
     }
     static_const_dict_slices(obj).map(|(k, _)| k.len()).unwrap_or(0)
 }
-extern "C" fn dict_object_for_key(obj: *const c_void, _sel: *const c_char, key: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn dict_object_for_key(obj: *const c_void, _sel: *const c_char, key: *mut c_void) -> *mut c_void {
     if let Some(d) = unsafe { payload_ref::<DictPayload>(obj) } {
         return crate::entries::find(&d.0, key).map_or(std::ptr::null_mut(), |(_, (_, v))| v as *mut c_void);
     }
@@ -430,22 +430,22 @@ extern "C" fn dict_object_for_key(obj: *const c_void, _sel: *const c_char, key: 
     }
     std::ptr::null_mut()
 }
-extern "C" fn dict_all_keys(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_all_keys(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let keys: Vec<*mut c_void> = nsdict_to_pairs(obj)
         .map(|pairs| pairs.into_iter().map(|(k, _)| k).collect())
         .unwrap_or_default();
     nsarray_from_vec(keys)
 }
-extern "C" fn dict_all_values(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_all_values(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let vals: Vec<*mut c_void> = nsdict_to_pairs(obj)
         .map(|pairs| pairs.into_iter().map(|(_, v)| v).collect())
         .unwrap_or_default();
     nsarray_from_vec(vals)
 }
-extern "C" fn dict_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn dict_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsmutabledict_from_pairs(nsdict_to_pairs(obj).unwrap_or_default())
 }
-extern "C" fn dict_set_obj_for_key(obj: *mut c_void, _sel: *const c_char, val: *mut c_void, key: *mut c_void) {
+extern "C-unwind" fn dict_set_obj_for_key(obj: *mut c_void, _sel: *const c_char, val: *mut c_void, key: *mut c_void) {
     if key.is_null() { return; }
     if val.is_null() { dict_remove_key(obj, _sel, key); return; }
     let Some(d) = (unsafe { payload_ref::<DictPayload>(obj) }) else { return };
@@ -464,7 +464,7 @@ extern "C" fn dict_set_obj_for_key(obj: *mut c_void, _sel: *const c_char, val: *
 fn ns_mutable_string() -> *const ObjcClass {
     crate::strings::ns_mutable_string_class()
 }
-extern "C" fn dict_remove_key(obj: *mut c_void, _sel: *const c_char, key: *mut c_void) {
+extern "C-unwind" fn dict_remove_key(obj: *mut c_void, _sel: *const c_char, key: *mut c_void) {
     let Some(d) = (unsafe { payload_ref::<DictPayload>(obj) }) else { return };
     if let Some((at, was)) = crate::entries::find(&d.0, key) {
         if crate::entries::remove(&d.0, at, was) {
@@ -473,19 +473,19 @@ extern "C" fn dict_remove_key(obj: *mut c_void, _sel: *const c_char, key: *mut c
         }
     }
 }
-extern "C" fn dict_remove_all(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn dict_remove_all(obj: *mut c_void, _sel: *const c_char) {
     if let Some(d) = unsafe { payload_ref::<DictPayload>(obj) } {
         let old: Vec<(usize, usize)> = d.0.lock().unwrap().drain(..).collect();
         for (k, v) in old { objc_release(k as *mut c_void); objc_release(v as *mut c_void); }
     }
 }
-extern "C" fn dict_add_entries_from_dict(obj: *mut c_void, sel: *const c_char, other: *const c_void) {
+extern "C-unwind" fn dict_add_entries_from_dict(obj: *mut c_void, sel: *const c_char, other: *const c_void) {
     let Some(pairs) = nsdict_to_pairs(other) else { return };
     for (k, v) in pairs {
         dict_set_obj_for_key(obj, sel, v, k);
     }
 }
-extern "C" fn dict_enumerate_keys_and_objects(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn dict_enumerate_keys_and_objects(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
     if (block as usize) < 0x1000 {
         return;
     }
@@ -503,7 +503,7 @@ extern "C" fn dict_enumerate_keys_and_objects(obj: *const c_void, _sel: *const c
         }
     }
 }
-extern "C" fn dict_enumerate_keys_and_objects_opts(
+extern "C-unwind" fn dict_enumerate_keys_and_objects_opts(
     obj: *const c_void,
     sel: *const c_char,
     _opts: usize,
@@ -525,15 +525,15 @@ pub(crate) fn dedup_retained_items(raw_items: &[*mut c_void]) -> Vec<usize> {
     std::mem::take(&mut *all)
 }
 
-extern "C" fn set_cls_with_obj(cls: *const ObjcClass, _sel: *const c_char, item: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn set_cls_with_obj(cls: *const ObjcClass, _sel: *const c_char, item: *mut c_void) -> *mut c_void {
     let v = if (item as usize) < 0x1000 { Vec::new() } else { vec![objc_retain(item) as usize] };
     alloc_with_payload(cls, ArrayPayload(Mutex::new(v.into())))
 }
-extern "C" fn set_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, arr: *const c_void) -> *mut c_void {
+extern "C-unwind" fn set_cls_with_array(cls: *const ObjcClass, _sel: *const c_char, arr: *const c_void) -> *mut c_void {
     let items = nsarray_to_vec(arr).unwrap_or_default();
     alloc_with_payload(cls, ArrayPayload(Mutex::new(dedup_retained_items(&items).into())))
 }
-extern "C" fn set_cls_with_objs_count(
+extern "C-unwind" fn set_cls_with_objs_count(
     cls: *const ObjcClass,
     _sel: *const c_char,
     objs: *const *mut c_void,
@@ -551,7 +551,7 @@ extern "C" fn set_cls_with_objs_count(
     alloc_with_payload(cls, ArrayPayload(Mutex::new(dedup_retained_items(&items).into())))
 }
 #[allow(clippy::too_many_arguments)]
-extern "C" fn set_init_with_array(obj: *mut c_void, _sel: *const c_char, arr: *const c_void) -> *mut c_void {
+extern "C-unwind" fn set_init_with_array(obj: *mut c_void, _sel: *const c_char, arr: *const c_void) -> *mut c_void {
     let items = nsarray_to_vec(arr).unwrap_or_default();
     let deduped = dedup_retained_items(&items);
     if let Some(a) = unsafe { payload_init_if_null::<ArrayPayload>(obj) } {
@@ -563,7 +563,7 @@ extern "C" fn set_init_with_array(obj: *mut c_void, _sel: *const c_char, arr: *c
         std::ptr::null_mut()
     }
 }
-extern "C" fn set_enumerate_block(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
+extern "C-unwind" fn set_enumerate_block(obj: *const c_void, _sel: *const c_char, block: *mut c_void) {
     if (block as usize) < 0x1000 {
         return;
     }
@@ -583,37 +583,37 @@ extern "C" fn set_enumerate_block(obj: *const c_void, _sel: *const c_char, block
         }
     }
 }
-extern "C" fn set_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn set_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let items = members(obj).unwrap_or_default();
     alloc_with_payload(*NS_SET_CLS.get().unwrap() as *const ObjcClass, ArrayPayload(Mutex::new(dedup_retained_items(&items).into())))
 }
-extern "C" fn set_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn set_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let items: Vec<*mut c_void> = unsafe { payload_ref::<ArrayPayload>(obj) }
         .map(|a| a.0.lock().unwrap().iter().map(|&p| p as *mut c_void).collect())
         .unwrap_or_default();
     alloc_with_payload(*NS_MSET_CLS.get().unwrap() as *const ObjcClass, ArrayPayload(Mutex::new(dedup_retained_items(&items).into())))
 }
 
-extern "C" fn set_add(obj: *mut c_void, _sel: *const c_char, item: *mut c_void) {
+extern "C-unwind" fn set_add(obj: *mut c_void, _sel: *const c_char, item: *mut c_void) {
     let Some(a) = (unsafe { payload_ref::<ArrayPayload>(obj) }).filter(|_| !item.is_null()) else { return };
     if crate::entries::find(&a.0, item).is_none() {
         crate::entries::push(&a.0, objc_retain(item) as usize);
     }
 }
-extern "C" fn set_contains(obj: *const c_void, _sel: *const c_char, item: *mut c_void) -> bool {
+extern "C-unwind" fn set_contains(obj: *const c_void, _sel: *const c_char, item: *mut c_void) -> bool {
     unsafe { payload_ref::<ArrayPayload>(obj) }.is_some_and(|a| crate::entries::find(&a.0, item).is_some())
 }
-extern "C" fn set_member(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn set_member(obj: *const c_void, _sel: *const c_char, target: *mut c_void) -> *mut c_void {
     let Some(a) = (unsafe { payload_ref::<ArrayPayload>(obj) }) else { return std::ptr::null_mut() };
     crate::entries::find(&a.0, target).map_or(0, |f| f.1) as *mut c_void
 }
-extern "C" fn set_all_objects(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn set_all_objects(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let items: Vec<*mut c_void> = unsafe { payload_ref::<ArrayPayload>(obj) }
         .map(|a| a.0.lock().unwrap().iter().map(|&p| p as *mut c_void).collect())
         .unwrap_or_default();
     nsarray_from_vec(items)
 }
-extern "C" fn set_remove(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
+extern "C-unwind" fn set_remove(obj: *mut c_void, _sel: *const c_char, target: *mut c_void) {
     let Some(a) = (unsafe { payload_ref::<ArrayPayload>(obj) }) else { return };
     if let Some((at, was)) = crate::entries::find(&a.0, target) {
         if crate::entries::remove(&a.0, at, was) {
@@ -656,7 +656,7 @@ fn fast_enumerate_items(
     count
 }
 
-extern "C" fn arr_fast_enum(
+extern "C-unwind" fn arr_fast_enum(
     obj: *const c_void,
     _sel: *const c_char,
     state: *mut NSFastEnumerationState,
@@ -673,7 +673,7 @@ extern "C" fn arr_fast_enum(
     fast_enumerate_items(&items, state, stackbuf, len)
 }
 
-extern "C" fn dict_fast_enum(
+extern "C-unwind" fn dict_fast_enum(
     obj: *const c_void,
     _sel: *const c_char,
     state: *mut NSFastEnumerationState,
@@ -808,12 +808,12 @@ fn read_plist_array_items(path: &str, err_out: *mut *mut c_void) -> Option<Vec<u
     }
 }
 
-extern "C" fn arr_cls_with_file(cls: *const ObjcClass, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_cls_with_file(cls: *const ObjcClass, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
     let Some(path) = nsstring_to_string(path_obj) else { return std::ptr::null_mut() };
     let Some(items) = read_plist_array_items(&path, std::ptr::null_mut()) else { return std::ptr::null_mut() };
     alloc_with_payload(cls, ArrayPayload(Mutex::new(items.into())))
 }
-extern "C" fn arr_cls_with_url_err(
+extern "C-unwind" fn arr_cls_with_url_err(
     cls: *const ObjcClass,
     _sel: *const c_char,
     url: *const c_void,
@@ -823,10 +823,10 @@ extern "C" fn arr_cls_with_url_err(
     let Some(items) = read_plist_array_items(&path, err_out) else { return std::ptr::null_mut() };
     alloc_with_payload(cls, ArrayPayload(Mutex::new(items.into())))
 }
-extern "C" fn arr_cls_with_url(cls: *const ObjcClass, sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_cls_with_url(cls: *const ObjcClass, sel: *const c_char, url: *const c_void) -> *mut c_void {
     arr_cls_with_url_err(cls, sel, url, std::ptr::null_mut())
 }
-extern "C" fn arr_init_with_file(obj: *mut c_void, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_init_with_file(obj: *mut c_void, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
     let Some(path) = nsstring_to_string(path_obj) else { return std::ptr::null_mut() };
     let Some(items) = read_plist_array_items(&path, std::ptr::null_mut()) else { return std::ptr::null_mut() };
     if let Some(a) = unsafe { payload_init_if_null::<ArrayPayload>(obj) } {
@@ -838,7 +838,7 @@ extern "C" fn arr_init_with_file(obj: *mut c_void, _sel: *const c_char, path_obj
         std::ptr::null_mut()
     }
 }
-extern "C" fn arr_init_with_url_err(
+extern "C-unwind" fn arr_init_with_url_err(
     obj: *mut c_void,
     _sel: *const c_char,
     url: *const c_void,
@@ -855,16 +855,16 @@ extern "C" fn arr_init_with_url_err(
         std::ptr::null_mut()
     }
 }
-extern "C" fn arr_init_with_url(obj: *mut c_void, sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn arr_init_with_url(obj: *mut c_void, sel: *const c_char, url: *const c_void) -> *mut c_void {
     arr_init_with_url_err(obj, sel, url, std::ptr::null_mut())
 }
 
-extern "C" fn dict_cls_with_file(cls: *const ObjcClass, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_cls_with_file(cls: *const ObjcClass, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
     let Some(path) = nsstring_to_string(path_obj) else { return std::ptr::null_mut() };
     let Some(entries) = read_plist_dict_entries(&path, std::ptr::null_mut()) else { return std::ptr::null_mut() };
     alloc_with_payload(cls, DictPayload(Mutex::new(entries.into())))
 }
-extern "C" fn dict_cls_with_url_err(
+extern "C-unwind" fn dict_cls_with_url_err(
     cls: *const ObjcClass,
     _sel: *const c_char,
     url: *const c_void,
@@ -874,10 +874,10 @@ extern "C" fn dict_cls_with_url_err(
     let Some(entries) = read_plist_dict_entries(&path, err_out) else { return std::ptr::null_mut() };
     alloc_with_payload(cls, DictPayload(Mutex::new(entries.into())))
 }
-extern "C" fn dict_cls_with_url(cls: *const ObjcClass, sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_cls_with_url(cls: *const ObjcClass, sel: *const c_char, url: *const c_void) -> *mut c_void {
     dict_cls_with_url_err(cls, sel, url, std::ptr::null_mut())
 }
-extern "C" fn dict_init_with_file(obj: *mut c_void, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_init_with_file(obj: *mut c_void, _sel: *const c_char, path_obj: *const c_void) -> *mut c_void {
     let Some(path) = nsstring_to_string(path_obj) else { return std::ptr::null_mut() };
     let Some(entries) = read_plist_dict_entries(&path, std::ptr::null_mut()) else { return std::ptr::null_mut() };
     if let Some(d) = unsafe { payload_init_if_null::<DictPayload>(obj) } {
@@ -889,7 +889,7 @@ extern "C" fn dict_init_with_file(obj: *mut c_void, _sel: *const c_char, path_ob
         std::ptr::null_mut()
     }
 }
-extern "C" fn dict_init_with_url_err(
+extern "C-unwind" fn dict_init_with_url_err(
     obj: *mut c_void,
     _sel: *const c_char,
     url: *const c_void,
@@ -906,12 +906,12 @@ extern "C" fn dict_init_with_url_err(
         std::ptr::null_mut()
     }
 }
-extern "C" fn dict_init_with_url(obj: *mut c_void, sel: *const c_char, url: *const c_void) -> *mut c_void {
+extern "C-unwind" fn dict_init_with_url(obj: *mut c_void, sel: *const c_char, url: *const c_void) -> *mut c_void {
     dict_init_with_url_err(obj, sel, url, std::ptr::null_mut())
 }
 
 /// A dictionary that is observed tells of what is put in it.
-extern "C" fn told_set(obj: *mut c_void, sel: *const c_char, val: *mut c_void, key: *mut c_void) {
+extern "C-unwind" fn told_set(obj: *mut c_void, sel: *const c_char, val: *mut c_void, key: *mut c_void) {
     match crate::kvc::watched_key(obj, key) {
         Some(k) => {
             crate::kvc::changes(obj, &k);
@@ -923,7 +923,7 @@ extern "C" fn told_set(obj: *mut c_void, sel: *const c_char, val: *mut c_void, k
         }
     }
 }
-extern "C" fn told_remove(obj: *mut c_void, sel: *const c_char, key: *mut c_void) {
+extern "C-unwind" fn told_remove(obj: *mut c_void, sel: *const c_char, key: *mut c_void) {
     match crate::kvc::watched_key(obj, key) {
         Some(k) => {
             crate::kvc::changes(obj, &k);

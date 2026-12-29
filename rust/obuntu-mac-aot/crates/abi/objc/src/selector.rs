@@ -57,7 +57,7 @@ pub extern "C" fn sel_getName(sel: *const c_char) -> *const c_char {
     }
 }
 
-pub extern "C" fn sel_isEqual(lhs: *const c_char, rhs: *const c_char) -> bool {
+pub extern "C-unwind" fn sel_isEqual(lhs: *const c_char, rhs: *const c_char) -> bool {
     if lhs == rhs {
         return true;
     }

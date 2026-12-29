@@ -159,7 +159,7 @@ pub unsafe extern "C" fn JSStringGetUTF8CString(s: *mut JsStr, buf: *mut c_char,
 pub unsafe extern "C" fn JSStringIsEqual(a: *mut JsStr, b: *mut JsStr) -> Bool {
     (unsafe { jstr(a) == jstr(b) }) as Bool
 }
-pub unsafe extern "C" fn JSStringIsEqualToUTF8CString(a: *mut JsStr, p: *const c_char) -> Bool {
+pub unsafe extern "C-unwind" fn JSStringIsEqualToUTF8CString(a: *mut JsStr, p: *const c_char) -> Bool {
     if p.is_null() {
         return 0;
     }

@@ -241,10 +241,10 @@ extern "C-unwind" fn cancel_all(q: Id, s: Sel) {
 extern "C-unwind" fn operations(q: Id, _: Sel) -> Id {
     array(queue(q).map_or(Vec::new(), |at| state(at).items.iter().map(|i| i.op.get()).collect()))
 }
-extern "C" fn count(q: Id, _: Sel) -> usize {
+extern "C-unwind" fn count(q: Id, _: Sel) -> usize {
     queue(q).map_or(0, |at| state(at).items.len())
 }
-extern "C" fn most(q: Id, _: Sel) -> isize {
+extern "C-unwind" fn most(q: Id, _: Sel) -> isize {
     queue(q).map_or(AS_MANY_AS_GOOD, |at| state(at).most)
 }
 extern "C-unwind" fn set_most(q: Id, _: Sel, n: isize) {
@@ -253,7 +253,7 @@ extern "C-unwind" fn set_most(q: Id, _: Sel, n: isize) {
         pump(q, at);
     }
 }
-extern "C" fn suspended(q: Id, _: Sel) -> bool {
+extern "C-unwind" fn suspended(q: Id, _: Sel) -> bool {
     queue(q).is_some_and(|at| state(at).suspended)
 }
 extern "C-unwind" fn set_suspended(q: Id, _: Sel, on: bool) {
@@ -262,10 +262,10 @@ extern "C-unwind" fn set_suspended(q: Id, _: Sel, on: bool) {
         pump(q, at);
     }
 }
-extern "C" fn quality_of(q: Id, _: Sel) -> isize {
+extern "C-unwind" fn quality_of(q: Id, _: Sel) -> isize {
     queue(q).map_or(-1, |at| state(at).quality)
 }
-extern "C" fn set_quality(q: Id, _: Sel, n: isize) {
+extern "C-unwind" fn set_quality(q: Id, _: Sel, n: isize) {
     if let Some(at) = queue(q) {
         state(at).quality = n;
     }
@@ -279,10 +279,10 @@ extern "C-unwind" fn set_name(q: Id, _: Sel, n: Id) {
         state(at).name = string(n);
     }
 }
-extern "C" fn underlying(q: Id, _: Sel) -> *mut c_void {
+extern "C-unwind" fn underlying(q: Id, _: Sel) -> *mut c_void {
     queue(q).map_or(NIL, |at| if at.main { dispatch_get_main_queue() } else { state(at).underlying as *mut c_void })
 }
-extern "C" fn set_underlying(q: Id, _: Sel, to: *mut c_void) {
+extern "C-unwind" fn set_underlying(q: Id, _: Sel, to: *mut c_void) {
     let Some(at) = queue(q) else { return };
     if !to.is_null() {
         dispatch_retain(to);
@@ -292,11 +292,11 @@ extern "C" fn set_underlying(q: Id, _: Sel, to: *mut c_void) {
         dispatch_release(old as *mut c_void);
     }
 }
-extern "C" fn queue_init(q: Id, _: Sel) -> Id {
+extern "C-unwind" fn queue_init(q: Id, _: Sel) -> Id {
     let _ = queue(q);
     q
 }
-extern "C" fn main_queue(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn main_queue(_: Id, _: Sel) -> Id {
     static MAIN: OnceLock<usize> = OnceLock::new();
     *MAIN.get_or_init(|| {
         let mut q = Queue::default();
@@ -308,7 +308,7 @@ extern "C" fn main_queue(_: Id, _: Sel) -> Id {
         pin_immortal(alloc_with_payload(get_class("NSOperationQueue"), q)) as usize
     }) as Id
 }
-extern "C" fn current_queue(c: Id, s: Sel) -> Id {
+extern "C-unwind" fn current_queue(c: Id, s: Sel) -> Id {
     match CURRENT.with(|c| c.get()) {
         0 if obuntu_abi_darwin::runloop::is_main_thread() => main_queue(c, s),
         q => q as Id,

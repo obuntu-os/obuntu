@@ -332,11 +332,11 @@ fn asked_for(obj: *const c_void, string: *const ObjcClass) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-extern "C" fn str_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {
     alloc_with_payload(cls, StringPayload::new(String::new()))
 }
 
-extern "C" fn str_cls_with_utf8(cls: *const ObjcClass, _sel: *const c_char, cstr: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_cls_with_utf8(cls: *const ObjcClass, _sel: *const c_char, cstr: *const c_char) -> *mut c_void {
     let s = if cstr.is_null() {
         String::new()
     } else {
@@ -345,24 +345,24 @@ extern "C" fn str_cls_with_utf8(cls: *const ObjcClass, _sel: *const c_char, cstr
     alloc_with_payload(cls, StringPayload::new(s))
 }
 
-extern "C" fn str_cls_with_string(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_cls_with_string(cls: *const ObjcClass, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let s = nsstring_to_string(other).unwrap_or_default();
     alloc_with_payload(cls, StringPayload::new(s))
 }
 
-extern "C" fn str_cls_with_capacity(cls: *const ObjcClass, _sel: *const c_char, cap: usize) -> *mut c_void {
+extern "C-unwind" fn str_cls_with_capacity(cls: *const ObjcClass, _sel: *const c_char, cap: usize) -> *mut c_void {
     alloc_with_payload(
         cls,
         Mutex::new(StringPayload { text: String::with_capacity(cap), cstr_cache: None, enc_cache: HashMap::new() }),
     )
 }
 
-extern "C" fn str_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     let _ = unsafe { payload_init_if_null::<Mutex<StringPayload>>(obj) };
     obj
 }
 
-extern "C" fn str_init_with_utf8(obj: *mut c_void, _sel: *const c_char, cstr: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_init_with_utf8(obj: *mut c_void, _sel: *const c_char, cstr: *const c_char) -> *mut c_void {
     let s = if cstr.is_null() {
         String::new()
     } else {
@@ -377,7 +377,7 @@ extern "C" fn str_init_with_utf8(obj: *mut c_void, _sel: *const c_char, cstr: *c
     obj
 }
 
-extern "C" fn str_utf8_string(obj: *mut c_void, _sel: *const c_char) -> *const c_char {
+extern "C-unwind" fn str_utf8_string(obj: *mut c_void, _sel: *const c_char) -> *const c_char {
     let cf_ptr = obuntu_abi_darwin::sysctl::cf_string_get_cstr_ptr(obj, 0);
     if !cf_ptr.is_null() {
         return cf_ptr;
@@ -398,7 +398,7 @@ extern "C" fn str_utf8_string(obj: *mut c_void, _sel: *const c_char) -> *const c
     g.as_cstr_ptr()
 }
 
-extern "C" fn str_cstr_using_enc(obj: *mut c_void, sel: *const c_char, enc: usize) -> *const c_char {
+extern "C-unwind" fn str_cstr_using_enc(obj: *mut c_void, sel: *const c_char, enc: usize) -> *const c_char {
     if matches!(
         enc,
         NS_UTF32_STRING_ENCODING
@@ -415,7 +415,7 @@ extern "C" fn str_cstr_using_enc(obj: *mut c_void, sel: *const c_char, enc: usiz
     str_utf8_string(obj, sel)
 }
 
-extern "C" fn str_cls_with_cstr_enc(cls: *const ObjcClass, sel: *const c_char, cstr: *const c_char, enc: usize) -> *mut c_void {
+extern "C-unwind" fn str_cls_with_cstr_enc(cls: *const ObjcClass, sel: *const c_char, cstr: *const c_char, enc: usize) -> *mut c_void {
     if cstr.is_null() || matches!(enc, 0 | NS_UTF8_STRING_ENCODING) {
         return str_cls_with_utf8(cls, sel, cstr);
     }
@@ -433,7 +433,7 @@ pub(crate) fn append_to_mutable(string: *mut c_void, text: &str) {
     }
 }
 
-extern "C" fn str_data_using_encoding_lossy(
+extern "C-unwind" fn str_data_using_encoding_lossy(
     obj: *const c_void,
     _sel: *const c_char,
     enc: usize,
@@ -451,18 +451,18 @@ extern "C" fn str_data_using_encoding_lossy(
     crate::collections::nsdata_from_bytes(&bytes)
 }
 
-extern "C" fn str_can_be(obj: *const c_void, sel: *const c_char, enc: usize) -> bool {
+extern "C-unwind" fn str_can_be(obj: *const c_void, sel: *const c_char, enc: usize) -> bool {
     let d = str_data_using_encoding(obj, sel, enc);
     let can = !d.is_null();
     objc_release(d);
     can
 }
-extern "C" fn str_data_using_encoding(obj: *const c_void, sel: *const c_char, enc: usize) -> *mut c_void {
+extern "C-unwind" fn str_data_using_encoding(obj: *const c_void, sel: *const c_char, enc: usize) -> *mut c_void {
     str_data_using_encoding_lossy(obj, sel, enc, false)
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn str_get_bytes(
+extern "C-unwind" fn str_get_bytes(
     obj: *const c_void,
     _sel: *const c_char,
     buf: *mut u8,
@@ -518,7 +518,7 @@ extern "C" fn str_get_bytes(
     consumed_utf16 > 0 || start == end
 }
 
-extern "C" fn str_length(obj: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn str_length(obj: *const c_void, _sel: *const c_char) -> usize {
     if let Some((_, len)) = macho_cfstring_raw(obj) {
         return len;
     }
@@ -528,21 +528,21 @@ extern "C" fn str_length(obj: *const c_void, _sel: *const c_char) -> usize {
     obuntu_abi_darwin::sysctl::cf_string_get_length(obj).max(0) as usize
 }
 
-extern "C" fn str_length_bytes(obj: *const c_void, _sel: *const c_char, enc: usize) -> usize {
+extern "C-unwind" fn str_length_bytes(obj: *const c_void, _sel: *const c_char, enc: usize) -> usize {
     if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
         return encoded_byte_length(&m.lock().unwrap().text, enc);
     }
     nsstring_to_string(obj).map(|s| encoded_byte_length(&s, enc)).unwrap_or(0)
 }
 
-extern "C" fn str_max_length_bytes(obj: *const c_void, _sel: *const c_char, enc: usize) -> usize {
+extern "C-unwind" fn str_max_length_bytes(obj: *const c_void, _sel: *const c_char, enc: usize) -> usize {
     if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
         return max_encoded_byte_length(&m.lock().unwrap().text, enc);
     }
     nsstring_to_string(obj).map(|s| max_encoded_byte_length(&s, enc)).unwrap_or(0)
 }
 
-extern "C" fn str_is_equal_to_string(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn str_is_equal_to_string(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     if obj == other {
         return !obj.is_null();
     }
@@ -552,22 +552,22 @@ extern "C" fn str_is_equal_to_string(obj: *const c_void, _sel: *const c_char, ot
     }
 }
 
-extern "C" fn str_hash(obj: *const c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn str_hash(obj: *const c_void, _sel: *const c_char) -> usize {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
     h.finish() as usize
 }
 
-extern "C" fn str_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&nsstring_to_string(obj).unwrap_or_default())
 }
 
-extern "C" fn str_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_mutable_copy(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsmutablestring_from_str(&nsstring_to_string(obj).unwrap_or_default())
 }
 
-extern "C" fn str_appending_string(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_appending_string(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     let mut base = nsstring_to_string(obj).unwrap_or_default();
     if let Some(add) = nsstring_to_string(other) {
         base.push_str(&add);
@@ -575,7 +575,7 @@ extern "C" fn str_appending_string(obj: *const c_void, _sel: *const c_char, othe
     nsstring_from_str(&base)
 }
 
-extern "C" fn str_appending_path_component(obj: *const c_void, _sel: *const c_char, comp: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_appending_path_component(obj: *const c_void, _sel: *const c_char, comp: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let part = nsstring_to_string(comp).unwrap_or_default();
     let joined = if base.is_empty() {
@@ -590,25 +590,25 @@ extern "C" fn str_appending_path_component(obj: *const c_void, _sel: *const c_ch
     nsstring_from_str(&joined)
 }
 
-extern "C" fn str_last_path_component(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_last_path_component(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let last = Path::new(&s).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     nsstring_from_str(&last)
 }
 
-extern "C" fn str_deleting_last_path_component(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_deleting_last_path_component(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let parent = Path::new(&s).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     nsstring_from_str(&parent)
 }
 
-extern "C" fn str_path_extension(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_path_extension(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let ext = Path::new(&s).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     nsstring_from_str(&ext)
 }
 
-extern "C" fn str_appending_path_extension(obj: *const c_void, _sel: *const c_char, ext_obj: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_appending_path_extension(obj: *const c_void, _sel: *const c_char, ext_obj: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let ext = nsstring_to_string(ext_obj).unwrap_or_default();
     if ext.is_empty() {
@@ -621,7 +621,7 @@ extern "C" fn str_appending_path_extension(obj: *const c_void, _sel: *const c_ch
     nsstring_from_str(&format!("{trimmed}.{ext}"))
 }
 
-extern "C" fn str_deleting_path_extension(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_deleting_path_extension(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let p = Path::new(&s);
     let out = match (p.parent(), p.file_stem()) {
@@ -632,36 +632,36 @@ extern "C" fn str_deleting_path_extension(obj: *const c_void, _sel: *const c_cha
     nsstring_from_str(&out)
 }
 
-extern "C" fn str_has_prefix(obj: *const c_void, _sel: *const c_char, pref: *const c_void) -> bool {
+extern "C-unwind" fn str_has_prefix(obj: *const c_void, _sel: *const c_char, pref: *const c_void) -> bool {
     match (nsstring_to_string(obj), nsstring_to_string(pref)) {
         (Some(a), Some(b)) => !b.is_empty() && a.starts_with(&b),
         _ => false,
     }
 }
 
-extern "C" fn str_has_suffix(obj: *const c_void, _sel: *const c_char, suf: *const c_void) -> bool {
+extern "C-unwind" fn str_has_suffix(obj: *const c_void, _sel: *const c_char, suf: *const c_void) -> bool {
     match (nsstring_to_string(obj), nsstring_to_string(suf)) {
         (Some(a), Some(b)) => !b.is_empty() && a.ends_with(&b),
         _ => false,
     }
 }
 
-extern "C" fn str_contains(obj: *const c_void, _sel: *const c_char, sub: *const c_void) -> bool {
+extern "C-unwind" fn str_contains(obj: *const c_void, _sel: *const c_char, sub: *const c_void) -> bool {
     match (nsstring_to_string(obj), nsstring_to_string(sub)) {
         (Some(a), Some(b)) => a.contains(&b),
         _ => false,
     }
 }
 
-extern "C" fn str_lowercase(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_lowercase(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&nsstring_to_string(obj).unwrap_or_default().to_lowercase())
 }
 
-extern "C" fn str_uppercase(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_uppercase(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     nsstring_from_str(&nsstring_to_string(obj).unwrap_or_default().to_uppercase())
 }
 
-extern "C" fn str_capitalized(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_capitalized(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let mut out = String::with_capacity(s.len());
     let mut at_word_start = true;
@@ -685,21 +685,21 @@ extern "C" fn str_capitalized(obj: *const c_void, _sel: *const c_char) -> *mut c
     nsstring_from_str(&out)
 }
 
-extern "C" fn str_int_value(obj: *const c_void, _sel: *const c_char) -> isize {
+extern "C-unwind" fn str_int_value(obj: *const c_void, _sel: *const c_char) -> isize {
     nsstring_to_string(obj).and_then(|s| s.trim().parse::<isize>().ok()).unwrap_or(0)
 }
 
-extern "C" fn str_double_value(obj: *const c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn str_double_value(obj: *const c_void, _sel: *const c_char) -> f64 {
     nsstring_to_string(obj).and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0)
 }
 
-extern "C" fn str_bool_value(obj: *const c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn str_bool_value(obj: *const c_void, _sel: *const c_char) -> bool {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let trimmed = s.trim();
     matches!(trimmed.chars().next(), Some('Y' | 'y' | 'T' | 't' | '1'..='9'))
 }
 
-extern "C" fn str_init_with_bytes(
+extern "C-unwind" fn str_init_with_bytes(
     _obj: *mut c_void,
     _sel: *const c_char,
     bytes: *const u8,
@@ -713,7 +713,7 @@ extern "C" fn str_init_with_bytes(
     decode_string_bytes(slice, encoding).map_or(std::ptr::null_mut(), |s| nsstring_from_str(&s))
 }
 
-extern "C" fn str_init_with_bytes_nocopy(
+extern "C-unwind" fn str_init_with_bytes_nocopy(
     obj: *mut c_void,
     sel: *const c_char,
     bytes: *const u8,
@@ -724,34 +724,34 @@ extern "C" fn str_init_with_bytes_nocopy(
     str_init_with_bytes(obj, sel, bytes, len, encoding)
 }
 
-extern "C" fn str_init_with_cstr_enc(_obj: *mut c_void, _sel: *const c_char, cstr: *const c_char, _enc: usize) -> *mut c_void {
+extern "C-unwind" fn str_init_with_cstr_enc(_obj: *mut c_void, _sel: *const c_char, cstr: *const c_char, _enc: usize) -> *mut c_void {
     if cstr.is_null() { return nsstring_from_str(""); }
     nsstring_from_str(&unsafe { CStr::from_ptr(cstr).to_string_lossy() })
 }
 
-extern "C" fn str_init_with_string(_obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_init_with_string(_obj: *mut c_void, _sel: *const c_char, other: *const c_void) -> *mut c_void {
     nsstring_from_str(&nsstring_to_string(other).unwrap_or_default())
 }
 
-extern "C" fn str_init_with_data(_obj: *mut c_void, sel: *const c_char, data: *const c_void, enc: usize) -> *mut c_void {
+extern "C-unwind" fn str_init_with_data(_obj: *mut c_void, sel: *const c_char, data: *const c_void, enc: usize) -> *mut c_void {
     if data.is_null() { return nsstring_from_str(""); }
     let bytes = obuntu_abi_objc::runtime::objc_msgSend(data as *mut c_void, obuntu_abi_objc::selector::intern_sel("bytes"), 0, 0, 0, 0) as *const u8;
     let len = obuntu_abi_objc::runtime::objc_msgSend(data as *mut c_void, obuntu_abi_objc::selector::intern_sel("length"), 0, 0, 0, 0) as usize;
     str_init_with_bytes(_obj, sel, bytes, len, enc)
 }
 
-extern "C" fn str_cls_with_chars(cls: *const ObjcClass, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
+extern "C-unwind" fn str_cls_with_chars(cls: *const ObjcClass, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
     if chars.is_null() || len == 0 { return alloc_with_payload(cls, StringPayload::new(String::new())); }
     let u16s = unsafe { std::slice::from_raw_parts(chars, len) };
     alloc_with_payload(cls, StringPayload::new(String::from_utf16_lossy(u16s)))
 }
 
-extern "C" fn str_init_with_chars(_obj: *mut c_void, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
+extern "C-unwind" fn str_init_with_chars(_obj: *mut c_void, _sel: *const c_char, chars: *const u16, len: usize) -> *mut c_void {
     let units = if chars.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(chars, len) } };
     nsstring_from_str(&String::from_utf16_lossy(units))
 }
 
-extern "C" fn str_init_with_chars_nocopy(obj: *mut c_void, sel: *const c_char, chars: *mut u16, len: usize, free_when_done: bool) -> *mut c_void {
+extern "C-unwind" fn str_init_with_chars_nocopy(obj: *mut c_void, sel: *const c_char, chars: *mut u16, len: usize, free_when_done: bool) -> *mut c_void {
     let s = str_init_with_chars(obj, sel, chars, len);
     if free_when_done {
         obuntu_abi_darwin::mach_sys::darwin_free(chars as *mut c_void);
@@ -759,7 +759,7 @@ extern "C" fn str_init_with_chars_nocopy(obj: *mut c_void, sel: *const c_char, c
     s
 }
 
-extern "C" fn str_get_characters_range(obj: *const c_void, _sel: *const c_char, out: *mut u16, start: usize, len: usize) {
+extern "C-unwind" fn str_get_characters_range(obj: *const c_void, _sel: *const c_char, out: *mut u16, start: usize, len: usize) {
     if out.is_null() {
         return;
     }
@@ -768,7 +768,7 @@ extern "C" fn str_get_characters_range(obj: *const c_void, _sel: *const c_char, 
     }
 }
 
-extern "C" fn str_get_characters(obj: *const c_void, sel: *const c_char, out: *mut u16) {
+extern "C-unwind" fn str_get_characters(obj: *const c_void, sel: *const c_char, out: *mut u16) {
     str_get_characters_range(obj, sel, out, 0, usize::MAX);
 }
 
@@ -809,7 +809,7 @@ pub fn normalize(text: &str, form: Normalization) -> String {
     s
 }
 
-extern "C" fn str_normalized<const FORM: u8>(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_normalized<const FORM: u8>(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let form = match FORM {
         0 => Normalization::Decomposed,
         1 => Normalization::Composed,
@@ -820,7 +820,7 @@ extern "C" fn str_normalized<const FORM: u8>(obj: *const c_void, _sel: *const c_
     obuntu_abi_objc::dispatch::objc_autorelease(s)
 }
 
-extern "C" fn str_replacing_occurrences(
+extern "C-unwind" fn str_replacing_occurrences(
     obj: *const c_void,
     _sel: *const c_char,
     target: *const c_void,
@@ -833,7 +833,7 @@ extern "C" fn str_replacing_occurrences(
     nsstring_from_str(&base.replace(&t, &r))
 }
 
-extern "C" fn str_components_sep(obj: *const c_void, _sel: *const c_char, sep: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_components_sep(obj: *const c_void, _sel: *const c_char, sep: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let s = nsstring_to_string(sep).unwrap_or_default();
     let parts: Vec<*mut c_void> = if s.is_empty() {
@@ -844,21 +844,21 @@ extern "C" fn str_components_sep(obj: *const c_void, _sel: *const c_char, sep: *
     crate::collections::nsarray_from_vec(parts)
 }
 
-extern "C" fn str_substring_from(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
+extern "C-unwind" fn str_substring_from(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let u16s: Vec<u16> = base.encode_utf16().collect();
     let start = idx.min(u16s.len());
     nsstring_from_str(&String::from_utf16_lossy(&u16s[start..]))
 }
 
-extern "C" fn str_substring_to(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
+extern "C-unwind" fn str_substring_to(obj: *const c_void, _sel: *const c_char, idx: usize) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let u16s: Vec<u16> = base.encode_utf16().collect();
     let end = idx.min(u16s.len());
     nsstring_from_str(&String::from_utf16_lossy(&u16s[..end]))
 }
 
-extern "C" fn str_substring_with_range(obj: *const c_void, _sel: *const c_char, location: usize, length: usize) -> *mut c_void {
+extern "C-unwind" fn str_substring_with_range(obj: *const c_void, _sel: *const c_char, location: usize, length: usize) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let u16s: Vec<u16> = base.encode_utf16().collect();
     let start = location.min(u16s.len());
@@ -866,12 +866,12 @@ extern "C" fn str_substring_with_range(obj: *const c_void, _sel: *const c_char, 
     nsstring_from_str(&String::from_utf16_lossy(&u16s[start..end]))
 }
 
-extern "C" fn str_char_at_index(obj: *const c_void, _sel: *const c_char, idx: usize) -> u16 {
+extern "C-unwind" fn str_char_at_index(obj: *const c_void, _sel: *const c_char, idx: usize) -> u16 {
     let base = nsstring_to_string(obj).unwrap_or_default();
     base.encode_utf16().nth(idx).unwrap_or(0)
 }
 
-extern "C" fn str_components_sep_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_components_sep_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let parts: Vec<*mut c_void> = base
         .split(|ch| crate::charset::charset_contains(charset, ch))
@@ -884,13 +884,13 @@ extern "C" fn str_components_sep_charset(obj: *const c_void, _sel: *const c_char
     arr
 }
 
-extern "C" fn str_trimming_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
+extern "C-unwind" fn str_trimming_charset(obj: *const c_void, _sel: *const c_char, charset: *const c_void) -> *mut c_void {
     let base = nsstring_to_string(obj).unwrap_or_default();
     let trimmed = base.trim_matches(|ch| crate::charset::charset_contains(charset, ch));
     nsstring_from_str(trimmed)
 }
 
-pub extern "C" fn str_range_of_string_opts(
+pub extern "C-unwind" fn str_range_of_string_opts(
     obj: *const c_void,
     _sel: *const c_char,
     target: *const c_void,
@@ -940,11 +940,11 @@ pub extern "C" fn str_range_of_string_opts(
     }
 }
 
-extern "C" fn str_range_of_string(obj: *const c_void, sel: *const c_char, target: *const c_void) -> NSRange {
+extern "C-unwind" fn str_range_of_string(obj: *const c_void, sel: *const c_char, target: *const c_void) -> NSRange {
     str_range_of_string_opts(obj, sel, target, 0)
 }
 
-pub extern "C" fn str_range_of_char_from_set_opts(
+pub extern "C-unwind" fn str_range_of_char_from_set_opts(
     obj: *const c_void,
     _sel: *const c_char,
     charset: *const c_void,
@@ -976,7 +976,7 @@ pub extern "C" fn str_range_of_char_from_set_opts(
     NSRange { location: NS_NOT_FOUND, length: 0 }
 }
 
-extern "C" fn str_range_of_char_from_set(
+extern "C-unwind" fn str_range_of_char_from_set(
     obj: *const c_void,
     sel: *const c_char,
     charset: *const c_void,
@@ -1016,17 +1016,17 @@ fn standardize_path_str(s: &str) -> String {
     if res.is_empty() && expanded.starts_with('/') { "/".into() } else { res }
 }
 
-extern "C" fn str_expanding_tilde(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_expanding_tilde(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     nsstring_from_str(&expand_tilde_str(&s))
 }
 
-extern "C" fn str_standardizing_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_standardizing_path(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     nsstring_from_str(&standardize_path_str(&s))
 }
 
-extern "C" fn str_resolving_symlinks(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn str_resolving_symlinks(obj: *const c_void, _sel: *const c_char) -> *mut c_void {
     let s = nsstring_to_string(obj).unwrap_or_default();
     let expanded = expand_tilde_str(&s);
     let resolved = std::fs::canonicalize(&expanded)
@@ -1035,7 +1035,7 @@ extern "C" fn str_resolving_symlinks(obj: *const c_void, _sel: *const c_char) ->
     nsstring_from_str(&resolved)
 }
 
-extern "C" fn mstr_append_string(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
+extern "C-unwind" fn mstr_append_string(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
     let Some(add) = nsstring_to_string(other) else { return };
     if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
         let mut g = m.lock().unwrap();
@@ -1045,7 +1045,7 @@ extern "C" fn mstr_append_string(obj: *mut c_void, _sel: *const c_char, other: *
     }
 }
 
-extern "C" fn mstr_set_string(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
+extern "C-unwind" fn mstr_set_string(obj: *mut c_void, _sel: *const c_char, other: *const c_void) {
     let s = nsstring_to_string(other).unwrap_or_default();
     if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
         let mut g = m.lock().unwrap();
@@ -1237,7 +1237,7 @@ mod tests {
         let get_bytes_sel = intern_sel("getBytes:maxLength:usedLength:encoding:options:range:remainingRange:");
         let imp = class_getMethodImplementation(object_getClass(s), get_bytes_sel);
         assert!(!imp.is_null());
-        let get_bytes_fn: extern "C" fn(
+        let get_bytes_fn: extern "C-unwind" fn(
             *const c_void,
             *const c_char,
             *mut u8,

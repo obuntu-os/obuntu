@@ -47,13 +47,13 @@ fn request_url(o: Id) -> String {
 fn decision(h: Id, policy: u64) {
     call_c(unsafe { (*(h as *const BlockLiteral)).invoke } as usize, &[h as u64, policy]);
 }
-extern "C" fn on_policy(_: Id, _: Sel, _v: Id, action: Id, h: Id) {
+extern "C-unwind" fn on_policy(_: Id, _: Sel, _v: Id, action: Id, h: Id) {
     let u = request_url(action);
     let target = if send(action, "targetFrame", &[]).is_null() { " new-window" } else { "" };
     log(format!("policy {} {u}{target}", send(action, "navigationType", &[]) as isize));
     decision(h, !u.contains("forbidden") as u64 & !u.starts_with("testapp:") as u64);
 }
-extern "C" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
+extern "C-unwind" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
     let resp = send(r, "response", &[]);
     let status = send(resp, "statusCode", &[]) as usize;
     log(format!("response {status} {} {}", text(send(resp, "MIMEType", &[])), send_bool(r, "canShowMIMEType", &[])));
@@ -61,7 +61,7 @@ extern "C" fn on_response(_: Id, _: Sel, _v: Id, r: Id, h: Id) {
 }
 macro_rules! navigation_event {
     ($($f:ident $name:literal),*) => {$(
-        extern "C" fn $f(_: Id, _: Sel, _v: Id, nav: Id, e: Id) {
+        extern "C-unwind" fn $f(_: Id, _: Sel, _v: Id, nav: Id, e: Id) {
             assert!(is_kind(nav, "WKNavigation"));
             let error = if $name.starts_with("fail") { format!(" {} {}", text(send(e, "domain", &[])), send(e, "code", &[]) as isize) } else { String::new() };
             log(concat!($name).to_owned() + &error);
@@ -71,36 +71,36 @@ macro_rules! navigation_event {
 navigation_event!(on_start "start", on_commit "commit", on_finish "finish", on_fail "fail", on_fail_early "fail-provisional", on_redirect "redirect");
 
 static LAST_BODY: AtomicUsize = AtomicUsize::new(0);
-extern "C" fn on_message(_: Id, _: Sel, _u: Id, m: Id) {
+extern "C-unwind" fn on_message(_: Id, _: Sel, _u: Id, m: Id) {
     let body = objc_retain(send(m, "body", &[]));
     LAST_BODY.store(body as usize, Ordering::SeqCst);
     let frame = send(m, "frameInfo", &[]);
     let host = text(send(send(frame, "securityOrigin", &[]), "host", &[]));
     log(format!("message {} {host} {}", text(send(m, "name", &[])), send_bool(frame, "isMainFrame", &[])));
 }
-extern "C" fn on_ask(_: Id, _: Sel, _u: Id, m: Id, reply: Id) {
+extern "C-unwind" fn on_ask(_: Id, _: Sel, _u: Id, m: Id, reply: Id) {
     let q = text(send(m, "body", &[]));
     let (value, error) = if q == "bad" { (NIL, ns("refused")) } else { (auto(nsarray_from_vec(vec![ns(&q), auto(nsnumber_double(1.5))])), NIL) };
     call_c(unsafe { (*(reply as *const BlockLiteral)).invoke } as usize, &[reply as u64, value as u64, error as u64]);
 }
-extern "C" fn on_alert(_: Id, _: Sel, _v: Id, m: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_alert(_: Id, _: Sel, _v: Id, m: Id, _f: Id, done: Id) {
     log(format!("alert {}", text(m)));
     decision(done, 0);
 }
-extern "C" fn on_confirm(_: Id, _: Sel, _v: Id, _m: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_confirm(_: Id, _: Sel, _v: Id, _m: Id, _f: Id, done: Id) {
     decision(done, 1);
 }
-extern "C" fn on_prompt(_: Id, _: Sel, _v: Id, m: Id, default: Id, _f: Id, done: Id) {
+extern "C-unwind" fn on_prompt(_: Id, _: Sel, _v: Id, m: Id, default: Id, _f: Id, done: Id) {
     decision(done, ns(&format!("{}+{}", text(m), text(default))) as u64);
 }
 static CHILD: AtomicUsize = AtomicUsize::new(0);
-extern "C" fn on_create(_: Id, _: Sel, _v: Id, config: Id, action: Id, _features: Id) -> Id {
+extern "C-unwind" fn on_create(_: Id, _: Sel, _v: Id, config: Id, action: Id, _features: Id) -> Id {
     log(format!("create {}", request_url(action)));
     let v = new_view(config, 200.0, 100.0);
     CHILD.store(v as usize, Ordering::SeqCst);
     v
 }
-extern "C" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize) {
+extern "C-unwind" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize) {
     let value = match text(key).as_str() {
         "title" => text(send(o, "title", &[])),
         "loading" => send_bool(o, "isLoading", &[]).to_string(),
@@ -108,7 +108,7 @@ extern "C" fn on_change(_: Id, _: Sel, key: Id, o: Id, _change: Id, _ctx: usize)
     };
     log(format!("changed {} {value}", text(key)));
 }
-extern "C" fn on_close(_: Id, _: Sel, _v: Id) {
+extern "C-unwind" fn on_close(_: Id, _: Sel, _v: Id) {
     log("closed");
 }
 
@@ -142,7 +142,7 @@ fn delegate() -> Id {
 
 /// Compiled Intel code calling `initWithFrame:configuration:`: the rectangle is on the stack.
 fn new_view(config: Id, w: f64, h: f64) -> Id {
-    let call: extern "C" fn(Id, Sel, Id, obuntu_bridge_cg::CGRect) -> Id =
+    let call: extern "C-unwind" fn(Id, Sel, Id, obuntu_bridge_cg::CGRect) -> Id =
         unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
     let v = send(cls("WKWebView"), "alloc", &[]);
     call(v, intern_sel("initWithFrame:configuration:"), config, obuntu_bridge_cg::CGRect::new(0.0, 0.0, w, h))
@@ -359,7 +359,7 @@ fn scripts_and_messages(d: Id, server: &Server) {
     assert_eq!(in_client("typeof mine"), "number");
 
     // Seven arguments, two of them on the stack.
-    let call: extern "C" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
+    let call: extern "C-unwind" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(obuntu_abi_objc::dispatch::objc_msgSend_x64_trampoline as *const ()) };
     let args = values::dictionary(&[(ns("x"), auto(nsnumber_double(20.0))), (ns("words"), auto(nsarray_from_vec(vec![ns("a"), ns("b")])))]);
     let sel = intern_sel("callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:");
     let r = finish_script(|b| call(v, sel, ns("await new Promise(r => setTimeout(r, 20)); return words.join('') + (x + 1)"), args, NIL, page, b));

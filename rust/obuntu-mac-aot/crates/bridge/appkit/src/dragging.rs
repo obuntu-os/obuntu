@@ -199,7 +199,7 @@ struct Place(CGPoint);
 fn set_place(o: Id, p: CGPoint) {
     with::<Place, _>(props::companion::<Place>(o, "place"), |x| x.0 = p);
 }
-extern "C" fn place(o: Id, _: Sel) -> CGPoint {
+extern "C-unwind" fn place(o: Id, _: Sel) -> CGPoint {
     with::<Place, _>(props::companion::<Place>(o, "place"), |x| x.0)
 }
 fn ended(does: usize) {
@@ -462,17 +462,17 @@ pub(crate) fn pixels_of(image: Id) -> Option<((f64, f64), Vec<u8>, u32, u32)> {
     let img = unsafe { &*(img as *const CGImage) };
     Some((size, img.rgba.to_vec(), img.width, img.height))
 }
-extern "C" fn di_init(i: Id, _: Sel, writer: Id) -> Id {
+extern "C-unwind" fn di_init(i: Id, _: Sel, writer: Id) -> Id {
     let i = send(i, "init", &[]);
     props::store(i, "item", Kind::Strong, writer as u64);
     i
 }
 #[derive(Default)]
 struct Area(CGRect);
-extern "C" fn area(o: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn area(o: Id, _: Sel) -> CGRect {
     with::<Area, _>(props::companion::<Area>(o, "area"), |a| a.0)
 }
-extern "C" fn set_area(o: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn set_area(o: Id, _: Sel, r: CGRect) {
     with::<Area, _>(props::companion::<Area>(o, "area"), |a| a.0 = r);
 }
 extern "C-unwind" fn di_set_both(i: Id, s: Sel, r: CGRect, contents: Id) {
@@ -502,10 +502,10 @@ fn component(key: Id) -> Id {
     props::store(c, "key", Kind::Copy, key as u64);
     c
 }
-extern "C" fn dc_with(_: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn dc_with(_: Id, _: Sel, key: Id) -> Id {
     component(key)
 }
-extern "C" fn dc_init(c: Id, _: Sel, key: Id) -> Id {
+extern "C-unwind" fn dc_init(c: Id, _: Sel, key: Id) -> Id {
     let c = send(c, "init", &[]);
     props::store(c, "key", Kind::Copy, key as u64);
     c
@@ -526,9 +526,9 @@ extern "C-unwind" fn each_item(o: Id, _: Sel, _options: usize, over: Id, classes
         }
     }
 }
-extern "C" fn nothing(_: Id, _: Sel) {}
-extern "C" fn nothing_at(_: Id, _: Sel, _: CGPoint) {}
-extern "C" fn image_place(o: Id, s: Sel) -> CGPoint {
+extern "C-unwind" fn nothing(_: Id, _: Sel) {}
+extern "C-unwind" fn nothing_at(_: Id, _: Sel, _: CGPoint) {}
+extern "C-unwind" fn image_place(o: Id, s: Sel) -> CGPoint {
     let p = place(o, s);
     let grip = out().map_or((0.0, 0.0), |o| o.grip);
     CGPoint { x: p.x - grip.0, y: p.y + grip.1 }
@@ -640,7 +640,7 @@ pub(crate) fn mark(v: Id, r: Option<(CGRect, bool)>) {
     crate::views::set_view_frame(m, r);
     crate::views::mark_window_of_view_dirty(v as usize);
 }
-extern "C" fn mark_draw(m: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn mark_draw(m: Id, _: Sel, _: CGRect) {
     let Some(c) = crate::drawing::context() else { return };
     let r = view_bounds_rect(m as usize);
     let accent = crate::drawing::colour(send(class("NSColor"), "controlAccentColor", &[]));
@@ -653,7 +653,7 @@ extern "C" fn mark_draw(m: Id, _: Sel, _: CGRect) {
     c.stroke_rect(CGRect::new(1.0, 1.0, r.size.width - 2.0, r.size.height - 2.0));
 }
 /// It is never what is hit.
-extern "C" fn mark_hit(_: Id, _: Sel, _: CGPoint) -> Id {
+extern "C-unwind" fn mark_hit(_: Id, _: Sel, _: CGPoint) -> Id {
     NIL
 }
 
@@ -703,13 +703,13 @@ mod tests {
     fn say(s: impl Into<String>) {
         SAID.lock().unwrap().push(s.into());
     }
-    extern "C" fn writer(_: Id, _: Sel, _: Id, r: usize) -> Id {
+    extern "C-unwind" fn writer(_: Id, _: Sel, _: Id, r: usize) -> Id {
         text(&format!("Row {r}"))
     }
-    extern "C" fn rows(_: Id, _: Sel, _: Id) -> usize {
+    extern "C-unwind" fn rows(_: Id, _: Sel, _: Id) -> usize {
         5
     }
-    extern "C" fn value(_: Id, _: Sel, _: Id, _: Id, r: usize) -> Id {
+    extern "C-unwind" fn value(_: Id, _: Sel, _: Id, _: Id, r: usize) -> Id {
         writer(NIL, std::ptr::null(), NIL, r)
     }
     extern "C-unwind" fn validate(_: Id, _: Sel, _: Id, i: Id, r: usize, how: usize) -> usize {

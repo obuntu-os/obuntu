@@ -172,7 +172,7 @@ fn set_error(err: usize, msg: &str) {
 }
 
 /// `-initWithPattern:options:error:`.
-extern "C" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
+extern "C-unwind" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
     let pattern = nsstring_to_string(pat as *const c_void).unwrap_or_default();
     match Matcher::new(&pattern, opts, &[]) {
         Ok(m) => {
@@ -187,7 +187,7 @@ extern "C" fn init_with_pattern(this: *mut c_void, _: *const c_char, pat: usize,
     }
 }
 
-extern "C" fn with_pattern(cls: *mut c_void, sel: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
+extern "C-unwind" fn with_pattern(cls: *mut c_void, sel: *const c_char, pat: usize, opts: usize, err: usize) -> *mut c_void {
     let obj = objc_alloc_init(cls as *const ObjcClass);
     init_with_pattern(obj, sel, pat, opts, err)
 }
@@ -210,20 +210,20 @@ fn make_result(ranges: Vec<NSRange>) -> *mut c_void {
 }
 
 /// `-matchesInString:options:range:`.
-extern "C" fn matches_in(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn matches_in(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
     let items = all_matches(this, s, loc, len, usize::MAX).into_iter().map(make_result).collect();
     crate::collections::nsarray_from_vec(items)
 }
 
-extern "C" fn number_of_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> usize {
+extern "C-unwind" fn number_of_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> usize {
     all_matches(this, s, loc, len, usize::MAX).len()
 }
 
-extern "C" fn first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
+extern "C-unwind" fn first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> *mut c_void {
     all_matches(this, s, loc, len, 1).into_iter().next().map(make_result).unwrap_or(std::ptr::null_mut())
 }
 
-extern "C" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> NSRange {
+extern "C-unwind" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize) -> NSRange {
     all_matches(this, s, loc, len, 1)
         .into_iter()
         .next()
@@ -233,7 +233,7 @@ extern "C" fn range_of_first_match(this: *mut c_void, _: *const c_char, s: usize
 
 /// `-enumerateMatchesInString:options:range:usingBlock:` — the block gets
 /// `(NSTextCheckingResult *, NSMatchingFlags, BOOL *stop)`.
-extern "C" fn enumerate_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, block: usize) {
+extern "C-unwind" fn enumerate_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, block: usize) {
     if block < 0x1000 {
         return;
     }
@@ -287,32 +287,32 @@ fn replaced(this: *mut c_void, s: usize, loc: usize, len: usize, template: usize
 }
 
 /// `-stringByReplacingMatchesInString:options:range:withTemplate:`.
-extern "C" fn replacing_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> *mut c_void {
+extern "C-unwind" fn replacing_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> *mut c_void {
     nsstring_from_str(&replaced(this, s, loc, len, template).0)
 }
 
 /// `-replaceMatchesInString:options:range:withTemplate:` on an `NSMutableString`.
-extern "C" fn replace_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> usize {
+extern "C-unwind" fn replace_matches(this: *mut c_void, _: *const c_char, s: usize, _opts: usize, loc: usize, len: usize, template: usize) -> usize {
     let (out, n) = replaced(this, s, loc, len, template);
     let new = nsstring_from_str(&out);
     obuntu_abi_objc::runtime::objc_msgSend(s as *mut c_void, obuntu_abi_objc::selector::intern_sel("setString:"), new as usize, 0, 0, 0);
     n
 }
 
-extern "C" fn pattern(this: *mut c_void, _: *const c_char) -> *mut c_void {
+extern "C-unwind" fn pattern(this: *mut c_void, _: *const c_char) -> *mut c_void {
     nsstring_from_str(&compiled(this).map(|c| c.0).unwrap_or_default())
 }
 
-extern "C" fn options(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn options(this: *mut c_void, _: *const c_char) -> usize {
     compiled(this).map(|c| c.1).unwrap_or(0)
 }
 
-extern "C" fn number_of_capture_groups(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn number_of_capture_groups(this: *mut c_void, _: *const c_char) -> usize {
     regexes().lock().unwrap().get(&(this as usize)).map(|c| c.groups).unwrap_or(0)
 }
 
 /// `+escapedPatternForString:`.
-extern "C" fn escaped_pattern(_: *mut c_void, _: *const c_char, s: usize) -> *mut c_void {
+extern "C-unwind" fn escaped_pattern(_: *mut c_void, _: *const c_char, s: usize) -> *mut c_void {
     let text = nsstring_to_string(s as *const c_void).unwrap_or_default();
     let mut out = String::with_capacity(text.len() * 2);
     for ch in text.chars() {
@@ -330,20 +330,20 @@ fn result_ranges(this: *mut c_void) -> Vec<NSRange> {
     results().lock().unwrap().get(&(this as usize)).cloned().unwrap_or_default()
 }
 
-extern "C" fn result_range(this: *mut c_void, _: *const c_char) -> NSRange {
+extern "C-unwind" fn result_range(this: *mut c_void, _: *const c_char) -> NSRange {
     result_ranges(this).first().copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
 }
 
-extern "C" fn result_range_at(this: *mut c_void, _: *const c_char, i: usize) -> NSRange {
+extern "C-unwind" fn result_range_at(this: *mut c_void, _: *const c_char, i: usize) -> NSRange {
     result_ranges(this).get(i).copied().unwrap_or(NSRange { location: crate::strings::NS_NOT_FOUND, length: 0 })
 }
 
-extern "C" fn result_number_of_ranges(this: *mut c_void, _: *const c_char) -> usize {
+extern "C-unwind" fn result_number_of_ranges(this: *mut c_void, _: *const c_char) -> usize {
     result_ranges(this).len()
 }
 
 /// `NSTextCheckingTypeRegularExpression`.
-extern "C" fn result_type(_: *mut c_void, _: *const c_char) -> u64 {
+extern "C-unwind" fn result_type(_: *mut c_void, _: *const c_char) -> u64 {
     1 << 10
 }
 

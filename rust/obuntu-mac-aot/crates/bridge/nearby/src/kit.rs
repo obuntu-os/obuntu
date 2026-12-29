@@ -49,7 +49,7 @@ fn seated(o: Id) {
 fn loop_of(l: Id) -> Id {
     send(l, "getCFRunLoop", &[])
 }
-extern "C" fn schedule(o: Id, _: Sel, l: Id, mode: Id) {
+extern "C-unwind" fn schedule(o: Id, _: Sel, l: Id, mode: Id) {
     seated(o);
     let new = attach(loop_of(l), mode);
     if let Some(s) = seats().get_mut(&(o as usize)) {
@@ -57,7 +57,7 @@ extern "C" fn schedule(o: Id, _: Sel, l: Id, mode: Id) {
         s.push(new);
     }
 }
-extern "C" fn unschedule(o: Id, _: Sel, l: Id, mode: Id) {
+extern "C-unwind" fn unschedule(o: Id, _: Sel, l: Id, mode: Id) {
     seated(o);
     if let Some(s) = seats().get_mut(&(o as usize)) {
         s.retain(|x| !x.is(loop_of(l), mode));
@@ -114,7 +114,7 @@ fn service(s: &Service) -> Id {
     store(o, "port", Kind::Int, -1i64 as u64);
     o
 }
-extern "C" fn b_search(this: Id, _: Sel, of: Id, _domain: Id) {
+extern "C-unwind" fn b_search(this: Id, _: Sel, of: Id, _domain: Id) {
     let k = kind(&string(of).unwrap_or_default());
     if k.is_empty() {
         return tell(this, "netServiceBrowser:didNotSearch:", &[trouble(BAD_ARGUMENT) as usize]);
@@ -141,22 +141,22 @@ extern "C" fn b_search(this: Id, _: Sel, of: Id, _domain: Id) {
     }));
     set_work(this, Some(w));
 }
-extern "C" fn b_domains(this: Id, _: Sel) {
+extern "C-unwind" fn b_domains(this: Id, _: Sel) {
     tell(this, "netServiceBrowserWillSearch:", &[]);
     tell(this, "netServiceBrowser:didFindDomain:moreComing:", &[text("local.") as usize, 0]);
 }
-extern "C" fn b_stop(this: Id, _: Sel) {
+extern "C-unwind" fn b_stop(this: Id, _: Sel) {
     if set_work(this, None) {
         tell(this, "netServiceBrowserDidStopSearch:", &[]);
     }
 }
-extern "C" fn gone(this: Id, _: Sel) {
+extern "C-unwind" fn gone(this: Id, _: Sel) {
     set_work(this, None);
     let old = seats().remove(&(this as usize));
     drop(old);
 }
 
-extern "C" fn s_init_port(this: Id, _: Sel, domain: Id, of: Id, name: Id, port: i32) -> Id {
+extern "C-unwind" fn s_init_port(this: Id, _: Sel, domain: Id, of: Id, name: Id, port: i32) -> Id {
     store(this, "domain", Kind::Copy, if string(domain).unwrap_or_default().is_empty() { text("local.") } else { domain } as u64);
     store(this, "type", Kind::Copy, of as u64);
     let name = if string(name).unwrap_or_default().is_empty() { text(&host_name()) } else { name };
@@ -164,19 +164,19 @@ extern "C" fn s_init_port(this: Id, _: Sel, domain: Id, of: Id, name: Id, port: 
     store(this, "port", Kind::Int, port as i64 as u64);
     this
 }
-extern "C" fn s_init(this: Id, s: Sel, domain: Id, of: Id, name: Id) -> Id {
+extern "C-unwind" fn s_init(this: Id, s: Sel, domain: Id, of: Id, name: Id) -> Id {
     s_init_port(this, s, domain, of, name, -1)
 }
-extern "C" fn s_port(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn s_port(this: Id, _: Sel) -> isize {
     load(this, "port") as i64 as isize
 }
 fn plain(this: Id) -> Service {
     Service { name: word(this, "name"), kind: kind(&word(this, "type")), port: s_port(this, std::ptr::null()).clamp(0, 65535) as u16, text: bytes(get(this, "TXT")), ..Default::default() }
 }
-extern "C" fn s_publish(this: Id, s: Sel) {
+extern "C-unwind" fn s_publish(this: Id, s: Sel) {
     s_publish_with(this, s, 0);
 }
-extern "C" fn s_publish_with(this: Id, _: Sel, _options: usize) {
+extern "C-unwind" fn s_publish_with(this: Id, _: Sel, _options: usize) {
     let s = plain(this);
     if s.kind.is_empty() || s.port == 0 {
         return tell(this, "netService:didNotPublish:", &[trouble(BAD_ARGUMENT) as usize]);
@@ -217,7 +217,7 @@ fn resolve(this: Id) {
     }));
     set_work(this, Some(w));
 }
-extern "C" fn s_resolve_in(this: Id, _: Sel, seconds: f64) {
+extern "C-unwind" fn s_resolve_in(this: Id, _: Sel, seconds: f64) {
     tell(this, "netServiceWillResolve:", &[]);
     store(this, "resolving", Kind::Int, 1);
     resolve(this);
@@ -235,39 +235,39 @@ extern "C" fn s_resolve_in(this: Id, _: Sel, seconds: f64) {
         });
     }
 }
-extern "C" fn s_resolve(this: Id, s: Sel) {
+extern "C-unwind" fn s_resolve(this: Id, s: Sel) {
     s_resolve_in(this, s, 5.0);
 }
-extern "C" fn s_stop(this: Id, _: Sel) {
+extern "C-unwind" fn s_stop(this: Id, _: Sel) {
     store(this, "resolving", Kind::Int, 0);
     if set_work(this, None) {
         tell(this, "netServiceDidStop:", &[]);
     }
 }
-extern "C" fn s_addresses(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn s_addresses(this: Id, _: Sel) -> Id {
     let a = get(this, "at");
     if a.is_null() { array(Vec::new()) } else { a }
 }
-extern "C" fn s_text(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn s_text(this: Id, _: Sel) -> Id {
     get(this, "TXT")
 }
-extern "C" fn s_set_text(this: Id, _: Sel, d: Id) -> bool {
+extern "C-unwind" fn s_set_text(this: Id, _: Sel, d: Id) -> bool {
     store(this, "TXT", Kind::Copy, d as u64);
     if let Some(w) = works().get(&(this as usize)) {
         w.change_text(bytes(d));
     }
     true
 }
-extern "C" fn s_monitor(this: Id, _: Sel) {
+extern "C-unwind" fn s_monitor(this: Id, _: Sel) {
     store(this, "monitors", Kind::Int, 1);
     if !works().contains_key(&(this as usize)) {
         resolve(this);
     }
 }
-extern "C" fn s_no_monitor(this: Id, _: Sel) {
+extern "C-unwind" fn s_no_monitor(this: Id, _: Sel) {
     store(this, "monitors", Kind::Int, 0);
 }
-extern "C" fn s_from_text(_: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn s_from_text(_: Id, _: Sel, d: Id) -> Id {
     let t = send(class("NSMutableDictionary"), "dictionary", &[]);
     for (k, v) in text_pairs(&bytes(d)) {
         let v = v.map_or_else(|| send(class("NSNull"), "null", &[]), |v| data(&v));
@@ -275,7 +275,7 @@ extern "C" fn s_from_text(_: Id, _: Sel, d: Id) -> Id {
     }
     t
 }
-extern "C" fn s_to_text(_: Id, _: Sel, t: Id) -> Id {
+extern "C-unwind" fn s_to_text(_: Id, _: Sel, t: Id) -> Id {
     let pairs: Vec<(String, Option<Vec<u8>>)> = list(send(t, "allKeys", &[]))
         .into_iter()
         .filter_map(|k| {
@@ -285,10 +285,10 @@ extern "C" fn s_to_text(_: Id, _: Sel, t: Id) -> Id {
         .collect();
     data(&text_record(&pairs))
 }
-extern "C" fn s_equal(this: Id, _: Sel, o: Id) -> bool {
+extern "C-unwind" fn s_equal(this: Id, _: Sel, o: Id) -> bool {
     this == o || is_a(o, "NSNetService") && ["name", "type", "domain"].iter().all(|k| word(this, k).eq_ignore_ascii_case(&word(o, k)))
 }
-extern "C" fn s_hash(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn s_hash(this: Id, _: Sel) -> usize {
     word(this, "name").to_lowercase().bytes().fold(5381, |h: usize, b| h.wrapping_mul(33) ^ b as usize)
 }
 /// They tell on the main thread, which every app looks after.

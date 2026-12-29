@@ -22,7 +22,7 @@ pub(crate) fn insert(to: Id, text: Id) {
 }
 
 /// The context of a view: always the same, and only for one that takes text.
-extern "C" fn context_of(view: Id, _: Sel) -> Id {
+extern "C-unwind" fn context_of(view: Id, _: Sel) -> Id {
     if !takes_text(view) {
         return NIL;
     }
@@ -34,21 +34,21 @@ extern "C" fn context_of(view: Id, _: Sel) -> Id {
     props::store(view, "inputContext", Kind::Strong, made as u64);
     made
 }
-extern "C" fn init(this: Id, _: Sel, client: Id) -> Id {
+extern "C-unwind" fn init(this: Id, _: Sel, client: Id) -> Id {
     // The view keeps its context, so the context does not keep the view.
     props::store(this, "client", Kind::Assign, client as u64);
     this
 }
-extern "C" fn client(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn client(this: Id, _: Sel) -> Id {
     props::load(this, "client") as Id
 }
-extern "C" fn current(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn current(_: Id, _: Sel) -> Id {
     let window = send(crate::app::shared_application(), "keyWindow", &[]);
     let first = if window.is_null() { NIL } else { send(window, "firstResponder", &[]) };
     if first.is_null() || !responds(first, "inputContext") { NIL } else { send(first, "inputContext", &[]) }
 }
 /// Whether the event became text or a command.
-extern "C" fn handle(this: Id, _: Sel, event: Id) -> bool {
+extern "C-unwind" fn handle(this: Id, _: Sel, event: Id) -> bool {
     const KEY_DOWN: usize = 10;
     const COMMAND: usize = 1 << 20;
     let client = client(this, std::ptr::null());
@@ -58,13 +58,13 @@ extern "C" fn handle(this: Id, _: Sel, event: Id) -> bool {
     send(client, "interpretKeyEvents:", &[array(vec![event]) as usize]);
     true
 }
-extern "C" fn nothing(_: Id, _: Sel) {
+extern "C-unwind" fn nothing(_: Id, _: Sel) {
     // There is no text being composed that this could end, and no window of an input method to move.
 }
-extern "C" fn sources(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn sources(_: Id, _: Sel) -> Id {
     array(crate::keyboard_layout::source_names().iter().map(|n| text(n)).collect())
 }
-extern "C" fn source(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn source(_: Id, _: Sel) -> Id {
     text(&crate::keyboard_layout::current_source_name())
 }
 

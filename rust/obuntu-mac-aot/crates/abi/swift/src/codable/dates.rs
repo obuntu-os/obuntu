@@ -75,7 +75,7 @@ pub fn from_formatter(formatter: u64, s: &str) -> Option<f64> {
     }
     let sel = intern_sel("timeIntervalSinceReferenceDate");
     let imp = class_getMethodImplementation(object_getClass(date), sel);
-    let f: extern "C" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
+    let f: extern "C-unwind" fn(*mut c_void, *const c_char) -> f64 = unsafe { std::mem::transmute(imp) };
     Some(f(date, sel))
 }
 

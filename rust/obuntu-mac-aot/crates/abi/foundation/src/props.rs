@@ -160,7 +160,7 @@ fn get_raw(obj: *mut c_void, sel: *const c_char) -> Option<(Val, Kind)> {
     ))
 }
 
-extern "C" fn get_obj(obj: *mut c_void, sel: *const c_char) -> usize {
+extern "C-unwind" fn get_obj(obj: *mut c_void, sel: *const c_char) -> usize {
     match get_raw(obj, sel) {
         Some((Val::Obj(p), _)) => p,
         Some((Val::Int(v), _)) => v as usize,
@@ -168,7 +168,7 @@ extern "C" fn get_obj(obj: *mut c_void, sel: *const c_char) -> usize {
     }
 }
 
-extern "C" fn get_real(obj: *mut c_void, sel: *const c_char) -> f64 {
+extern "C-unwind" fn get_real(obj: *mut c_void, sel: *const c_char) -> f64 {
     match get_raw(obj, sel) {
         Some((Val::Real(v), _)) => v,
         _ => 0.0,
@@ -231,7 +231,7 @@ pub fn companion<T: Default + 'static>(obj: *mut c_void, key: &'static str) -> *
     new
 }
 
-extern "C" fn set_val(obj: *mut c_void, sel: *const c_char, val: u64) {
+extern "C-unwind" fn set_val(obj: *mut c_void, sel: *const c_char, val: u64) {
     if let Some((key, kind, _)) = lookup(obj, sel) {
         if kind != Kind::Real {
             store(obj, key, kind, val);
@@ -239,7 +239,7 @@ extern "C" fn set_val(obj: *mut c_void, sel: *const c_char, val: u64) {
     }
 }
 
-extern "C" fn set_real(obj: *mut c_void, sel: *const c_char, val: f64) {
+extern "C-unwind" fn set_real(obj: *mut c_void, sel: *const c_char, val: f64) {
     if let Some((key, kind, _)) = lookup(obj, sel) {
         store(obj, key, kind, val.to_bits());
     }

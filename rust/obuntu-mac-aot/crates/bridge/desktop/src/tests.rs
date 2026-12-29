@@ -79,7 +79,7 @@ fn heard_of(what: &str) -> Option<String> {
     let at = h.iter().position(|t| t.contains(what))?;
     Some(h.remove(at))
 }
-extern "C" fn on_response(_: Id, _: Sel, _: Id, r: Id, done: Id) {
+extern "C-unwind" fn on_response(_: Id, _: Sel, _: Id, r: Id, done: Id) {
     let request = send(send(r, "notification", &[]), "request", &[]);
     let field = |o: Id, k: &str| string(send(o, k, &[])).unwrap_or_default();
     let written = if responds(r, "userText") { field(r, "userText") } else { String::new() };
@@ -105,7 +105,7 @@ fn a_notification_is_shown_and_its_answer_heard() {
 
     let open = send(class("UNNotificationAction"), "actionWithIdentifier:title:options:", &[text("open") as usize, text("Open it") as usize, 0]);
     let categories = class("UNTextInputNotificationAction");
-    let make: extern "C" fn(Id, Sel, Id, Id, usize, Id, Id) -> Id = {
+    let make: extern "C-unwind" fn(Id, Sel, Id, Id, usize, Id, Id) -> Id = {
         let sel = obuntu_abi_objc::selector::intern_sel("actionWithIdentifier:title:options:textInputButtonTitle:textInputPlaceholder:");
         let f = obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(categories), sel);
         unsafe { std::mem::transmute(f) }
@@ -146,7 +146,7 @@ fn a_notification_is_shown_and_its_answer_heard() {
     let soon = {
         let sel = obuntu_abi_objc::selector::intern_sel("triggerWithTimeInterval:repeats:");
         let c = class("UNTimeIntervalNotificationTrigger");
-        let f: extern "C" fn(Id, Sel, f64, bool) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(c), sel)) };
+        let f: extern "C-unwind" fn(Id, Sel, f64, bool) -> Id = unsafe { std::mem::transmute(obuntu_abi_objc::runtime::class_getMethodImplementation(obuntu_abi_objc::runtime::object_getClass(c), sel)) };
         f(c, sel, 0.05, false)
     };
     let from = Instant::now();
@@ -169,7 +169,7 @@ fn a_notification_is_shown_and_its_answer_heard() {
 
 #[test]
 fn older_notifications_are_shown_too() {
-    extern "C" fn activated(_: Id, _: Sel, _: Id, n: Id) {
+    extern "C-unwind" fn activated(_: Id, _: Sel, _: Id, n: Id) {
         HEARD.lock().unwrap().push(format!("{} {}", string(send(n, "identifier", &[])).unwrap_or_default(), send(n, "activationType", &[]) as usize));
     }
     let _turn = turn();
@@ -381,7 +381,7 @@ fn bar_asks(d: &Desktop, path: &str, interface: &str, member: &str, body: Vec<Va
 }
 static BAR_KNOWS: Mutex<String> = Mutex::new(String::new());
 static PRESSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-extern "C" fn pressed(_: Id, _: Sel, from: Id) {
+extern "C-unwind" fn pressed(_: Id, _: Sel, from: Id) {
     let said = if is_a(from, "NSMenuItem") { string(send(from, "title", &[])).unwrap() } else { "the button".into() };
     PRESSED.lock().unwrap().push(said);
 }

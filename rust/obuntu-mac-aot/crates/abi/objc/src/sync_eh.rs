@@ -178,7 +178,7 @@ pub extern "C" fn objc_retainBlock(blk: *mut c_void) -> *mut c_void {
     if blk.is_null() { std::ptr::null_mut() } else { crate::blocks::block_copy(blk) }
 }
 
-pub extern "C" fn objc_getProperty(
+pub extern "C-unwind" fn objc_getProperty(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     offset: isize,
@@ -191,7 +191,7 @@ pub extern "C" fn objc_getProperty(
     objc_autorelease(objc_retain(val))
 }
 
-pub extern "C" fn objc_setProperty_nonatomic(
+pub extern "C-unwind" fn objc_setProperty_nonatomic(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     new_val: *mut c_void,
@@ -204,7 +204,7 @@ pub extern "C" fn objc_setProperty_nonatomic(
     objc_storeStrong(slot, new_val);
 }
 
-pub extern "C" fn objc_setProperty_copy(
+pub extern "C-unwind" fn objc_setProperty_copy(
     obj: *mut c_void,
     _sel: *const std::ffi::c_char,
     new_val: *mut c_void,

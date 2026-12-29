@@ -209,10 +209,10 @@ fn open_path(class: Id, path: Id, flags: i32, error: *mut Id) -> Id {
 }
 macro_rules! openers {
     ($($path:ident $url:ident $flags:expr;)*) => { $(
-        extern "C" fn $path(class: Id, _: Sel, path: Id) -> Id {
+        extern "C-unwind" fn $path(class: Id, _: Sel, path: Id) -> Id {
             open_path(class, path, $flags, std::ptr::null_mut())
         }
-        extern "C" fn $url(class: Id, _: Sel, url: Id, error: *mut Id) -> Id {
+        extern "C-unwind" fn $url(class: Id, _: Sel, url: Id, error: *mut Id) -> Id {
             open_path(class, send(url, "path", &[]), $flags, error)
         }
     )* };
@@ -232,27 +232,27 @@ fn standard(class: Id, which: usize) -> Id {
     }
     known[which] as Id
 }
-extern "C" fn fh_stdin(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_stdin(class: Id, _: Sel) -> Id {
     standard(class, 0)
 }
-extern "C" fn fh_stdout(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_stdout(class: Id, _: Sel) -> Id {
     standard(class, 1)
 }
-extern "C" fn fh_stderr(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_stderr(class: Id, _: Sel) -> Id {
     standard(class, 2)
 }
-extern "C" fn fh_null(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_null(class: Id, _: Sel) -> Id {
     standard(class, 3)
 }
-extern "C" fn fh_init(this: Id, _: Sel, fd: i32) -> Id {
+extern "C-unwind" fn fh_init(this: Id, _: Sel, fd: i32) -> Id {
     with::<Handle, _>(this, |h| (h.fd, h.owned) = (fd, false));
     this
 }
-extern "C" fn fh_init_close(this: Id, _: Sel, fd: i32, owned: bool) -> Id {
+extern "C-unwind" fn fh_init_close(this: Id, _: Sel, fd: i32, owned: bool) -> Id {
     with::<Handle, _>(this, |h| (h.fd, h.owned) = (fd, owned));
     this
 }
-extern "C" fn fh_fd(this: Id, _: Sel) -> i32 {
+extern "C-unwind" fn fh_fd(this: Id, _: Sel) -> i32 {
     fd(this)
 }
 extern "C-unwind" fn fh_read_end(this: Id, _: Sel) -> Id {
@@ -264,16 +264,16 @@ extern "C-unwind" fn fh_read_length(this: Id, _: Sel, n: usize) -> Id {
 extern "C-unwind" fn fh_available(this: Id, _: Sel) -> Id {
     data(&or_raise(available(fd(this))))
 }
-extern "C" fn fh_read_end_error(this: Id, _: Sel, error: *mut Id) -> Id {
+extern "C-unwind" fn fh_read_end_error(this: Id, _: Sel, error: *mut Id) -> Id {
     report(read_all(fd(this), usize::MAX), error, false).map_or(NIL, |b| data(&b))
 }
-extern "C" fn fh_read_length_error(this: Id, _: Sel, n: usize, error: *mut Id) -> Id {
+extern "C-unwind" fn fh_read_length_error(this: Id, _: Sel, n: usize, error: *mut Id) -> Id {
     report(read_all(fd(this), n), error, false).map_or(NIL, |b| data(&b))
 }
 extern "C-unwind" fn fh_write(this: Id, _: Sel, d: Id) {
     or_raise(write_all(fd(this), &nsdata_to_vec(d).unwrap_or_default()))
 }
-extern "C" fn fh_write_error(this: Id, _: Sel, d: Id, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_write_error(this: Id, _: Sel, d: Id, error: *mut Id) -> bool {
     report(write_all(fd(this), &nsdata_to_vec(d).unwrap_or_default()), error, true).is_some()
 }
 extern "C-unwind" fn fh_offset(this: Id, _: Sel) -> u64 {
@@ -288,13 +288,13 @@ extern "C-unwind" fn fh_to(this: Id, _: Sel, at: u64) {
 fn give_offset(r: Result<u64, Error>, out: *mut u64, error: *mut Id) -> bool {
     report(r, error, false).map(|n| if !out.is_null() { unsafe { *out = n } }).is_some()
 }
-extern "C" fn fh_offset_error(this: Id, _: Sel, out: *mut u64, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_offset_error(this: Id, _: Sel, out: *mut u64, error: *mut Id) -> bool {
     give_offset(seek(fd(this), 0, 1), out, error)
 }
-extern "C" fn fh_to_end_error(this: Id, _: Sel, out: *mut u64, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_to_end_error(this: Id, _: Sel, out: *mut u64, error: *mut Id) -> bool {
     give_offset(seek(fd(this), 0, 2), out, error)
 }
-extern "C" fn fh_to_error(this: Id, _: Sel, at: u64, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_to_error(this: Id, _: Sel, at: u64, error: *mut Id) -> bool {
     give_offset(seek(fd(this), at as i64, 0), std::ptr::null_mut(), error)
 }
 /// Cuts the file at a place, and goes there.
@@ -310,22 +310,22 @@ fn synchronize(fd: i32) -> Result<(), Error> {
 extern "C-unwind" fn fh_cut(this: Id, _: Sel, at: u64) {
     or_raise(cut(fd(this), at))
 }
-extern "C" fn fh_cut_error(this: Id, _: Sel, at: u64, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_cut_error(this: Id, _: Sel, at: u64, error: *mut Id) -> bool {
     report(cut(fd(this), at), error, true).is_some()
 }
 extern "C-unwind" fn fh_sync(this: Id, _: Sel) {
     or_raise(synchronize(fd(this)))
 }
-extern "C" fn fh_sync_error(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_sync_error(this: Id, _: Sel, error: *mut Id) -> bool {
     report(synchronize(fd(this)), error, true).is_some()
 }
 fn shut(this: Id) -> Result<(), Error> {
     with::<Handle, _>(this, Handle::shut)
 }
-extern "C" fn fh_close(this: Id, _: Sel) {
+extern "C-unwind" fn fh_close(this: Id, _: Sel) {
     let _ = shut(this);
 }
-extern "C" fn fh_close_error(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn fh_close_error(this: Id, _: Sel, error: *mut Id) -> bool {
     report(shut(this), error, true).is_some()
 }
 fn watch(this: Id, block: Id, events: i16, slot: fn(&mut Handle) -> &mut Option<Arc<Watch>>) {
@@ -334,16 +334,16 @@ fn watch(this: Id, block: Id, events: i16, slot: fn(&mut Handle) -> &mut Option<
         old.end();
     }
 }
-extern "C" fn fh_set_readable(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn fh_set_readable(this: Id, _: Sel, block: Id) {
     watch(this, block, POLLIN, |h| &mut h.reading);
 }
-extern "C" fn fh_set_writable(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn fh_set_writable(this: Id, _: Sel, block: Id) {
     watch(this, block, POLLOUT, |h| &mut h.writing);
 }
-extern "C" fn fh_readable(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_readable(this: Id, _: Sel) -> Id {
     with::<Handle, _>(this, |h| h.reading.as_ref().map_or(NIL, |w| w.block.get()))
 }
-extern "C" fn fh_writable(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn fh_writable(this: Id, _: Sel) -> Id {
     with::<Handle, _>(this, |h| h.writing.as_ref().map_or(NIL, |w| w.block.get()))
 }
 
@@ -403,16 +403,16 @@ fn fill_pipe(this: Id) -> Id {
     with::<Pipe, _>(this, |p| *p = ends);
     this
 }
-extern "C" fn pipe_init(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pipe_init(this: Id, _: Sel) -> Id {
     fill_pipe(this)
 }
-extern "C" fn pipe_make(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn pipe_make(class: Id, _: Sel) -> Id {
     fill_pipe(make(class, Pipe::default()))
 }
-extern "C" fn pipe_reading(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pipe_reading(this: Id, _: Sel) -> Id {
     with::<Pipe, _>(this, |p| p.0.get())
 }
-extern "C" fn pipe_writing(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn pipe_writing(this: Id, _: Sel) -> Id {
     with::<Pipe, _>(this, |p| p.1.get())
 }
 
@@ -448,10 +448,10 @@ fn ended(o: &Outcome) -> Option<(i32, bool)> {
 
 macro_rules! kept {
     ($($get:ident $set:ident $field:ident $([$i:expr])?;)*) => { $(
-        extern "C" fn $get(this: Id, _: Sel) -> Id {
+        extern "C-unwind" fn $get(this: Id, _: Sel) -> Id {
             task(this, |t| t.$field$([$i])?.clone()).get()
         }
-        extern "C" fn $set(this: Id, _: Sel, v: Id) {
+        extern "C-unwind" fn $set(this: Id, _: Sel, v: Id) {
             // A copy is Apple's rule for the plain values; pipes and handles are shared.
             let v = Held::new(v);
             let _old = task(this, |t| std::mem::replace(&mut t.$field$([$i])?, v));
@@ -470,29 +470,29 @@ kept! {
 fn url(path: Id) -> Id {
     if path.is_null() { NIL } else { send(class("NSURL"), "fileURLWithPath:", &[path as usize]) }
 }
-extern "C" fn t_url(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn t_url(this: Id, s: Sel) -> Id {
     url(t_path(this, s))
 }
-extern "C" fn t_set_url(this: Id, s: Sel, u: Id) {
+extern "C-unwind" fn t_set_url(this: Id, s: Sel, u: Id) {
     t_set_path(this, s, send(u, "path", &[]));
 }
-extern "C" fn t_directory_url(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn t_directory_url(this: Id, s: Sel) -> Id {
     url(t_directory(this, s))
 }
-extern "C" fn t_set_directory_url(this: Id, s: Sel, u: Id) {
+extern "C-unwind" fn t_set_directory_url(this: Id, s: Sel, u: Id) {
     t_set_directory(this, s, send(u, "path", &[]));
 }
-extern "C" fn t_handler(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn t_handler(this: Id, _: Sel) -> Id {
     task(this, |t| t.handler.clone()).get()
 }
-extern "C" fn t_set_handler(this: Id, _: Sel, block: Id) {
+extern "C-unwind" fn t_set_handler(this: Id, _: Sel, block: Id) {
     let block = keep_block(block);
     let _old = task(this, |t| std::mem::replace(&mut t.handler, block));
 }
-extern "C" fn t_quality(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn t_quality(this: Id, _: Sel) -> isize {
     task(this, |t| t.quality)
 }
-extern "C" fn t_set_quality(this: Id, _: Sel, q: isize) {
+extern "C-unwind" fn t_set_quality(this: Id, _: Sel, q: isize) {
     task(this, |t| t.quality = q);
 }
 
@@ -506,7 +506,7 @@ fn launch(this: Id) -> Result<(), Error> {
     let path = string(path.get()).ok_or_else(|| bad("launch path not set"))?;
     let arguments: Vec<String> = crate::collections::nsarray_to_vec(arguments.get()).unwrap_or_default().into_iter().filter_map(string).collect();
     let (program, arguments) = obuntu_abi_darwin::programs::command_for(&path, &arguments);
-    let mut command = std::process::Command::new(program);
+    let mut command = std::process::Command::new(&program);
     command.args(arguments);
     if !environment.get().is_null() {
         command.env_clear();
@@ -516,6 +516,11 @@ fn launch(this: Id) -> Result<(), Error> {
             }
         }
     }
+    // A shell is to start Mac programs too.
+    let own = std::env::var_os("LD_PRELOAD");
+    let had = command.get_envs().find(|(k, _)| *k == "LD_PRELOAD").map_or(own.as_deref(), |(_, v)| v);
+    let more = obuntu_abi_darwin::programs::for_a_shell(&program, had);
+    command.envs(more.into_iter().flatten());
     if let Some(d) = string(directory.get()) {
         command.current_dir(d);
     }
@@ -576,7 +581,7 @@ extern "C-unwind" fn t_launch(this: Id, _: Sel) {
         crate::extras::raise("NSInvalidArgumentException", &e.to_string());
     }
 }
-extern "C" fn t_launch_error(this: Id, _: Sel, error: *mut Id) -> bool {
+extern "C-unwind" fn t_launch_error(this: Id, _: Sel, error: *mut Id) -> bool {
     let r = launch(this);
     if let (Err(e), false) = (&r, error.is_null()) {
         let path = string(t_path(this, std::ptr::null()));
@@ -589,7 +594,7 @@ extern "C-unwind" fn t_launched(class: Id, _: Sel, path: Id, arguments: Id) -> I
     t_launch(t, std::ptr::null());
     t
 }
-extern "C" fn t_launched_url(class: Id, s: Sel, url: Id, arguments: Id, error: *mut Id, handler: Id) -> Id {
+extern "C-unwind" fn t_launched_url(class: Id, s: Sel, url: Id, arguments: Id, error: *mut Id, handler: Id) -> Id {
     let t = make(class, Task { path: Held::new(send(url, "path", &[])), arguments: Held::new(arguments), ..Task::default() });
     t_set_handler(t, s, handler);
     if t_launch_error(t, s, error) { t } else { NIL }
@@ -613,22 +618,22 @@ fn signal(this: Id, s: i32) -> bool {
     let running = outcome(this).is_some_and(|o| ended(&o).is_none());
     running && unsafe { kill(task(this, |t| t.pid), s) } == 0
 }
-extern "C" fn t_terminate(this: Id, _: Sel) {
+extern "C-unwind" fn t_terminate(this: Id, _: Sel) {
     signal(this, 15);
 }
-extern "C" fn t_interrupt(this: Id, _: Sel) {
+extern "C-unwind" fn t_interrupt(this: Id, _: Sel) {
     signal(this, 2);
 }
-extern "C" fn t_suspend(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_suspend(this: Id, _: Sel) -> bool {
     signal(this, 19)
 }
-extern "C" fn t_resume(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_resume(this: Id, _: Sel) -> bool {
     signal(this, 18)
 }
-extern "C" fn t_running(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn t_running(this: Id, _: Sel) -> bool {
     outcome(this).is_some_and(|o| ended(&o).is_none())
 }
-extern "C" fn t_pid(this: Id, _: Sel) -> i32 {
+extern "C-unwind" fn t_pid(this: Id, _: Sel) -> i32 {
     task(this, |t| t.pid)
 }
 fn result(this: Id) -> (i32, bool) {

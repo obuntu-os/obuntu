@@ -17,24 +17,24 @@ const NOT_ALLOWED: usize = 2;
 fn cached<R>(o: Id, f: impl FnOnce(&mut Cached) -> R) -> R {
     with::<Cached, _>(o, f)
 }
-extern "C" fn cr_init_all(this: Id, _: Sel, response: Id, data: Id, info: Id, policy: usize) -> Id {
+extern "C-unwind" fn cr_init_all(this: Id, _: Sel, response: Id, data: Id, info: Id, policy: usize) -> Id {
     let new = Cached { response: Held::new(response), data: Held::new(objc_autorelease(send(data, "copy", &[]))), info: Held::new(info), policy };
     let _old = cached(this, |c| std::mem::replace(c, new));
     this
 }
-extern "C" fn cr_init(this: Id, s: Sel, response: Id, data: Id) -> Id {
+extern "C-unwind" fn cr_init(this: Id, s: Sel, response: Id, data: Id) -> Id {
     cr_init_all(this, s, response, data, NIL, 0)
 }
-extern "C" fn cr_response(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cr_response(this: Id, _: Sel) -> Id {
     cached(this, |c| c.response.clone()).get()
 }
-extern "C" fn cr_data(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cr_data(this: Id, _: Sel) -> Id {
     cached(this, |c| c.data.clone()).get()
 }
-extern "C" fn cr_info(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn cr_info(this: Id, _: Sel) -> Id {
     cached(this, |c| c.info.clone()).get()
 }
-extern "C" fn cr_policy(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn cr_policy(this: Id, _: Sel) -> usize {
     cached(this, |c| c.policy)
 }
 
@@ -81,14 +81,14 @@ fn now() -> f64 {
 }
 
 static SHARED: Mutex<usize> = Mutex::new(0);
-extern "C" fn uc_shared(class: Id, _: Sel) -> Id {
+extern "C-unwind" fn uc_shared(class: Id, _: Sel) -> Id {
     let mut s = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     if *s == 0 {
         *s = objc_retain(make(class, Cache::default())) as usize;
     }
     *s as Id
 }
-extern "C" fn uc_set_shared(_: Id, _: Sel, new: Id) {
+extern "C-unwind" fn uc_set_shared(_: Id, _: Sel, new: Id) {
     let new = if new.is_null() { 0 } else { objc_retain(new) as usize };
     let old = std::mem::replace(&mut *SHARED.lock().unwrap_or_else(|e| e.into_inner()), new);
     if old != 0 {
@@ -96,11 +96,11 @@ extern "C" fn uc_set_shared(_: Id, _: Sel, new: Id) {
         objc_autorelease(old as Id);
     }
 }
-extern "C" fn uc_init(this: Id, _: Sel, memory: usize, disk: usize, _place: Id) -> Id {
+extern "C-unwind" fn uc_init(this: Id, _: Sel, memory: usize, disk: usize, _place: Id) -> Id {
     cache(this, |c| (c.memory, c.disk) = (memory, disk));
     this
 }
-extern "C" fn uc_get(this: Id, _: Sel, request: Id) -> Id {
+extern "C-unwind" fn uc_get(this: Id, _: Sel, request: Id) -> Id {
     let k = key(request);
     cache(this, |c| {
         let i = c.entries.iter().position(|e| e.key == k)?;
@@ -111,7 +111,7 @@ extern "C" fn uc_get(this: Id, _: Sel, request: Id) -> Id {
     })
     .map_or(NIL, |v| objc_autorelease(objc_retain(v.get())))
 }
-extern "C" fn uc_store(this: Id, _: Sel, value: Id, request: Id) {
+extern "C-unwind" fn uc_store(this: Id, _: Sel, value: Id, request: Id) {
     if value.is_null() || cached(value, |c| c.policy) == NOT_ALLOWED {
         return;
     }
@@ -128,45 +128,45 @@ extern "C" fn uc_store(this: Id, _: Sel, value: Id, request: Id) {
         gone
     });
 }
-extern "C" fn uc_store_task(this: Id, s: Sel, value: Id, task: Id) {
+extern "C-unwind" fn uc_store_task(this: Id, s: Sel, value: Id, task: Id) {
     uc_store(this, s, value, send(task, "currentRequest", &[]));
 }
 extern "C-unwind" fn uc_get_task(this: Id, s: Sel, task: Id, done: Id) {
     call(done, &[uc_get(this, s, send(task, "currentRequest", &[])) as u64]);
 }
-extern "C" fn uc_remove(this: Id, _: Sel, request: Id) {
+extern "C-unwind" fn uc_remove(this: Id, _: Sel, request: Id) {
     let k = key(request);
     let _gone: Vec<Entry> = cache(this, |c| c.entries.extract_if(.., |e| e.key == k).collect());
 }
-extern "C" fn uc_remove_task(this: Id, s: Sel, task: Id) {
+extern "C-unwind" fn uc_remove_task(this: Id, s: Sel, task: Id) {
     uc_remove(this, s, send(task, "currentRequest", &[]));
 }
-extern "C" fn uc_clear(this: Id, _: Sel) {
+extern "C-unwind" fn uc_clear(this: Id, _: Sel) {
     let _gone = cache(this, |c| std::mem::take(&mut c.entries));
 }
-extern "C" fn uc_clear_since(this: Id, _: Sel, date: Id) {
+extern "C-unwind" fn uc_clear_since(this: Id, _: Sel, date: Id) {
     let since = crate::url_date::nsdate_to_unix_secs(date).unwrap_or(0.0);
     let _gone: Vec<Entry> = cache(this, |c| c.entries.extract_if(.., |e| e.stored >= since).collect());
 }
-extern "C" fn uc_memory(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn uc_memory(this: Id, _: Sel) -> usize {
     cache(this, |c| c.memory)
 }
-extern "C" fn uc_set_memory(this: Id, _: Sel, n: usize) {
+extern "C-unwind" fn uc_set_memory(this: Id, _: Sel, n: usize) {
     let _gone = cache(this, |c| {
         c.memory = n;
         c.fit()
     });
 }
-extern "C" fn uc_disk(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn uc_disk(this: Id, _: Sel) -> usize {
     cache(this, |c| c.disk)
 }
-extern "C" fn uc_set_disk(this: Id, _: Sel, n: usize) {
+extern "C-unwind" fn uc_set_disk(this: Id, _: Sel, n: usize) {
     cache(this, |c| c.disk = n);
 }
-extern "C" fn uc_memory_used(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn uc_memory_used(this: Id, _: Sel) -> usize {
     cache(this, |c| c.used())
 }
-extern "C" fn uc_disk_used(_: Id, _: Sel) -> usize {
+extern "C-unwind" fn uc_disk_used(_: Id, _: Sel) -> usize {
     0
 }
 

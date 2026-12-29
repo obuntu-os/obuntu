@@ -60,7 +60,7 @@ fn effect_colour(v: Id) -> [f32; 4] {
     let s = shade(material)[crate::color::is_dark_appearance() as usize];
     [s, s, s, 1.0]
 }
-extern "C" fn ve_draw(this: Id, _: Sel, _dirty: CGRect) {
+extern "C-unwind" fn ve_draw(this: Id, _: Sel, _dirty: CGRect) {
     let Some(c) = context() else { return };
     let (all, mask) = (rect_of(this, "bounds"), load(this, "maskImage") as Id);
     let [r, g, b, a] = effect_colour(this);
@@ -80,7 +80,7 @@ extern "C" fn ve_draw(this: Id, _: Sel, _dirty: CGRect) {
 }
 macro_rules! seen {
     ($($name:ident $key:literal $kind:expr;)*) => {
-        $(extern "C" fn $name(this: Id, _: Sel, v: u64) {
+        $(extern "C-unwind" fn $name(this: Id, _: Sel, v: u64) {
             store(this, $key, $kind, v);
             mark_window_of_view_dirty(this as usize);
         })*
@@ -92,17 +92,17 @@ seen! {
     set_state "state" Kind::Int;
     set_mask "maskImage" Kind::Strong;
 }
-extern "C" fn set_emphasized(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn set_emphasized(this: Id, _: Sel, yes: bool) {
     store(this, "emphasized", Kind::Int, yes as u64);
     mark_window_of_view_dirty(this as usize);
 }
-extern "C" fn is_emphasized(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn is_emphasized(this: Id, _: Sel) -> bool {
     load(this, "emphasized") != 0
 }
 
 // ---------------------------------------------------------------- Windows
 
-extern "C" fn w_center(this: Id, _: Sel) {
+extern "C-unwind" fn w_center(this: Id, _: Sel) {
     let own = send(this, "screen", &[]);
     let screen = if own.is_null() { send(class("NSScreen"), "mainScreen", &[]) } else { own };
     if screen.is_null() {
@@ -115,10 +115,10 @@ extern "C" fn w_center(this: Id, _: Sel) {
     send_real(this, "setFrameOrigin:", &at);
 }
 /// The desktop draws the shadows of windows; what the app wants of its own is kept for it.
-extern "C" fn w_shadow(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn w_shadow(this: Id, _: Sel) -> bool {
     load_or(this, "hasShadow", 1) != 0
 }
-extern "C" fn w_set_shadow(this: Id, _: Sel, yes: bool) {
+extern "C-unwind" fn w_set_shadow(this: Id, _: Sel, yes: bool) {
     store(this, "hasShadow", Kind::Int, yes as u64);
 }
 /// `CGSSetWindowAlpha`: by a window's number.
@@ -158,17 +158,17 @@ fn size_of(rep: Id) -> Option<CGSize> {
     (w > 0.0 && h > 0.0).then_some(CGSize { width: w, height: h })
 }
 const COPY: usize = 1;
-extern "C" fn r_draw_all(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) -> bool {
+extern "C-unwind" fn r_draw_all(this: Id, _: Sel, to: CGRect, from: CGRect, operation: usize, opacity: f64, respect: bool, _hints: Id) -> bool {
     draw_rep(this, to, from, operation, opacity, respect)
 }
-extern "C" fn r_draw_in(this: Id, _: Sel, to: CGRect) -> bool {
+extern "C-unwind" fn r_draw_in(this: Id, _: Sel, to: CGRect) -> bool {
     draw_rep(this, to, CGRect::default(), COPY, 1.0, true)
 }
-extern "C" fn r_draw_at(this: Id, _: Sel, at: CGPoint) -> bool {
+extern "C-unwind" fn r_draw_at(this: Id, _: Sel, at: CGPoint) -> bool {
     let size = size_of(this).unwrap_or_default();
     draw_rep(this, CGRect { origin: at, size }, CGRect::default(), COPY, 1.0, true)
 }
-extern "C" fn r_draw(this: Id, s: Sel) -> bool {
+extern "C-unwind" fn r_draw(this: Id, s: Sel) -> bool {
     r_draw_at(this, s, CGPoint::default())
 }
 
@@ -189,24 +189,24 @@ fn setting(of: &'static str, key: &'static str) -> Option<String> {
     known.insert(key, (Instant::now(), v.clone()));
     v
 }
-extern "C" fn less_motion(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn less_motion(_: Id, _: Sel) -> bool {
     setting("org.gnome.desktop.interface", "enable-animations").as_deref() == Some("false")
 }
-extern "C" fn more_contrast(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn more_contrast(_: Id, _: Sel) -> bool {
     setting("org.gnome.desktop.a11y.interface", "high-contrast").as_deref() == Some("true")
 }
 /// Nothing here is seen through already, so an app need not do what is hard to see through.
-extern "C" fn less_transparency(this: Id, s: Sel) -> bool {
+extern "C-unwind" fn less_transparency(this: Id, s: Sel) -> bool {
     more_contrast(this, s)
 }
-extern "C" fn turned_colours(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn turned_colours(_: Id, _: Sel) -> bool {
     setting("org.gnome.desktop.a11y.magnifier", "invert-lightness").as_deref() == Some("true") && setting("org.gnome.desktop.a11y.applications", "screen-magnifier-enabled").as_deref() == Some("true")
 }
-extern "C" fn shapes_too(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn shapes_too(_: Id, _: Sel) -> bool {
     // GNOME's "on/off shapes": what a switch says is not only its colour.
     setting("org.gnome.desktop.a11y.interface", "show-status-shapes").as_deref() == Some("true")
 }
-extern "C" fn screen_reader(_: Id, _: Sel) -> bool {
+extern "C-unwind" fn screen_reader(_: Id, _: Sel) -> bool {
     setting("org.gnome.desktop.a11y.applications", "screen-reader-enabled").as_deref() == Some("true")
 }
 

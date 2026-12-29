@@ -153,7 +153,7 @@ fn send5(o: Id, sel: &str, a: [Id; 5]) {
     let s = intern_sel(sel);
     let f = class_getMethodImplementation(object_getClass(o), s);
     if is_executable(f as usize) {
-        let f: extern "C" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(f) };
+        let f: extern "C-unwind" fn(Id, Sel, Id, Id, Id, Id, Id) = unsafe { std::mem::transmute(f) };
         return f(o, s, a[0], a[1], a[2], a[3], a[4]);
     }
     // Translated Apple-chip code, which takes eight arguments in registers.

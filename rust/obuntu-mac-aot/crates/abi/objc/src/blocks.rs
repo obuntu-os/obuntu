@@ -700,22 +700,22 @@ pub fn block_retain(obj: *mut c_void) -> *mut c_void {
     obj
 }
 
-extern "C" fn nsblock_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsblock_copy(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     block_copy(obj)
 }
-extern "C" fn nsblock_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn nsblock_copy_with_zone(obj: *mut c_void, _sel: *const c_char, _zone: *mut c_void) -> *mut c_void {
     block_copy(obj)
 }
-extern "C" fn nsblock_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsblock_retain(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     block_retain(obj)
 }
-extern "C" fn nsblock_release(obj: *mut c_void, _sel: *const c_char) {
+extern "C-unwind" fn nsblock_release(obj: *mut c_void, _sel: *const c_char) {
     block_release(obj)
 }
-extern "C" fn nsblock_autorelease(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn nsblock_autorelease(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     crate::dispatch::objc_autorelease(obj)
 }
-extern "C" fn nsblock_retain_count(obj: *mut c_void, _sel: *const c_char) -> usize {
+extern "C-unwind" fn nsblock_retain_count(obj: *mut c_void, _sel: *const c_char) -> usize {
     match block_kind(obj) {
         Some(BlockKind::Malloc) => {
             let flags = unsafe { &*(obj as *const BlockLiteral) }.flags.load(Ordering::Acquire);

@@ -150,7 +150,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         static DEALLOC_CALLED: AtomicBool = AtomicBool::new(false);
-        extern "C" fn fail_dealloc(_obj: *mut c_void, _sel: *const std::ffi::c_char) {
+        extern "C-unwind" fn fail_dealloc(_obj: *mut c_void, _sel: *const std::ffi::c_char) {
             DEALLOC_CALLED.store(true, Ordering::SeqCst);
         }
         let cls = objc_allocateClassPair(ns_object_class(), c"PartialInitDeallocGuard".as_ptr(), 0);

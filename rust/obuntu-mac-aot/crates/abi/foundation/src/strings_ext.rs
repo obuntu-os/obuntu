@@ -105,35 +105,35 @@ fn text(obj: *const c_void) -> String {
     nsstring_to_string(obj).unwrap_or_default()
 }
 
-extern "C" fn str_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
+extern "C-unwind" fn str_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
     result(compare_strings(&text(obj), &text(other), 0))
 }
-extern "C" fn str_compare_options(obj: *const c_void, _sel: *const c_char, other: *const c_void, opts: usize) -> isize {
+extern "C-unwind" fn str_compare_options(obj: *const c_void, _sel: *const c_char, other: *const c_void, opts: usize) -> isize {
     result(compare_strings(&text(obj), &text(other), opts))
 }
 /// `compare:options:range:` compares `range` of the receiver (UTF-16 units) with `other`.
-extern "C" fn str_compare_options_range(obj: *const c_void, _sel: *const c_char, other: *const c_void, opts: usize, loc: usize, len: usize) -> isize {
+extern "C-unwind" fn str_compare_options_range(obj: *const c_void, _sel: *const c_char, other: *const c_void, opts: usize, loc: usize, len: usize) -> isize {
     let units: Vec<u16> = text(obj).encode_utf16().collect();
     let start = loc.min(units.len());
     let end = loc.saturating_add(len).min(units.len());
     let part = String::from_utf16_lossy(&units[start..end]);
     result(compare_strings(&part, &text(other), opts))
 }
-extern "C" fn str_case_insensitive(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
+extern "C-unwind" fn str_case_insensitive(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
     result(compare_strings(&text(obj), &text(other), CASE_INSENSITIVE))
 }
-extern "C" fn str_localized_standard(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
+extern "C-unwind" fn str_localized_standard(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
     // Finder ordering: case- and diacritic-insensitive, numbers by value.
     result(compare_strings(&text(obj), &text(other), CASE_INSENSITIVE | DIACRITIC_INSENSITIVE | NUMERIC))
 }
 
-extern "C" fn str_is_absolute_path(obj: *const c_void, _sel: *const c_char) -> bool {
+extern "C-unwind" fn str_is_absolute_path(obj: *const c_void, _sel: *const c_char) -> bool {
     let t = text(obj);
     t.starts_with('/') || t.starts_with('~')
 }
 
 /// `getCString:maxLength:encoding:` (UTF-8 and ASCII; NUL-terminated, fails when too long).
-extern "C" fn str_get_cstring(obj: *const c_void, _sel: *const c_char, buf: *mut u8, max: usize, enc: usize) -> bool {
+extern "C-unwind" fn str_get_cstring(obj: *const c_void, _sel: *const c_char, buf: *mut u8, max: usize, enc: usize) -> bool {
     let t = text(obj);
     let Some(bytes) = crate::encodings::encode(&t, enc, false).filter(|_| !buf.is_null()) else { return false };
     if bytes.len() + 1 > max {
@@ -147,18 +147,18 @@ extern "C" fn str_get_cstring(obj: *const c_void, _sel: *const c_char, buf: *mut
 }
 
 /// `+defaultCStringEncoding`: the C-string encoding of the user's locale (UTF-8 on Linux).
-extern "C" fn str_default_cstring_encoding(_cls: *const ObjcClass, _sel: *const c_char) -> usize {
+extern "C-unwind" fn str_default_cstring_encoding(_cls: *const ObjcClass, _sel: *const c_char) -> usize {
     NS_UTF8_STRING_ENCODING
 }
 
 
-extern "C" fn str_long_long(obj: *const c_void, _sel: *const c_char) -> i64 {
+extern "C-unwind" fn str_long_long(obj: *const c_void, _sel: *const c_char) -> i64 {
     let t = text(obj);
     let t = t.trim_start();
     let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map_or(t.len(), |(i, _)| i);
     t[..end].parse().unwrap_or(0)
 }
-extern "C" fn str_float(obj: *const c_void, _sel: *const c_char) -> f32 {
+extern "C-unwind" fn str_float(obj: *const c_void, _sel: *const c_char) -> f32 {
     let t = text(obj);
     let t = t.trim();
     let end = t
@@ -170,7 +170,7 @@ extern "C" fn str_float(obj: *const c_void, _sel: *const c_char) -> f32 {
 
 // --- NSNumber ---
 
-extern "C" fn num_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
+extern "C-unwind" fn num_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
     let d = |o: *const c_void| crate::values::nsnumber_to_val(o).map(|n| n.as_f64()).unwrap_or(0.0);
     result(d(obj).partial_cmp(&d(other)).unwrap_or(Ordering::Equal))
 }
@@ -184,40 +184,40 @@ fn now_ref() -> f64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     now - APPLE_REF_EPOCH_OFFSET
 }
-extern "C" fn date_since_now(obj: *const c_void, _sel: *const c_char) -> f64 {
+extern "C-unwind" fn date_since_now(obj: *const c_void, _sel: *const c_char) -> f64 {
     date_ref(obj) - now_ref()
 }
-extern "C" fn date_init_since_1970(obj: *mut c_void, _sel: *const c_char, secs: f64) -> *mut c_void {
+extern "C-unwind" fn date_init_since_1970(obj: *mut c_void, _sel: *const c_char, secs: f64) -> *mut c_void {
     set_payload(obj, secs - APPLE_REF_EPOCH_OFFSET);
     obj
 }
-extern "C" fn date_init_since_ref(obj: *mut c_void, _sel: *const c_char, secs: f64) -> *mut c_void {
+extern "C-unwind" fn date_init_since_ref(obj: *mut c_void, _sel: *const c_char, secs: f64) -> *mut c_void {
     set_payload(obj, secs);
     obj
 }
-extern "C" fn date_init_since_now(obj: *mut c_void, _sel: *const c_char, delta: f64) -> *mut c_void {
+extern "C-unwind" fn date_init_since_now(obj: *mut c_void, _sel: *const c_char, delta: f64) -> *mut c_void {
     set_payload(obj, now_ref() + delta);
     obj
 }
-extern "C" fn date_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
+extern "C-unwind" fn date_init(obj: *mut c_void, _sel: *const c_char) -> *mut c_void {
     if unsafe { payload_ref::<f64>(obj) }.is_none() {
         set_payload(obj, now_ref());
     }
     obj
 }
-extern "C" fn date_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
+extern "C-unwind" fn date_compare(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> isize {
     result(date_ref(obj).partial_cmp(&date_ref(other)).unwrap_or(Ordering::Equal))
 }
-extern "C" fn date_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
+extern "C-unwind" fn date_is_equal(obj: *const c_void, _sel: *const c_char, other: *const c_void) -> bool {
     !other.is_null() && date_ref(obj) == date_ref(other)
 }
-extern "C" fn date_earlier(obj: *mut c_void, _sel: *const c_char, other: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn date_earlier(obj: *mut c_void, _sel: *const c_char, other: *mut c_void) -> *mut c_void {
     if other.is_null() || date_ref(obj) <= date_ref(other) { obj } else { other }
 }
-extern "C" fn date_later(obj: *mut c_void, _sel: *const c_char, other: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn date_later(obj: *mut c_void, _sel: *const c_char, other: *mut c_void) -> *mut c_void {
     if other.is_null() || date_ref(obj) >= date_ref(other) { obj } else { other }
 }
-extern "C" fn date_adding(obj: *const c_void, _sel: *const c_char, delta: f64) -> *mut c_void {
+extern "C-unwind" fn date_adding(obj: *const c_void, _sel: *const c_char, delta: f64) -> *mut c_void {
     let d = crate::url_date::nsdate_from_unix_secs(date_ref(obj) + delta + APPLE_REF_EPOCH_OFFSET);
     objc_autorelease(d)
 }

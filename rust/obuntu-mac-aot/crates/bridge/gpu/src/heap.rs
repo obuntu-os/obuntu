@@ -27,7 +27,7 @@ fn texture_size(d: Id) -> usize {
     let faces = if matches!(send(d, "textureType", &[]) as usize, CUBE | CUBES) { 6 } else { 1 };
     one * n("arrayLength") * n("sampleCount") * faces
 }
-extern "C" fn new_heap(_device: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn new_heap(_device: Id, _: Sel, d: Id) -> Id {
     let size = if d.is_null() { 0 } else { send(d, "size", &[]) as u64 };
     if size == 0 {
         return NIL;
@@ -54,7 +54,7 @@ fn make_part(h: Id, size: usize) -> Id {
     obuntu_abi_foundation::support::make(class(PART), Part(Held::new(h), size as u64))
 }
 /// The heap that a buffer or a texture is of.
-extern "C" fn heap_of(o: Id, _: Sel) -> Id {
+extern "C-unwind" fn heap_of(o: Id, _: Sel) -> Id {
     let part = load(o, "heap") as Id;
     if part.is_null() { NIL } else { with::<Part, _>(part, |p| p.0.get()) }
 }
@@ -73,23 +73,23 @@ fn part(h: Id, size: usize, make: impl FnOnce() -> Id) -> Id {
     }
     o
 }
-extern "C" fn new_buffer(h: Id, _: Sel, length: usize, options: usize) -> Id {
+extern "C-unwind" fn new_buffer(h: Id, _: Sel, length: usize, options: usize) -> Id {
     part(h, length, || send(device(), "newBufferWithLength:options:", &[length, options]))
 }
-extern "C" fn new_buffer_at(h: Id, s: Sel, length: usize, options: usize, _offset: usize) -> Id {
+extern "C-unwind" fn new_buffer_at(h: Id, s: Sel, length: usize, options: usize, _offset: usize) -> Id {
     new_buffer(h, s, length, options)
 }
-extern "C" fn new_texture(h: Id, _: Sel, d: Id) -> Id {
+extern "C-unwind" fn new_texture(h: Id, _: Sel, d: Id) -> Id {
     part(h, texture_size(d), || send(device(), "newTextureWithDescriptor:", &[d as usize]))
 }
-extern "C" fn new_texture_at(h: Id, s: Sel, d: Id, _offset: usize) -> Id {
+extern "C-unwind" fn new_texture_at(h: Id, s: Sel, d: Id, _offset: usize) -> Id {
     new_texture(h, s, d)
 }
-extern "C" fn room(h: Id, _: Sel, step: usize) -> usize {
+extern "C-unwind" fn room(h: Id, _: Sel, step: usize) -> usize {
     let left = (load(h, "size") as usize).saturating_sub(load(h, "usedSize") as usize);
     left / step.max(STEP) * step.max(STEP)
 }
-extern "C" fn purgeable(h: Id, _: Sel, state: usize) -> usize {
+extern "C-unwind" fn purgeable(h: Id, _: Sel, state: usize) -> usize {
     const KEEP_AS_IT_IS: usize = 1;
     const NOT_PURGEABLE: u64 = 2;
     let old = load_or(h, "purgeable", NOT_PURGEABLE);
@@ -99,16 +99,16 @@ extern "C" fn purgeable(h: Id, _: Sel, state: usize) -> usize {
     }
     old as usize
 }
-extern "C" fn its_device(_: Id, _: Sel) -> Id {
+extern "C-unwind" fn its_device(_: Id, _: Sel) -> Id {
     device()
 }
 /// A size, and where such a thing may begin.
 #[repr(C)]
 pub struct SizeAndAlign([u64; 2]);
-extern "C" fn buffer_needs(_: Id, _: Sel, length: usize, _options: usize) -> SizeAndAlign {
+extern "C-unwind" fn buffer_needs(_: Id, _: Sel, length: usize, _options: usize) -> SizeAndAlign {
     SizeAndAlign([up(length, STEP) as u64, STEP as u64])
 }
-extern "C" fn texture_needs(_: Id, _: Sel, d: Id) -> SizeAndAlign {
+extern "C-unwind" fn texture_needs(_: Id, _: Sel, d: Id) -> SizeAndAlign {
     SizeAndAlign([up(texture_size(d), STEP) as u64, STEP as u64])
 }
 

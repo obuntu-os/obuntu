@@ -262,7 +262,7 @@ fn instantiate_storyboard_scene(sb: *mut c_void, ident: &str, creator_block: *mu
     loaded.scene_controller
 }
 
-extern "C" fn sb_with_name_bundle(
+extern "C-unwind" fn sb_with_name_bundle(
     _cls: *mut c_void,
     _: *const c_char,
     name: usize,
@@ -299,7 +299,7 @@ pub(crate) fn load_main_menu_scene() {
     }
 }
 
-extern "C" fn sb_main_storyboard(
+extern "C-unwind" fn sb_main_storyboard(
     cls: *mut c_void,
     sel: *const c_char,
     _: usize,
@@ -324,7 +324,7 @@ extern "C" fn sb_main_storyboard(
     sb_with_name_bundle(cls, sel, val as usize, main_b as usize, 0, 0)
 }
 
-extern "C" fn sb_instantiate_initial(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn sb_instantiate_initial(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let ident = storyboards()
         .lock()
         .unwrap()
@@ -336,7 +336,7 @@ extern "C" fn sb_instantiate_initial(obj: *mut c_void, _: *const c_char, _: usiz
     }
 }
 
-extern "C" fn sb_instantiate_initial_creator(
+extern "C-unwind" fn sb_instantiate_initial_creator(
     obj: *mut c_void,
     _: *const c_char,
     creator: usize,
@@ -355,7 +355,7 @@ extern "C" fn sb_instantiate_initial_creator(
     }
 }
 
-extern "C" fn sb_instantiate_with_id(
+extern "C-unwind" fn sb_instantiate_with_id(
     obj: *mut c_void,
     _: *const c_char,
     ident: usize,
@@ -370,7 +370,7 @@ extern "C" fn sb_instantiate_with_id(
     instantiate_storyboard_scene(obj, &id, std::ptr::null_mut())
 }
 
-extern "C" fn sb_instantiate_with_id_creator(
+extern "C-unwind" fn sb_instantiate_with_id_creator(
     obj: *mut c_void,
     _: *const c_char,
     ident: usize,
@@ -397,7 +397,7 @@ fn support() -> &'static Mutex<SupportState> {
     SUPPORT.get_or_init(|| Mutex::new(SupportState::default()))
 }
 
-extern "C" fn segue_init(
+extern "C-unwind" fn segue_init(
     obj: *mut c_void,
     _: *const c_char,
     ident: usize,
@@ -409,18 +409,18 @@ extern "C" fn segue_init(
     support().lock().unwrap().segue_info.insert(obj as usize, (id, src, dst));
     obj
 }
-extern "C" fn segue_ident(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn segue_ident(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let id = support().lock().unwrap().segue_info.get(&(obj as usize)).map(|(s, _, _)| s.clone()).unwrap_or_default();
     init_foundation_classes();
     nsstring_from_str(&id)
 }
-extern "C" fn segue_src(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn segue_src(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     support().lock().unwrap().segue_info.get(&(obj as usize)).map(|(_, s, _)| *s).unwrap_or(0) as *mut c_void
 }
-extern "C" fn segue_dst(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn segue_dst(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     support().lock().unwrap().segue_info.get(&(obj as usize)).map(|(_, _, d)| *d).unwrap_or(0) as *mut c_void
 }
-extern "C" fn segue_perform(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
+extern "C-unwind" fn segue_perform(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
 

@@ -101,7 +101,7 @@ fn in_use() -> bool {
 fn new_constraint(class: Id, first: Id, second: Id, attributes: [usize; 2], relation: isize, multiplier: f64, constant: f64) -> Id {
     make(class, Constraint { first: Weak::new(first), second: Weak::new(second), attributes, relation, multiplier, constant, priority: REQUIRED, ..Constraint::default() })
 }
-extern "C" fn co_make(class: Id, _: Sel, a: Id, aa: usize, relation: isize, b: Id, ba: usize, multiplier: f64, constant: f64) -> Id {
+extern "C-unwind" fn co_make(class: Id, _: Sel, a: Id, aa: usize, relation: isize, b: Id, ba: usize, multiplier: f64, constant: f64) -> Id {
     new_constraint(class, a, b, [aa, ba], relation, multiplier, constant)
 }
 fn set_active(o: Id, on: bool) {
@@ -122,69 +122,69 @@ fn set_active(o: Id, on: bool) {
         objc_autorelease(c as Id);
     }
 }
-extern "C" fn co_active(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn co_active(this: Id, _: Sel) -> bool {
     active().contains(&(this as usize))
 }
-extern "C" fn co_set_active(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn co_set_active(this: Id, _: Sel, on: bool) {
     set_active(this, on);
 }
-extern "C" fn co_activate(_: Id, _: Sel, all: Id) {
+extern "C-unwind" fn co_activate(_: Id, _: Sel, all: Id) {
     nsarray_to_vec(all).unwrap_or_default().into_iter().for_each(|c| set_active(c, true));
 }
-extern "C" fn co_deactivate(_: Id, _: Sel, all: Id) {
+extern "C-unwind" fn co_deactivate(_: Id, _: Sel, all: Id) {
     nsarray_to_vec(all).unwrap_or_default().into_iter().for_each(|c| set_active(c, false));
 }
-extern "C" fn co_constant(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn co_constant(this: Id, _: Sel) -> f64 {
     constraint(this, |c| c.constant)
 }
-extern "C" fn co_set_constant(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn co_set_constant(this: Id, _: Sel, v: f64) {
     if constraint(this, |c| std::mem::replace(&mut c.constant, v)) != v {
         may_have_changed();
     }
 }
-extern "C" fn co_priority(this: Id, _: Sel) -> f32 {
+extern "C-unwind" fn co_priority(this: Id, _: Sel) -> f32 {
     constraint(this, |c| c.priority)
 }
-extern "C" fn co_set_priority(this: Id, _: Sel, v: f32) {
+extern "C-unwind" fn co_set_priority(this: Id, _: Sel, v: f32) {
     constraint(this, |c| c.priority = v);
     may_have_changed();
 }
-extern "C" fn co_multiplier(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn co_multiplier(this: Id, _: Sel) -> f64 {
     constraint(this, |c| c.multiplier)
 }
-extern "C" fn co_relation(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn co_relation(this: Id, _: Sel) -> isize {
     constraint(this, |c| c.relation)
 }
-extern "C" fn co_first(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn co_first(this: Id, _: Sel) -> Id {
     constraint(this, |c| c.first.clone()).get()
 }
-extern "C" fn co_second(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn co_second(this: Id, _: Sel) -> Id {
     constraint(this, |c| c.second.clone()).get()
 }
-extern "C" fn co_first_attribute(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn co_first_attribute(this: Id, _: Sel) -> usize {
     constraint(this, |c| c.attributes[0])
 }
-extern "C" fn co_second_attribute(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn co_second_attribute(this: Id, _: Sel) -> usize {
     constraint(this, |c| c.attributes[1])
 }
-extern "C" fn co_first_anchor(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn co_first_anchor(this: Id, s: Sel) -> Id {
     anchor(co_first(this, s), co_first_attribute(this, s))
 }
-extern "C" fn co_second_anchor(this: Id, s: Sel) -> Id {
+extern "C-unwind" fn co_second_anchor(this: Id, s: Sel) -> Id {
     let o = co_second(this, s);
     if o.is_null() { NIL } else { anchor(o, co_second_attribute(this, s)) }
 }
-extern "C" fn co_identifier(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn co_identifier(this: Id, _: Sel) -> Id {
     constraint(this, |c| c.identifier.clone()).get()
 }
-extern "C" fn co_set_identifier(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn co_set_identifier(this: Id, _: Sel, s: Id) {
     let s = Held::new(objc_autorelease(send(s, "copy", &[])));
     let _old = constraint(this, |c| std::mem::replace(&mut c.identifier, s));
 }
-extern "C" fn co_archived(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn co_archived(this: Id, _: Sel) -> bool {
     constraint(this, |c| c.archived)
 }
-extern "C" fn co_set_archived(this: Id, _: Sel, v: bool) {
+extern "C-unwind" fn co_set_archived(this: Id, _: Sel, v: bool) {
     constraint(this, |c| c.archived = v);
 }
 fn name_of(attribute: usize) -> &'static str {
@@ -204,7 +204,7 @@ fn describe(o: Id) -> String {
     let id = string(c.identifier.get()).map_or(String::new(), |i| format!(" '{i}'"));
     format!("<NSLayoutConstraint:{o:p}{id} {}.{} {sign} {right}{} @{}>", name(c.first.get()), name_of(c.attributes[0]), c.constant, c.priority)
 }
-extern "C" fn co_description(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn co_description(this: Id, _: Sel) -> Id {
     text(&describe(this))
 }
 
@@ -356,40 +356,40 @@ fn related(a: Id, b: Id, relation: isize, multiplier: f64, constant: f64) -> Id 
     let ((i, ia), (j, ja)) = (read_anchor(a), if b.is_null() { (NIL, 0) } else { read_anchor(b) });
     new_constraint(class("NSLayoutConstraint"), i, j, [ia, ja], relation, multiplier, constant)
 }
-extern "C" fn an_to<const R: isize>(this: Id, _: Sel, other: Id) -> Id {
+extern "C-unwind" fn an_to<const R: isize>(this: Id, _: Sel, other: Id) -> Id {
     related(this, other, R, 1.0, 0.0)
 }
-extern "C" fn an_to_plus<const R: isize>(this: Id, _: Sel, other: Id, c: f64) -> Id {
+extern "C-unwind" fn an_to_plus<const R: isize>(this: Id, _: Sel, other: Id, c: f64) -> Id {
     related(this, other, R, 1.0, c)
 }
-extern "C" fn an_constant<const R: isize>(this: Id, _: Sel, c: f64) -> Id {
+extern "C-unwind" fn an_constant<const R: isize>(this: Id, _: Sel, c: f64) -> Id {
     related(this, NIL, R, 1.0, c)
 }
-extern "C" fn an_times<const R: isize>(this: Id, _: Sel, other: Id, m: f64) -> Id {
+extern "C-unwind" fn an_times<const R: isize>(this: Id, _: Sel, other: Id, m: f64) -> Id {
     related(this, other, R, m, 0.0)
 }
-extern "C" fn an_times_plus<const R: isize>(this: Id, _: Sel, other: Id, m: f64, c: f64) -> Id {
+extern "C-unwind" fn an_times_plus<const R: isize>(this: Id, _: Sel, other: Id, m: f64, c: f64) -> Id {
     related(this, other, R, m, c)
 }
 /// The standard space: more to something this is inside of.
-extern "C" fn an_spaced<const R: isize>(this: Id, _: Sel, other: Id, m: f64) -> Id {
+extern "C-unwind" fn an_spaced<const R: isize>(this: Id, _: Sel, other: Id, m: f64) -> Id {
     let ((a, _), (b, _)) = (read_anchor(this), read_anchor(other));
     let inside = |x: Id, y: Id| owner(x) == owner(y) || view(owner(x)).is_some_and(|v| v.superview == owner(y) as usize);
     let space = if inside(a, b) || inside(b, a) { AROUND } else { BETWEEN };
     related(this, other, R, 1.0, m * space)
 }
-extern "C" fn an_item(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn an_item(this: Id, _: Sel) -> Id {
     read_anchor(this).0
 }
-extern "C" fn an_name(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn an_name(this: Id, _: Sel) -> Id {
     text(name_of(read_anchor(this).1))
 }
 macro_rules! anchors {
     ($($name:ident $selector:literal $attribute:expr;)*) => {
-        $(extern "C" fn $name(this: Id, _: Sel) -> Id {
+        $(extern "C-unwind" fn $name(this: Id, _: Sel) -> Id {
             anchor(this, $attribute)
         })*
-        const ANCHORS: [(&str, extern "C" fn(Id, Sel) -> Id); 12] = [$(($selector, $name)),*];
+        const ANCHORS: [(&str, extern "C-unwind" fn(Id, Sel) -> Id); 12] = [$(($selector, $name)),*];
     };
 }
 anchors! {
@@ -424,20 +424,20 @@ fn guide<R>(o: Id, f: impl FnOnce(&mut Guide) -> R) -> R {
 fn owner(item: Id) -> Id {
     if is_a(item, "NSLayoutGuide") { guide(item, |g| g.owner.clone()).get() } else { item }
 }
-extern "C" fn gu_owner(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn gu_owner(this: Id, _: Sel) -> Id {
     owner(this)
 }
-extern "C" fn gu_set_owner(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn gu_set_owner(this: Id, _: Sel, v: Id) {
     guide(this, |g| g.owner = Weak::new(v));
 }
-extern "C" fn gu_identifier(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn gu_identifier(this: Id, _: Sel) -> Id {
     guide(this, |g| g.identifier.clone()).get()
 }
-extern "C" fn gu_set_identifier(this: Id, _: Sel, s: Id) {
+extern "C-unwind" fn gu_set_identifier(this: Id, _: Sel, s: Id) {
     let s = Held::new(objc_autorelease(send(s, "copy", &[])));
     let _old = guide(this, |g| std::mem::replace(&mut g.identifier, s));
 }
-extern "C" fn gu_frame(this: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn gu_frame(this: Id, _: Sel) -> CGRect {
     guide(this, |g| g.frame)
 }
 /// Guides by view, each retained: an app's, and the view's own by name.
@@ -450,20 +450,20 @@ fn own_guide(v: Id, name: &'static str, inset: f64) -> Id {
     GUIDES.lock().unwrap().push((v as usize, name, objc_retain(g) as usize));
     g
 }
-extern "C" fn v_safe_guide(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_safe_guide(this: Id, _: Sel) -> Id {
     own_guide(this, "safe area", 0.0)
 }
-extern "C" fn v_margins_guide(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_margins_guide(this: Id, _: Sel) -> Id {
     own_guide(this, "margins", BETWEEN)
 }
-extern "C" fn w_content_guide(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn w_content_guide(this: Id, _: Sel) -> Id {
     own_guide(send(this, "contentView", &[]), "content", 0.0)
 }
-extern "C" fn v_add_guide(this: Id, _: Sel, g: Id) {
+extern "C-unwind" fn v_add_guide(this: Id, _: Sel, g: Id) {
     guide(g, |g| g.owner = Weak::new(this));
     GUIDES.lock().unwrap().push((this as usize, "", objc_retain(g) as usize));
 }
-extern "C" fn v_remove_guide(this: Id, _: Sel, g: Id) {
+extern "C-unwind" fn v_remove_guide(this: Id, _: Sel, g: Id) {
     let gone = {
         let mut all = GUIDES.lock().unwrap();
         all.iter().position(|x| x.0 == this as usize && x.2 == g as usize).map(|i| all.remove(i))
@@ -475,7 +475,7 @@ extern "C" fn v_remove_guide(this: Id, _: Sel, g: Id) {
         objc_autorelease(g);
     }
 }
-extern "C" fn v_guides(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_guides(this: Id, _: Sel) -> Id {
     array(GUIDES.lock().unwrap().iter().filter(|g| g.0 == this as usize && g.1.is_empty()).map(|g| g.2 as Id).collect())
 }
 
@@ -555,50 +555,50 @@ fn insert(this: Id, v: Id, at: usize, gravity: usize) {
         send(this, "addSubview:", &[v as usize]);
     }
 }
-extern "C" fn st_with_views(class: Id, _: Sel, views: Id) -> Id {
+extern "C-unwind" fn st_with_views(class: Id, _: Sel, views: Id) -> Id {
     let s = objc_autorelease(send(send(class, "alloc", &[]), "init", &[]));
     props::store(s, TRANSLATES, Kind::Int, 0);
     stack(s, |s| s.distribution = FILL);
     nsarray_to_vec(views).unwrap_or_default().into_iter().for_each(|v| insert(s, v, usize::MAX, BEFORE));
     s
 }
-extern "C" fn st_add(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn st_add(this: Id, _: Sel, v: Id) {
     insert(this, v, usize::MAX, BEFORE);
 }
-extern "C" fn st_insert(this: Id, _: Sel, v: Id, at: isize) {
+extern "C-unwind" fn st_insert(this: Id, _: Sel, v: Id, at: isize) {
     insert(this, v, at.max(0) as usize, BEFORE);
 }
-extern "C" fn st_remove(this: Id, _: Sel, v: Id) {
+extern "C-unwind" fn st_remove(this: Id, _: Sel, v: Id) {
     restack(this, |s| s.views.retain(|x| x.0.get() != v));
 }
-extern "C" fn st_remove_view(this: Id, s: Sel, v: Id) {
+extern "C-unwind" fn st_remove_view(this: Id, s: Sel, v: Id) {
     st_remove(this, s, v);
     send(v, "removeFromSuperview", &[]);
 }
-extern "C" fn st_views(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn st_views(this: Id, _: Sel) -> Id {
     array(stack(this, |s| s.views.clone()).iter().map(|v| v.0.get()).filter(|v| !v.is_null()).collect())
 }
-extern "C" fn st_add_in(this: Id, _: Sel, v: Id, gravity: usize) {
+extern "C-unwind" fn st_add_in(this: Id, _: Sel, v: Id, gravity: usize) {
     let at = stack(this, |s| s.views.iter().rposition(|x| x.1 <= gravity).map_or(0, |i| i + 1));
     insert(this, v, at, gravity);
 }
-extern "C" fn st_insert_in(this: Id, _: Sel, v: Id, i: usize, gravity: usize) {
+extern "C-unwind" fn st_insert_in(this: Id, _: Sel, v: Id, i: usize, gravity: usize) {
     let first = stack(this, |s| s.views.iter().position(|x| x.1 >= gravity).unwrap_or(s.views.len()));
     insert(this, v, first + i, gravity);
 }
-extern "C" fn st_views_in(this: Id, _: Sel, gravity: usize) -> Id {
+extern "C-unwind" fn st_views_in(this: Id, _: Sel, gravity: usize) -> Id {
     array(stack(this, |s| s.views.clone()).iter().filter(|v| v.1 == gravity).map(|v| v.0.get()).filter(|v| !v.is_null()).collect())
 }
-extern "C" fn st_set_views_in(this: Id, s: Sel, views: Id, gravity: usize) {
+extern "C-unwind" fn st_set_views_in(this: Id, s: Sel, views: Id, gravity: usize) {
     for v in nsarray_to_vec(st_views_in(this, s, gravity)).unwrap_or_default() {
         st_remove_view(this, s, v);
     }
     nsarray_to_vec(views).unwrap_or_default().into_iter().for_each(|v| st_add_in(this, s, v, gravity));
 }
-extern "C" fn st_orientation(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn st_orientation(this: Id, _: Sel) -> isize {
     stack(this, |s| s.vertical as isize)
 }
-extern "C" fn st_set_orientation(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn st_set_orientation(this: Id, _: Sel, v: isize) {
     restack(this, |s| {
         let vertical = v == 1;
         // The other way round, being centred is about the other axis.
@@ -610,41 +610,41 @@ extern "C" fn st_set_orientation(this: Id, _: Sel, v: isize) {
         s.vertical = vertical;
     });
 }
-extern "C" fn st_alignment(this: Id, _: Sel) -> usize {
+extern "C-unwind" fn st_alignment(this: Id, _: Sel) -> usize {
     stack(this, |s| s.alignment)
 }
-extern "C" fn st_set_alignment(this: Id, _: Sel, v: usize) {
+extern "C-unwind" fn st_set_alignment(this: Id, _: Sel, v: usize) {
     restack(this, |s| s.alignment = v);
 }
-extern "C" fn st_spacing(this: Id, _: Sel) -> f64 {
+extern "C-unwind" fn st_spacing(this: Id, _: Sel) -> f64 {
     stack(this, |s| s.spacing)
 }
-extern "C" fn st_set_spacing(this: Id, _: Sel, v: f64) {
+extern "C-unwind" fn st_set_spacing(this: Id, _: Sel, v: f64) {
     restack(this, |s| s.spacing = v);
 }
-extern "C" fn st_distribution(this: Id, _: Sel) -> isize {
+extern "C-unwind" fn st_distribution(this: Id, _: Sel) -> isize {
     stack(this, |s| s.distribution)
 }
-extern "C" fn st_set_distribution(this: Id, _: Sel, v: isize) {
+extern "C-unwind" fn st_set_distribution(this: Id, _: Sel, v: isize) {
     restack(this, |s| s.distribution = v);
 }
 /// `NSEdgeInsets`: top, left, bottom, right.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Insets([f64; 4]);
-extern "C" fn st_insets(this: Id, _: Sel) -> Insets {
+extern "C-unwind" fn st_insets(this: Id, _: Sel) -> Insets {
     Insets(stack(this, |s| s.insets))
 }
-extern "C" fn st_set_insets(this: Id, _: Sel, v: Insets) {
+extern "C-unwind" fn st_set_insets(this: Id, _: Sel, v: Insets) {
     restack(this, |s| s.insets = v.0);
 }
-extern "C" fn st_detaches(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn st_detaches(this: Id, _: Sel) -> bool {
     stack(this, |s| s.detaches)
 }
-extern "C" fn st_set_detaches(this: Id, _: Sel, v: bool) {
+extern "C-unwind" fn st_set_detaches(this: Id, _: Sel, v: bool) {
     restack(this, |s| s.detaches = v);
 }
-extern "C" fn st_set_after(this: Id, _: Sel, space: f64, v: Id) {
+extern "C-unwind" fn st_set_after(this: Id, _: Sel, space: f64, v: Id) {
     restack(this, |s| {
         s.after.retain(|a| a.0 != v as usize);
         if space != DEFAULT_SPACING {
@@ -652,25 +652,25 @@ extern "C" fn st_set_after(this: Id, _: Sel, space: f64, v: Id) {
         }
     });
 }
-extern "C" fn st_after(this: Id, _: Sel, v: Id) -> f64 {
+extern "C-unwind" fn st_after(this: Id, _: Sel, v: Id) -> f64 {
     stack(this, |s| s.after.iter().find(|a| a.0 == v as usize).map_or(DEFAULT_SPACING, |a| a.1))
 }
-extern "C" fn st_set_hugging(this: Id, _: Sel, p: f32, axis: usize) {
+extern "C-unwind" fn st_set_hugging(this: Id, _: Sel, p: f32, axis: usize) {
     restack(this, |s| s.hugging[axis.min(1)] = p);
 }
-extern "C" fn st_hugging(this: Id, _: Sel, axis: usize) -> f32 {
+extern "C-unwind" fn st_hugging(this: Id, _: Sel, axis: usize) -> f32 {
     stack(this, |s| s.hugging[axis.min(1)])
 }
-extern "C" fn st_set_clipping(this: Id, _: Sel, p: f32, axis: usize) {
+extern "C-unwind" fn st_set_clipping(this: Id, _: Sel, p: f32, axis: usize) {
     restack(this, |s| s.clipping[axis.min(1)] = p);
 }
-extern "C" fn st_clipping(this: Id, _: Sel, axis: usize) -> f32 {
+extern "C-unwind" fn st_clipping(this: Id, _: Sel, axis: usize) -> f32 {
     stack(this, |s| s.clipping[axis.min(1)])
 }
-extern "C" fn st_delegate(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn st_delegate(this: Id, _: Sel) -> Id {
     stack(this, |s| s.delegate.clone()).get()
 }
-extern "C" fn st_set_delegate(this: Id, _: Sel, d: Id) {
+extern "C-unwind" fn st_set_delegate(this: Id, _: Sel, d: Id) {
     let d = Weak::new(d);
     stack(this, |s| s.delegate = d);
 }
@@ -682,18 +682,18 @@ const TRANSLATES: &str = "translatesAutoresizingMaskIntoConstraints";
 pub(crate) fn keeps_its_frame(v: Id) -> bool {
     send(v, TRANSLATES, &[]) as usize & 0xff != 0
 }
-extern "C" fn v_set_translates(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn v_set_translates(this: Id, _: Sel, on: bool) {
     props::store(this, TRANSLATES, Kind::Int, on as u64);
     may_have_changed();
 }
-extern "C" fn v_translates(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn v_translates(this: Id, _: Sel) -> bool {
     // Until it is said, a frame is a frame.
     props::load_or(this, TRANSLATES, 1) != 0
 }
-extern "C" fn v_no_size(_: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn v_no_size(_: Id, _: Sel) -> CGSize {
     CGSize { width: -1.0, height: -1.0 }
 }
-extern "C" fn v_edges(this: Id, _: Sel) -> Insets {
+extern "C-unwind" fn v_edges(this: Id, _: Sel) -> Insets {
     Insets(crate::controls::outside(this))
 }
 /// What a view's frame has outside of its alignment rectangle, which constraints are about:
@@ -711,13 +711,13 @@ fn grown(v: Id, r: CGRect, by: f64) -> CGRect {
     let y = if up != 0 && view_is_flipped(up) { t } else { b };
     CGRect::new(r.origin.x - l, r.origin.y - y, r.size.width + l + right, r.size.height + t + b)
 }
-extern "C" fn v_alignment_rect(this: Id, _: Sel, r: CGRect) -> CGRect {
+extern "C-unwind" fn v_alignment_rect(this: Id, _: Sel, r: CGRect) -> CGRect {
     grown(this, r, -1.0)
 }
-extern "C" fn v_frame_for(this: Id, _: Sel, r: CGRect) -> CGRect {
+extern "C-unwind" fn v_frame_for(this: Id, _: Sel, r: CGRect) -> CGRect {
     grown(this, r, 1.0)
 }
-extern "C" fn v_size_changed(_: Id, _: Sel) {
+extern "C-unwind" fn v_size_changed(_: Id, _: Sel) {
     may_have_changed();
 }
 const HUGGING: [&str; 2] = ["_hugging.h", "_hugging.v"];
@@ -733,20 +733,20 @@ fn wish(v: Id, keys: [&'static str; 2], axis: usize) -> f32 {
     };
     f64::from_bits(props::load_or(v, keys[axis.min(1)], f64::to_bits(usual))) as f32
 }
-extern "C" fn v_hugging(this: Id, _: Sel, axis: usize) -> f32 {
+extern "C-unwind" fn v_hugging(this: Id, _: Sel, axis: usize) -> f32 {
     wish(this, HUGGING, axis)
 }
-extern "C" fn v_set_hugging(this: Id, _: Sel, p: f32, axis: usize) {
+extern "C-unwind" fn v_set_hugging(this: Id, _: Sel, p: f32, axis: usize) {
     props::store(this, HUGGING[axis.min(1)], Kind::Real, (p as f64).to_bits());
     may_have_changed();
 }
-extern "C" fn v_resisting(this: Id, _: Sel, axis: usize) -> f32 {
+extern "C-unwind" fn v_resisting(this: Id, _: Sel, axis: usize) -> f32 {
     wish(this, RESISTING, axis)
 }
 pub(crate) fn set_resisting(v: Id, axis: usize, p: f32) {
     props::store(v, RESISTING[axis], Kind::Real, (p as f64).to_bits());
 }
-extern "C" fn v_set_resisting(this: Id, _: Sel, p: f32, axis: usize) {
+extern "C-unwind" fn v_set_resisting(this: Id, _: Sel, p: f32, axis: usize) {
     props::store(this, RESISTING[axis.min(1)], Kind::Real, (p as f64).to_bits());
     may_have_changed();
 }
@@ -773,13 +773,13 @@ fn holder(c: Id) -> usize {
     let over = above(b);
     above(a).into_iter().find(|v| over.contains(v)).unwrap_or(0)
 }
-extern "C" fn v_constraints(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn v_constraints(this: Id, _: Sel) -> Id {
     array(active().into_iter().filter(|&c| holder(c as Id) == this as usize).map(|c| c as Id).collect())
 }
-extern "C" fn v_add_constraint(_: Id, _: Sel, c: Id) {
+extern "C-unwind" fn v_add_constraint(_: Id, _: Sel, c: Id) {
     set_active(c, true);
 }
-extern "C" fn v_remove_constraint(_: Id, _: Sel, c: Id) {
+extern "C-unwind" fn v_remove_constraint(_: Id, _: Sel, c: Id) {
     set_active(c, false);
 }
 /// A view that is taken away takes with it what tied it to those that stay.
@@ -815,10 +815,10 @@ extern "C-unwind" fn v_layout_subtree(this: Id, _: Sel) {
 extern "C-unwind" fn w_layout(this: Id, _: Sel) {
     lay_out_window(this as usize);
 }
-extern "C" fn v_needs_layout(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn v_needs_layout(this: Id, _: Sel) -> bool {
     WAITING.lock().unwrap().contains(&(this as usize))
 }
-extern "C" fn v_set_needs_layout(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn v_set_needs_layout(this: Id, _: Sel, on: bool) {
     let mut w = WAITING.lock().unwrap();
     if on { w.insert(this as usize) } else { w.remove(&(this as usize)) };
     drop(w);
@@ -829,10 +829,10 @@ extern "C" fn v_set_needs_layout(this: Id, _: Sel, on: bool) {
 /// Views to be sent `layout`, and `updateConstraints`.
 static WAITING: Mutex<std::collections::BTreeSet<usize>> = Mutex::new(std::collections::BTreeSet::new());
 static UPDATING: Mutex<std::collections::BTreeSet<usize>> = Mutex::new(std::collections::BTreeSet::new());
-extern "C" fn v_needs_update(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn v_needs_update(this: Id, _: Sel) -> bool {
     UPDATING.lock().unwrap().contains(&(this as usize))
 }
-extern "C" fn v_set_needs_update(this: Id, _: Sel, on: bool) {
+extern "C-unwind" fn v_set_needs_update(this: Id, _: Sel, on: bool) {
     let mut w = UPDATING.lock().unwrap();
     if on { w.insert(this as usize) } else { w.remove(&(this as usize)) };
     drop(w);
@@ -840,7 +840,7 @@ extern "C" fn v_set_needs_update(this: Id, _: Sel, on: bool) {
         changed();
     }
 }
-extern "C" fn v_update(_: Id, _: Sel) {}
+extern "C-unwind" fn v_update(_: Id, _: Sel) {}
 extern "C-unwind" fn v_update_subtree(this: Id, _: Sel) {
     update_constraints(this as usize);
 }
@@ -1296,7 +1296,7 @@ pub(crate) fn from_nib(archive: &crate::nib::NibArchive<'_>, known: &HashMap<usi
     let mut objects = known.clone();
     // A view's own guides are named by it.
     for (&i, &v) in known.iter().filter(|(_, v)| is_a(**v, "NSView")) {
-        for (key, g) in [("IBNSSafeAreaLayoutGuide", v_safe_guide as extern "C" fn(Id, Sel) -> Id), ("IBNSViewAutolayoutGuide", v_safe_guide)] {
+        for (key, g) in [("IBNSSafeAreaLayoutGuide", v_safe_guide as extern "C-unwind" fn(Id, Sel) -> Id), ("IBNSViewAutolayoutGuide", v_safe_guide)] {
             if let Some(o) = archive.resolve_obj_field(i, key).filter(|o| archive.objects[*o].class_name.contains("LayoutGuide")) {
                 objects.insert(o, g(v, std::ptr::null()));
             }

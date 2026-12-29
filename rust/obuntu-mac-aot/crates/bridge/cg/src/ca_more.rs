@@ -144,13 +144,13 @@ extern "C-unwind" fn la_layout(l: Id, _: Sel) {
         send(m, "layoutSublayersOfLayer:", &[l as usize]);
     }
 }
-extern "C" fn la_needs_layout(l: Id, _: Sel) -> bool {
+extern "C-unwind" fn la_needs_layout(l: Id, _: Sel) -> bool {
     layer_state_snapshot(l).is_some_and(|s| s.needs_layout)
 }
-extern "C" fn la_needs_display(l: Id, _: Sel) -> bool {
+extern "C-unwind" fn la_needs_display(l: Id, _: Sel) -> bool {
     layer_state_snapshot(l).is_some_and(|s| s.needs_display)
 }
-extern "C" fn la_set_needs_display_in(l: Id, _: Sel, _: CGRect) {
+extern "C-unwind" fn la_set_needs_display_in(l: Id, _: Sel, _: CGRect) {
     send(l, "setNeedsDisplay", &[]);
 }
 extern "C-unwind" fn la_display_if_needed(l: Id, _: Sel) {
@@ -203,7 +203,7 @@ fn flipped(l: Id) -> bool {
     }
     down
 }
-extern "C" fn la_flipped(l: Id, _: Sel) -> bool {
+extern "C-unwind" fn la_flipped(l: Id, _: Sel) -> bool {
     flipped(l)
 }
 extern "C-unwind" fn la_render(l: Id, _: Sel, c: usize) {
@@ -233,23 +233,23 @@ extern "C-unwind" fn la_replace(l: Id, _: Sel, old: Id, new: Id) {
         }
     }
 }
-extern "C" fn la_name(l: Id, _: Sel) -> Id {
+extern "C-unwind" fn la_name(l: Id, _: Sel) -> Id {
     let n = layer_state_snapshot(l).map(|s| s.name).unwrap_or_default();
     if n.is_empty() { NIL } else { text(&n) }
 }
 extern "C-unwind" fn la_hit(l: Id, _: Sel, p: CGPoint) -> Id {
     show::hit(l as usize, p) as Id
 }
-extern "C" fn la_contains(l: Id, _: Sel, p: CGPoint) -> bool {
+extern "C-unwind" fn la_contains(l: Id, _: Sel, p: CGPoint) -> bool {
     layer_state_snapshot(l).is_some_and(|s| {
         let b = s.bounds;
         p.x >= b.origin.x && p.y >= b.origin.y && p.x < b.origin.x + b.size.width && p.y < b.origin.y + b.size.height
     })
 }
-extern "C" fn la_point_from(l: Id, _: Sel, p: CGPoint, other: Id) -> CGPoint {
+extern "C-unwind" fn la_point_from(l: Id, _: Sel, p: CGPoint, other: Id) -> CGPoint {
     show::convert(p, other as usize, l as usize)
 }
-extern "C" fn la_point_to(l: Id, _: Sel, p: CGPoint, other: Id) -> CGPoint {
+extern "C-unwind" fn la_point_to(l: Id, _: Sel, p: CGPoint, other: Id) -> CGPoint {
     show::convert(p, l as usize, other as usize)
 }
 fn convert_rect(r: CGRect, from: usize, to: usize) -> CGRect {
@@ -259,19 +259,19 @@ fn convert_rect(r: CGRect, from: usize, to: usize) -> CGRect {
     let high = all.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.x), a.1.max(p.y)));
     CGRect::new(low.0, low.1, high.0 - low.0, high.1 - low.1)
 }
-extern "C" fn la_rect_from(l: Id, _: Sel, r: CGRect, other: Id) -> CGRect {
+extern "C-unwind" fn la_rect_from(l: Id, _: Sel, r: CGRect, other: Id) -> CGRect {
     convert_rect(r, other as usize, l as usize)
 }
-extern "C" fn la_rect_to(l: Id, _: Sel, r: CGRect, other: Id) -> CGRect {
+extern "C-unwind" fn la_rect_to(l: Id, _: Sel, r: CGRect, other: Id) -> CGRect {
     convert_rect(r, l as usize, other as usize)
 }
-extern "C" fn la_time_from(l: Id, _: Sel, t: f64, other: Id) -> f64 {
+extern "C-unwind" fn la_time_from(l: Id, _: Sel, t: f64, other: Id) -> f64 {
     show::convert_time(t, other as usize, l as usize)
 }
-extern "C" fn la_time_to(l: Id, _: Sel, t: f64, other: Id) -> f64 {
+extern "C-unwind" fn la_time_to(l: Id, _: Sel, t: f64, other: Id) -> f64 {
     show::convert_time(t, l as usize, other as usize)
 }
-extern "C" fn la_preferred(l: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn la_preferred(l: Id, _: Sel) -> CGSize {
     let _still = Drawing::begin();
     let Some(s) = layer_state_snapshot(l) else { return CGSize::default() };
     match crate::ca_layers::contents_size(s.contents) {
@@ -279,10 +279,10 @@ extern "C" fn la_preferred(l: Id, _: Sel) -> CGSize {
         None => s.bounds.size,
     }
 }
-extern "C" fn la_seen(l: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn la_seen(l: Id, _: Sel) -> CGRect {
     layer_state_snapshot(l).map_or(CGRect::default(), |s| s.bounds)
 }
-extern "C" fn la_scroll_point(l: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn la_scroll_point(l: Id, _: Sel, p: CGPoint) {
     // The scroll layer around it moves its bounds.
     let mut id = l as usize;
     while id != 0 {
@@ -294,7 +294,7 @@ extern "C" fn la_scroll_point(l: Id, _: Sel, p: CGPoint) {
         id = layer_state_snapshot(id as *const c_void).map_or(0, |s| s.superlayer);
     }
 }
-extern "C" fn sc_to_point(l: Id, _: Sel, p: CGPoint) {
+extern "C-unwind" fn sc_to_point(l: Id, _: Sel, p: CGPoint) {
     let mode = string(props::load(l, "scrollMode") as Id).unwrap_or_default();
     crate::ca_layers::change(l as usize, |s| {
         if mode != "vertically" && mode != "none" {
@@ -308,7 +308,7 @@ extern "C" fn sc_to_point(l: Id, _: Sel, p: CGPoint) {
 
 // ---------------------------------------------------------------- Animations
 
-extern "C" fn la_keys(l: Id, _: Sel) -> Id {
+extern "C-unwind" fn la_keys(l: Id, _: Sel) -> Id {
     let k = show::keys(l as usize);
     if k.is_empty() { NIL } else { array(k.iter().map(|k| text(k)).collect()) }
 }
@@ -361,14 +361,14 @@ fn usual() -> Id {
     static USUAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *USUAL.get_or_init(|| send(send(class("_ObuntuUsualAction"), "alloc", &[]), "init", &[]) as usize) as Id
 }
-extern "C" fn no_action(_: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn no_action(_: Id, _: Sel, _: Id) -> Id {
     NIL
 }
-extern "C" fn no_run(_: Id, _: Sel, _: Id, _: Id, _: Id) {}
-extern "C" fn no_default(_: Id, _: Sel, _: Id) -> Id {
+extern "C-unwind" fn no_run(_: Id, _: Sel, _: Id, _: Id, _: Id) {}
+extern "C-unwind" fn no_default(_: Id, _: Sel, _: Id) -> Id {
     NIL
 }
-extern "C" fn no(_: Id, _: Sel, _: Id) -> bool {
+extern "C-unwind" fn no(_: Id, _: Sel, _: Id) -> bool {
     false
 }
 
@@ -504,10 +504,10 @@ extern "C-unwind" fn kv_get_path(o: Id, s: Sel, path: Id) -> Id {
     }
     from_root(o, "valueForKeyPath:", &[path as usize])
 }
-extern "C" fn nv_transform(_: Id, _: Sel, t: CATransform3D) -> Id {
+extern "C-unwind" fn nv_transform(_: Id, _: Sel, t: CATransform3D) -> Id {
     boxed(&AnimValue::Transform3D(t))
 }
-extern "C" fn nv_transform_of(v: Id, _: Sel) -> CATransform3D {
+extern "C-unwind" fn nv_transform_of(v: Id, _: Sel) -> CATransform3D {
     let mut n = [0f64; 16];
     send(v, "getValue:", &[n.as_mut_ptr() as usize]);
     CATransform3D::from_rows(std::array::from_fn(|r| std::array::from_fn(|c| n[r * 4 + c])))
@@ -515,20 +515,20 @@ extern "C" fn nv_transform_of(v: Id, _: Sel) -> CATransform3D {
 
 // ---------------------------------------------------------------- More properties
 
-extern "C" fn la_shadow_offset(l: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn la_shadow_offset(l: Id, _: Sel) -> CGSize {
     show::shadow_offset(l as usize)
 }
-extern "C" fn la_set_shadow_offset(l: Id, _: Sel, s: CGSize) {
+extern "C-unwind" fn la_set_shadow_offset(l: Id, _: Sel, s: CGSize) {
     show::implicitly(l as usize, "shadowOffset", || {
         props::store(l, "shadowOffsetX", Kind::Real, s.width.to_bits());
         props::store(l, "shadowOffsetY", Kind::Real, s.height.to_bits());
         crate::ca_layers::mark_layer_tree_dirty();
     });
 }
-extern "C" fn la_shadow_path(l: Id, _: Sel) -> usize {
+extern "C-unwind" fn la_shadow_path(l: Id, _: Sel) -> usize {
     props::load(l, "shadowPath") as usize
 }
-extern "C" fn la_set_shadow_path(l: Id, _: Sel, p: usize) {
+extern "C-unwind" fn la_set_shadow_path(l: Id, _: Sel, p: usize) {
     if p >= 0x1000 {
         crate::cg_path::cg_path_retain(p as *mut c_void);
     }
@@ -542,23 +542,23 @@ extern "C" fn la_set_shadow_path(l: Id, _: Sel, p: usize) {
 struct Rect(CGRect);
 #[derive(Default)]
 struct Step(Option<CATransform3D>);
-extern "C" fn la_center(l: Id, _: Sel) -> CGRect {
+extern "C-unwind" fn la_center(l: Id, _: Sel) -> CGRect {
     center(l as usize)
 }
 pub(crate) fn center(l: usize) -> CGRect {
     if props::load(l as Id, "contentsCenter") == 0 { CGRect::new(0.0, 0.0, 1.0, 1.0) } else { with::<Rect, _>(props::load(l as Id, "contentsCenter") as Id, |r| r.0) }
 }
-extern "C" fn la_set_center(l: Id, _: Sel, r: CGRect) {
+extern "C-unwind" fn la_set_center(l: Id, _: Sel, r: CGRect) {
     with::<Rect, _>(props::companion::<Rect>(l, "contentsCenter"), |x| x.0 = r);
     crate::ca_layers::mark_layer_tree_dirty();
 }
 pub(crate) fn step(l: usize) -> CATransform3D {
     if props::load(l as Id, "instanceTransform") == 0 { CATransform3D::IDENTITY } else { with::<Step, _>(props::load(l as Id, "instanceTransform") as Id, |s| s.0).unwrap_or(CATransform3D::IDENTITY) }
 }
-extern "C" fn re_step(l: Id, _: Sel) -> CATransform3D {
+extern "C-unwind" fn re_step(l: Id, _: Sel) -> CATransform3D {
     step(l as usize)
 }
-extern "C" fn re_set_step(l: Id, _: Sel, t: CATransform3D) {
+extern "C-unwind" fn re_set_step(l: Id, _: Sel, t: CATransform3D) {
     with::<Step, _>(props::companion::<Step>(l, "instanceTransform"), |s| s.0 = Some(t));
     crate::ca_layers::mark_layer_tree_dirty();
 }
@@ -576,7 +576,7 @@ fn mask_words(l: Id, _: &str, m: Id) {
 extern "C-unwind" fn la_set_mask(l: Id, _: Sel, m: Id) {
     mask_words(l, "mask", m);
 }
-extern "C" fn read_text<const K: usize>(l: Id, _: Sel) -> Id {
+extern "C-unwind" fn read_text<const K: usize>(l: Id, _: Sel) -> Id {
     let s = layer_state_snapshot(l).unwrap_or_default();
     text(&match K {
         0 => s.line_cap,
@@ -587,23 +587,23 @@ extern "C" fn read_text<const K: usize>(l: Id, _: Sel) -> Id {
         _ => s.truncation_mode,
     })
 }
-extern "C" fn read_point<const END: bool>(l: Id, _: Sel) -> CGPoint {
+extern "C-unwind" fn read_point<const END: bool>(l: Id, _: Sel) -> CGPoint {
     let s = layer_state_snapshot(l).unwrap_or_default();
     if END { s.end_point } else { s.start_point }
 }
-extern "C" fn read_miter(l: Id, _: Sel) -> f64 {
+extern "C-unwind" fn read_miter(l: Id, _: Sel) -> f64 {
     layer_state_snapshot(l).map_or(10.0, |s| s.miter_limit)
 }
-extern "C" fn set_miter(l: Id, _: Sel, v: f64) {
+extern "C-unwind" fn set_miter(l: Id, _: Sel, v: f64) {
     crate::ca_layers::change(l as usize, |s| s.miter_limit = v);
 }
-extern "C" fn drawable_size(l: Id, _: Sel) -> CGSize {
+extern "C-unwind" fn drawable_size(l: Id, _: Sel) -> CGSize {
     layer_state_snapshot(l).map_or(CGSize::default(), |s| s.drawable_size)
 }
 extern "C-unwind" fn an_copy(a: Id, _: Sel, _: usize) -> Id {
     crate::ca_layers::copy_animation(a)
 }
-extern "C" fn an_no_delegate_action(a: Id, _: Sel, key: Id, layer: Id, _: Id) {
+extern "C-unwind" fn an_no_delegate_action(a: Id, _: Sel, key: Id, layer: Id, _: Id) {
     send(layer, "addAnimation:forKey:", &[a as usize, key as usize]);
 }
 
@@ -695,18 +695,18 @@ pub(crate) fn register(c: &crate::ca_layers::QuartzCoreClasses) {
     let _ = (one, std::mem::size_of::<CGImage>());
 }
 const OFFSETS: [&str; 4] = ["instanceAlphaOffset", "instanceRedOffset", "instanceGreenOffset", "instanceBlueOffset"];
-extern "C" fn offset<const K: usize>(l: Id, _: Sel) -> f32 {
+extern "C-unwind" fn offset<const K: usize>(l: Id, _: Sel) -> f32 {
     f64::from_bits(props::load(l, OFFSETS[K])) as f32
 }
-extern "C" fn set_offset<const K: usize>(l: Id, _: Sel, v: f32) {
+extern "C-unwind" fn set_offset<const K: usize>(l: Id, _: Sel, v: f32) {
     props::store(l, OFFSETS[K], Kind::Real, (v as f64).to_bits());
     crate::ca_layers::mark_layer_tree_dirty();
 }
 /// A layer's speed is a `float`.
-extern "C" fn speed(l: Id, _: Sel) -> f32 {
+extern "C-unwind" fn speed(l: Id, _: Sel) -> f32 {
     f64::from_bits(props::load_or(l, "speed", 1f64.to_bits())) as f32
 }
-extern "C" fn set_speed(l: Id, _: Sel, v: f32) {
+extern "C-unwind" fn set_speed(l: Id, _: Sel, v: f32) {
     props::store(l, "speed", Kind::Real, (v as f64).to_bits());
     crate::ca_layers::mark_layer_tree_dirty();
 }
