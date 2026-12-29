@@ -39,11 +39,23 @@ PanelWindow {
     readonly property bool autohide: bar.cfg.autohide === true
     property bool hovering: false
     readonly property bool shown: !autohide || hovering || kbActive || (bar.panel && bar.panel.section !== "")
-    implicitHeight: shown ? 24 : 2
-    exclusiveZone: autohide ? 0 : 24
-    color: shown ? Theme.barBg : "transparent"
+    margins.top: Theme.isGlass && shown ? 6 : 0
+    margins.left: Theme.isGlass && shown ? 10 : 0
+    margins.right: Theme.isGlass && shown ? 10 : 0
+    implicitHeight: shown ? (Theme.isGlass ? 28 : 24) : 2
+    exclusiveZone: autohide ? 0 : (Theme.isGlass ? 34 : 24)
+    color: (shown && !Theme.isGlass) ? Theme.barBg : "transparent"
     surfaceFormat.opaque: false        // a bar that starts solid could otherwise never turn to glass
-    Rectangle { visible: Theme.isGlass && bar.shown; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.glassLight(0.4) }
+    // Floating sculpted liquid-glass capsule (strictly for glass themes; solid themes keep the 24px flush strip)
+    Rectangle {
+        visible: Theme.isGlass && bar.shown
+        anchors.fill: parent
+        radius: height / 2
+        color: Theme.barBg
+        border.width: 1
+        border.color: Theme.panelBorder
+        GlassRim {}
+    }
     visible: bar.cfg.visible !== false
     MouseArea {
         id: edgeHover

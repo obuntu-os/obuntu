@@ -612,12 +612,12 @@ PanelWindow {
         Behavior on y { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
         Behavior on opacity { NumberAnimation { duration: Theme.normal } }
 
-        // Crisp flat obsidian strip matching TopBar & Go... card
+        // Crisp flat obsidian strip (or sculpted full-capsule liquid glass pill on glass themes)
         Rectangle {
             anchors.fill: parent
-            radius: Theme.menuRadius(4)
-            color: Theme.panelBg
-            opacity: 0.96
+            radius: Theme.isGlass ? height / 2 : Theme.menuRadius(4)
+            color: Theme.isGlass ? Theme.barBg : Theme.panelBg
+            opacity: Theme.isGlass ? 1.0 : 0.96
             border.width: 1
             border.color: Theme.panelBorder
             GlassRim {}
@@ -645,8 +645,10 @@ PanelWindow {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: 4
+                    radius: Theme.isGlass ? Theme.radius : Theme.radiusXs
                     color: menuMouse.containsMouse ? dock.theme.surface : "transparent"
+                    border.width: Theme.isGlass && menuMouse.containsMouse ? 1 : 0
+                    border.color: Theme.glassLight(0.55)
                     scale: menuMouse.containsMouse ? 1.12 : 1.0
                     Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
                     Behavior on color { ColorAnimation { duration: Theme.fast } }
@@ -743,8 +745,10 @@ PanelWindow {
                     Rectangle {
                         id: tile
                         anchors.fill: parent
-                        radius: 4
+                        radius: Theme.isGlass ? Theme.radius : Theme.radiusXs
                         color: mouse.containsMouse ? dock.theme.surface : "transparent"
+                        border.width: Theme.isGlass && mouse.containsMouse ? 1 : 0
+                        border.color: Theme.glassLight(0.55)
                         scale: mouse.containsMouse ? 1.12 : 1.0
                         Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
                         Behavior on color { ColorAnimation { duration: Theme.fast } }
@@ -884,8 +888,10 @@ PanelWindow {
                     Rectangle {
                         id: runTile
                         anchors.fill: parent
-                        radius: 4
+                        radius: Theme.isGlass ? Theme.radius : Theme.radiusXs
                         color: runMouse.containsMouse ? dock.theme.surface : "transparent"
+                        border.width: Theme.isGlass && runMouse.containsMouse ? 1 : 0
+                        border.color: Theme.glassLight(0.55)
                         scale: runMouse.containsMouse ? 1.12 : 1.0
                         Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutBack } }
                         Behavior on color { ColorAnimation { duration: Theme.fast } }

@@ -293,7 +293,7 @@ class GlassThemes(unittest.TestCase):
             self.assertEqual(corners.count("{"), corners.count("}"))
             self.assertRegex((cur / "foot-colors.ini").read_text(), r"(?m)^alpha=0\.\d+$")
             self.assertIn("background-opacity", (cur / "ghostty.conf").read_text())
-            self.assertIn("border-radius=18", (cur / "mako-colors").read_text())
+            self.assertIn("border-radius=20", (cur / "mako-colors").read_text())
             self.assertIn("lock.jpg", (cur / "hyprlock-colors.conf").read_text())
 
     def test_solid_in_power_saver_and_with_reduced_transparency(self):
@@ -315,10 +315,10 @@ class GlassThemes(unittest.TestCase):
 
     def test_values_are_kept_in_range(self):
         clean = self.ts.clean_glass({"panel_opacity": 0.0, "blur_passes": 99, "radius": "x", "edge": True, "exec": "evil"})
-        self.assertEqual(clean["panel_opacity"], 0.5)
+        self.assertEqual(clean["panel_opacity"], 0.4)
         self.assertEqual(clean["blur_passes"], 4)
-        self.assertEqual(clean["radius"], 22)
-        self.assertEqual(clean["edge"], 0.55)
+        self.assertEqual(clean["radius"], 24)
+        self.assertEqual(clean["edge"], 0.8)
         self.assertNotIn("exec", clean)
         self.assertIsNone(self.ts.clean_glass(None))
         self.assertIsNone(self.ts.clean_glass("yes"))
