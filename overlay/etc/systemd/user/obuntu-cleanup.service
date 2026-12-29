@@ -1,0 +1,8 @@
+[Unit]
+Description=Obuntu daily laptop cleanup (merged worktrees and stale scratch dirs)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/obuntu-cleanup run --auto
+Nice=19
+IOSchedulingClass=idle

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""obuntu-cleanup: safe laptop disk-space maintenance and post-merge worktree cleanup.
+
+  obuntu-cleanup status [--json]            show disk headroom, config, last receipt, and reclaimable items
+  obuntu-cleanup run [--auto] [--pressure] [--worktrees] [--min-age-hours N] [--dry-run] [--json]
+                                            clean merged inactive worktrees, stale scratch dirs, and (under
+                                            --pressure) regenerable caches
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+
+for _lib in (pathlib.Path("/usr/local/lib/obuntu"), pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu"):
+    if _lib.is_dir():
+        _s = str(_lib)
+        if _s in sys.path:
+            sys.path.remove(_s)
+        sys.path.insert(0, _s)
+
+from system import cleanup as cl  # noqa: E402
+
+
+def _print_summary(rep: dict) -> None:
+    verb = "Would free" if rep["dry_run"] else "Freed"
+    print(
+        f"{verb} {rep['freed_mb']} MB "
+        f"(worktrees: {len(rep['worktrees_removed'])}, "
+        f"branches: {len(rep['branches_deleted'])}, "
+        f"scratch: {len(rep['scratch_removed'])}, "
+        f"caches: {len(rep['caches_cleared'])})"
+    )
+    da = rep["disk_after"]
+    print(f"Disk {da['mount']}: {da['used_pct']}% used ({da['free_gb']} GB free of {da['total_gb']} GB)")
+    for err in rep["errors"]:
+        print(f"  warning: {err}", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="obuntu-cleanup", description="Obuntu laptop disk cleanup & merged worktree pruner")
+    ap.add_argument("cmd", nargs="?", default="status", choices=("status", "run"))
+    ap.add_argument("--auto", action="store_true", help="Run configured automatic cleanup targets")
+    ap.add_argument("--pressure", action="store_true", help="Also clear regenerable pip/uv/thumbnail caches (low-disk mode)")
+    ap.add_argument("--worktrees", action="store_true", help="Clean only merged inactive git worktrees")
+    ap.add_argument("--min-age-hours", type=float, default=None, help="Override minimum age grace window in hours")
+    ap.add_argument("--dry-run", action="store_true", help="Show what would be cleaned without deleting anything")
+    ap.add_argument("--json", action="store_true", help="Output JSON")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "status":
+        preview = cl.run_cleanup(
+            dry_run=True,
+            auto=True,
+            pressure=args.pressure,
+            worktrees_only=args.worktrees,
+            min_age_hours=args.min_age_hours,
+        )
+        last = None
+        rp = cl.receipt_path()
+        if rp.is_file():
+            try:
+                last = json.loads(rp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                last = None
+        payload = {"disk": cl.disk_status("/"), "config": cl.load_config(), "reclaimable": preview, "last_run": last}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            _print_summary(preview)
+            if last:
+                print(f"Last cleanup: {last.get('timestamp')} (freed {last.get('freed_mb', 0)} MB)")
+        return 0
+
+    rep = cl.run_cleanup(
+        dry_run=args.dry_run,
+        auto=args.auto or not args.worktrees,
+        pressure=args.pressure,
+        worktrees_only=args.worktrees,
+        min_age_hours=args.min_age_hours,
+    )
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    else:
+        _print_summary(rep)
+    return 0 if not rep["errors"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
