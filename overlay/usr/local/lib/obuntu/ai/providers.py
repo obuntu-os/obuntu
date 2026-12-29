@@ -382,6 +382,8 @@ _MANAGED_MAP = {
     "allow_phone_view": ("computer", "allow_phone_view"),
     "allow_phone_while_locked": ("computer", "allow_phone_while_locked"),
     "phone_require_post_quantum": ("computer", "phone_require_post_quantum"),
+    "phone_polkit_min_pair_hours": ("computer", "phone_polkit_min_pair_hours"),
+    "phone_require_webauthn_uv": ("computer", "phone_require_webauthn_uv"),
 }
 
 
@@ -462,6 +464,8 @@ def load_full_policy() -> dict[str, Any]:
         "allow_phone_view": True,
         "allow_phone_while_locked": True,
         "phone_require_post_quantum": False,
+        "phone_polkit_min_pair_hours": 0,
+        "phone_require_webauthn_uv": False,
         "browser_cdp": "auto",
     }
     if POLICY_PATH.is_file():

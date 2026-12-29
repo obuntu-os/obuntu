@@ -133,6 +133,43 @@ def policy_requires_pq() -> bool:
         return False
 
 
+MIN_PAIR_AGE_MAX_HOURS = 720
+
+
+def _clamp_pair_hours(val: Any) -> int:
+    if isinstance(val, bool):
+        return 0
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(MIN_PAIR_AGE_MAX_HOURS, n))
+
+
+def policy_min_pair_age_hours(c: dict[str, Any] | None = None) -> int:
+    """Organisation policy [computer] phone_polkit_min_pair_hours: minimum hours a phone must be paired before
+    it may answer root / permission prompts (0 = no cooling-off period)."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return 0
+    return _clamp_pair_hours(c.get("phone_polkit_min_pair_hours", 0))
+
+
+def policy_requires_webauthn_uv(c: dict[str, Any] | None = None) -> bool:
+    """Organisation policy [computer] phone_require_webauthn_uv = true: require a verified WebAuthn user-verification
+    assertion before accepting administrator passwords from the phone."""
+    if c is None:
+        try:
+            from ai import providers as ap
+            c = ap.load_full_policy()["computer"]
+        except Exception:
+            return False
+    return bool(c.get("phone_require_webauthn_uv", False))
+
+
 def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "phone.json"
     with _Lock(p):
@@ -140,17 +177,25 @@ def save_config(cfg: dict[str, Any], path: pathlib.Path | None = None) -> None:
 
 
 def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
-    """Small switches kept apart from phone.json: allow_while_locked (default ON: prompts still reach a paired phone while
-    this computer's screen is locked; the screen itself stays locked) and require_pq (default OFF: refuse passwords
-    from a phone that are not post-quantum encrypted, i.e. phone apps too old for the ML-KEM-768 hybrid) and all_alerts
-    (default OFF: the phone gets only Obuntu's own alerts, never every app's, see is_obuntu_alert)."""
-    prefs = {"allow_while_locked": True, "require_pq": False, "all_alerts": False}
+    """Small switches kept apart from phone.json: allow_while_locked (default ON), require_pq (default OFF),
+    all_alerts (default OFF), min_pair_age_hours (default 0; e.g. 24 for the 24-hour cooling-off rule before a newly
+    paired phone can approve root / permission prompts), and require_webauthn_uv (default OFF: require platform
+    WebAuthn user-verification before accepting system-auth passwords)."""
+    prefs: dict[str, Any] = {
+        "allow_while_locked": True,
+        "require_pq": False,
+        "all_alerts": False,
+        "min_pair_age_hours": 0,
+        "require_webauthn_uv": False,
+    }
     try:
         raw = json.loads((path or config_dir() / "prefs.json").read_text())
         if isinstance(raw, dict):
-            for k in ("allow_while_locked", "require_pq", "all_alerts"):
+            for k in ("allow_while_locked", "require_pq", "all_alerts", "require_webauthn_uv"):
                 if isinstance(raw.get(k), bool):
                     prefs[k] = raw[k]
+            if "min_pair_age_hours" in raw:
+                prefs["min_pair_age_hours"] = _clamp_pair_hours(raw.get("min_pair_age_hours"))
     except (OSError, ValueError):
         pass
     return prefs
@@ -159,15 +204,73 @@ def load_prefs(path: pathlib.Path | None = None) -> dict[str, Any]:
 def save_prefs(prefs: dict[str, Any], path: pathlib.Path | None = None) -> None:
     p = path or config_dir() / "prefs.json"
     with _Lock(p):
-        write_private(p, json.dumps({"allow_while_locked": bool(prefs.get("allow_while_locked", True)),
-                                     "require_pq": bool(prefs.get("require_pq", False)),
-                                     "all_alerts": bool(prefs.get("all_alerts", False))}, indent=1).encode())
+        write_private(p, json.dumps({
+            "allow_while_locked": bool(prefs.get("allow_while_locked", True)),
+            "require_pq": bool(prefs.get("require_pq", False)),
+            "all_alerts": bool(prefs.get("all_alerts", False)),
+            "min_pair_age_hours": _clamp_pair_hours(prefs.get("min_pair_age_hours", 0)),
+            "require_webauthn_uv": bool(prefs.get("require_webauthn_uv", False)),
+        }, indent=1).encode())
 
 
 def require_pq(prefs: dict[str, Any] | None = None) -> bool:
     """The person's switch (prefs.json require_pq) or organisation policy [computer] phone_require_post_quantum."""
     p = prefs if prefs is not None else load_prefs()
     return bool(p.get("require_pq")) or policy_requires_pq()
+
+
+def effective_min_pair_age_hours(prefs: dict[str, Any] | None = None, c: dict[str, Any] | None = None) -> int:
+    """Effective minimum pairing age (in hours) before a phone may approve root / permission prompts."""
+    p = prefs if prefs is not None else load_prefs()
+    return max(_clamp_pair_hours(p.get("min_pair_age_hours", 0)), policy_min_pair_age_hours(c))
+
+
+def require_webauthn_uv(prefs: dict[str, Any] | None = None, c: dict[str, Any] | None = None) -> bool:
+    """True when either the user or organisation policy requires WebAuthn UV before root passwords."""
+    p = prefs if prefs is not None else load_prefs()
+    return bool(p.get("require_webauthn_uv")) or policy_requires_webauthn_uv(c)
+
+
+def format_wait(seconds: int) -> str:
+    """Human-readable remaining cooling-off duration (e.g. '23h 15m', '45m', '1m')."""
+    s = max(0, int(seconds))
+    mins = (s + 59) // 60
+    h, m = divmod(mins, 60)
+    if h and m:
+        return f"{h}h {m}m"
+    if h:
+        return f"{h}h"
+    return f"{max(1, m)}m"
+
+
+def device_polkit_eligible(dev: dict[str, Any], *, min_age_hours: int | None = None,
+                           now: float | None = None) -> tuple[bool, int]:
+    """Return (eligible, wait_seconds) for one paired phone to answer root / permission prompts.
+
+    Checks the per-phone allow_polkit switch and, when min_age_hours > 0, enforces that the phone
+    has been paired for at least min_age_hours hours (failing closed if `added` is missing or unparseable).
+    """
+    if not dev or not dev.get("allow_polkit"):
+        return False, 0
+    hours = effective_min_pair_age_hours() if min_age_hours is None else _clamp_pair_hours(min_age_hours)
+    if hours <= 0:
+        return True, 0
+    need = hours * 3600
+    added_raw = str(dev.get("added") or "").strip()
+    if not added_raw:
+        return False, need
+    try:
+        dt = datetime.datetime.fromisoformat(added_raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        added_ts = dt.timestamp()
+    except ValueError:
+        return False, need
+    cur = time.time() if now is None else float(now)
+    rem = need - (cur - added_ts)
+    if rem <= 0:
+        return True, 0
+    return False, int(rem) + (1 if rem > int(rem) else 0)
 
 
 def policy_allows_while_locked(c: dict[str, Any] | None = None) -> tuple[bool, str]:
@@ -202,10 +305,12 @@ def screen_locked() -> bool:
 
 def phone_prompts_gate(devices: list[dict[str, Any]], enabled: bool, *, policy: Callable[[], tuple[bool, str]] | None = None,
                        polkit_policy: Callable[[], tuple[bool, str]] | None = None, locked: Callable[[], bool] | None = None,
-                       prefs: dict[str, Any] | None = None, locked_policy: Callable[[], tuple[bool, str]] | None = None) -> tuple[bool, str]:
+                       prefs: dict[str, Any] | None = None, locked_policy: Callable[[], tuple[bool, str]] | None = None,
+                       now: float | None = None, min_age_hours: int | None = None) -> tuple[bool, str]:
     """May a root / permission prompt (polkit, sudo, USB, Obuntu approvals) be offered to a phone right now?
-    companion on + organisation allows it + allow_phone_polkit + at least one phone switched on, and while the screen
-    is locked also allow_while_locked (default on) + organisation allow_phone_while_locked. The lock screen itself is never touched."""
+    companion on + organisation allows it + allow_phone_polkit + at least one eligible paired phone (meeting any
+    configured pairing cooling-off age), and while the screen is locked also allow_while_locked (default on) +
+    organisation allow_phone_while_locked. The lock screen itself is never touched."""
     ok, why = (policy or policy_allows)()
     if ok and not enabled:
         ok, why = False, "The phone companion is off."
@@ -214,8 +319,22 @@ def phone_prompts_gate(devices: list[dict[str, Any]], enabled: bool, *, policy: 
     ok, why = (polkit_policy or policy_allows_polkit)()
     if not ok:
         return False, why
-    if not any(d.get("allow_polkit") for d in devices):
+    polkit_devs = [d for d in devices if d.get("allow_polkit")]
+    if not polkit_devs:
         return False, "No paired phone has \"Root & permission prompts on phone\" switched on."
+    eff_hours = effective_min_pair_age_hours(prefs) if min_age_hours is None else _clamp_pair_hours(min_age_hours)
+    if eff_hours > 0:
+        waits = []
+        eligible = False
+        for d in polkit_devs:
+            dev_ok, wait_s = device_polkit_eligible(d, min_age_hours=eff_hours, now=now)
+            if dev_ok:
+                eligible = True
+                break
+            waits.append(wait_s)
+        if not eligible:
+            soonest = min(waits) if waits else eff_hours * 3600
+            return False, f"Paired phone cooling-off period ({eff_hours}h) active: {format_wait(soonest)} remaining."
     if (locked or screen_locked)():
         return locked_prompts_allowed(prefs, locked_policy)
     return True, ""
@@ -779,6 +898,37 @@ class Devices:
                 if d["id"] == did:
                     d["last_seen"] = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat(timespec="seconds")
             self._save(devs)
+
+    def set_webauthn(self, did: str, cred: dict[str, Any] | None, now: float | None = None) -> bool:
+        """Store or clear a device's verified WebAuthn credential."""
+        with _Lock(self.path):
+            devs = self.list()
+            found = False
+            for d in devs:
+                if d["id"] == did:
+                    if cred is None:
+                        d.pop("webauthn", None)
+                    else:
+                        rec = dict(cred)
+                        rec["registered_at"] = datetime.datetime.fromtimestamp(
+                            now if now is not None else time.time(), datetime.timezone.utc
+                        ).isoformat(timespec="seconds")
+                        d["webauthn"] = rec
+                    found = True
+            if found:
+                self._save(devs)
+            return found
+
+    def update_webauthn_count(self, did: str, sign_count: int) -> None:
+        with _Lock(self.path):
+            devs = self.list()
+            changed = False
+            for d in devs:
+                if d["id"] == did and isinstance(d.get("webauthn"), dict):
+                    d["webauthn"]["sign_count"] = int(sign_count)
+                    changed = True
+            if changed:
+                self._save(devs)
 
 
 # --------------------------------------------------------------------------- pairing token (2 minutes, once)

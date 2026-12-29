@@ -28,6 +28,10 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
   obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
   obuntu-phone quantum-safe on|off   only accept passwords encrypted with the post-quantum hybrid (ML-KEM-768 + P-256);
                                      phone apps too old for it are refused instead of falling back (off by default)
+  obuntu-phone polkit-age HOURS|off  require a phone to have been paired for at least HOURS hours (e.g. 24) before it
+                                     can answer root, sudo, or USB prompts (0 / off by default)
+  obuntu-phone webauthn on|off       require biometric / device user-verification (WebAuthn UV) on the phone before
+                                     submitting administrator passwords (off by default; needs a hostname such as Tailscale)
   obuntu-phone usb-prompt [--rule TEXT | --id VID:PID --name NAME --serial S --port P --interface CC:SS:PP ...]
                      [--timeout S] [--apply --device-id N] [--json]
                                      ask at the desk and on the phone whether to allow one USB device (USBGuard hook):
@@ -105,6 +109,8 @@ def _status() -> dict:
     admin_ok, admin_why = core.policy_allows_admin_commands()
     prefs = core.load_prefs()
     lock_pol_ok, lock_pol_why = core.policy_allows_while_locked()
+    eff_pair_h = core.effective_min_pair_age_hours(prefs)
+    webauthn_req = core.require_webauthn_uv(prefs)
     try:
         scr = screen.status()
     except Exception:
@@ -114,13 +120,29 @@ def _status() -> dict:
         "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
                                                    for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
         "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
-        "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit")),
-                     "allow_admin_commands": bool(d.get("allow_admin_commands")), "view": str(d.get("view") or "off")}
-                    for d in devs],
+        "devices": [
+            {
+                "id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"],
+                "allow_polkit": bool(d.get("allow_polkit")),
+                "allow_admin_commands": bool(d.get("allow_admin_commands")),
+                "view": str(d.get("view") or "off"),
+                "polkit_eligible": core.device_polkit_eligible(d, min_age_hours=eff_pair_h)[0],
+                "polkit_wait_seconds": core.device_polkit_eligible(d, min_age_hours=eff_pair_h)[1],
+                "webauthn_registered": bool(isinstance(d.get("webauthn"), dict) and d["webauthn"].get("cred_id")),
+            }
+            for d in devs
+        ],
+
         "pairing_seconds": int(core.pairing_active()),
         "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
         "pair_user": core.login_user(),
         "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
+        "polkit_min_pair_hours": eff_pair_h,
+        "polkit_min_pair_hours_pref": int(prefs.get("min_pair_age_hours", 0)),
+        "polkit_min_pair_hours_policy": core.policy_min_pair_age_hours(),
+        "webauthn_uv_required": webauthn_req,
+        "webauthn_uv_pref": bool(prefs.get("require_webauthn_uv", False)),
+        "webauthn_uv_policy": core.policy_requires_webauthn_uv(),
         "all_alerts": bool(prefs.get("all_alerts", False)),
         "admin_commands_enabled": any(d.get("allow_polkit") and d.get("allow_admin_commands") for d in devs),
         "admin_commands_allowed": admin_ok, "admin_commands_why": admin_why,
@@ -566,6 +588,32 @@ def main(argv: list[str]) -> int:
             return 1
         _say({"ok": True, **pq}, js, "Only quantum-safe phone passwords are accepted now." if prefs["require_pq"]
              else "Phones that cannot do post-quantum encryption are accepted again (they still use P-256 + AES-GCM).")
+        return 0
+    if cmd == "polkit-age" and len(rest) == 1:
+        raw = rest[0].lower()
+        if raw in ("off", "none", "0"):
+            hours = 0
+        elif raw.isdigit() and 0 <= int(raw) <= core.MIN_PAIR_AGE_MAX_HOURS:
+            hours = int(raw)
+        else:
+            print(f"Use: obuntu-phone polkit-age <0..{core.MIN_PAIR_AGE_MAX_HOURS}|off> (e.g. 24).", file=sys.stderr)
+            return 2
+        prefs = core.load_prefs()
+        prefs["min_pair_age_hours"] = hours
+        core.save_prefs(prefs)
+        eff = core.effective_min_pair_age_hours(prefs)
+        _say({"ok": True, "min_pair_age_hours": hours, "effective_min_pair_age_hours": eff}, js,
+             f"Newly paired phones must wait {eff} hour(s) before answering root & permission prompts." if eff
+             else "No pairing cooling-off wait for root & permission prompts.")
+        return 0
+    if cmd == "webauthn" and rest[:1] in (["on"], ["off"]) and len(rest) == 1:
+        prefs = core.load_prefs()
+        prefs["require_webauthn_uv"] = rest[0] == "on"
+        core.save_prefs(prefs)
+        eff = core.require_webauthn_uv(prefs)
+        _say({"ok": True, "require_webauthn_uv": prefs["require_webauthn_uv"], "effective_require_webauthn_uv": eff}, js,
+             "Phone biometric check (WebAuthn UV) is required before administrator passwords." if eff
+             else "Phone biometric check (WebAuthn UV) is optional.")
         return 0
     if cmd == "usb-prompt":
         return _usb_prompt(rest, js)

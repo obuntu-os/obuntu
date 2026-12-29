@@ -77,11 +77,14 @@ name; never its arguments), the **action id** and the **account**.
 | organisation `[ai] allow_phone_while_locked = false` (effective `[computer]`) | forbids phone prompts while locked. Unset means allowed. |
 | **Admin commands (sudo)** (`obuntu-phone admin-commands on|off [ID|NAME]`, per phone: `allow_admin_commands`) | default **off**. When on, `pkexec` / GUI sudo of any program (`org.freedesktop.policykit.exec`) also goes to that phone, and only that phone: the card shows the exact command (secrets redacted, at most 120 characters) and who it runs as, with a warning to approve only what you started. Turning it on also turns on root & permission prompts for that phone. |
 | organisation `[ai] allow_phone_admin_commands = false` (effective `[computer]`) | forbids admin commands on phones (also forbidden whenever `allow_phone_polkit = false`). Unset means allowed, behind the per-phone switch. |
+| **Pairing cooling-off period** (`obuntu-phone polkit-age <hours|off>`, `prefs.json: min_pair_age_hours`, org `[ai] phone_polkit_min_pair_hours`) | optional minimum hours a phone must stay paired (e.g. `24`) before it may answer root, sudo, USB, or security-fix prompts; effective value is `max(user, org)`. Default **0** (off). |
+| **Biometric check before root passwords** (`obuntu-phone webauthn on|off`, `prefs.json: require_webauthn_uv`, org `[ai] phone_require_webauthn_uv`) | optional WebAuthn platform user-verification (`UP` + `UV`, ES256 P-256, `rpIdHash`, origin, card-bound single-use challenge, monotonic `signCount`) verified before `POST /api/password` on `system-auth` cards. Needs a hostname (such as Tailscale MagicDNS), not an IP literal. Default **off**. |
 | desk-only actions | disk encryption (`udisks2.encrypted-*`, `modify-device`, `format`), user and group management, polkit rules (`org.freedesktop.policykit.*` other than `exec` with the switch above), Obuntu enterprise tooling are **never** offered to a phone |
 
-Managed (enterprise) machines: set `allow_phone_polkit` and `allow_phone_while_locked` under `[ai]` in the signed policy bundle
-(`enterprise/policy.py`, `enterprise/enforcers.py`, written to `/etc/obuntu/managed/ai.json`). `_MANAGED_MAP` in `ai/providers.py`
-maps both into the effective `[computer]` policy so organisation policy overrides `ai-policy.toml` and user preferences.
+Managed (enterprise) machines: set `allow_phone_polkit`, `allow_phone_while_locked`, `phone_polkit_min_pair_hours`, and
+`phone_require_webauthn_uv` under `[ai]` in the signed policy bundle (`enterprise/policy.py`, `enterprise/enforcers.py`, written
+to `/etc/obuntu/managed/ai.json`). `_MANAGED_MAP` in `ai/providers.py` maps them into the effective `[computer]` policy so
+organisation policy overrides `ai-policy.toml` and user preferences.
 
 ## While the screen is locked
 
@@ -130,10 +133,8 @@ veth pair):
 
 ## Still to prove (before this leaves Experimental)
 
-1. Real physical iOS and Android phone hardware tests (installing the local CA profile/certificate, Tailscale HTTPS certificate, and PWA
-   behaviour on real mobile browsers — a hardware-only check).
-2. Optional items not implemented from the original plan: WebAuthn user-verification before the password field, and the "paired for 24 hours"
-   rule.
+1. Real physical iOS and Android phone hardware tests (installing the local CA profile/certificate, Tailscale HTTPS certificate, WebAuthn
+   biometric prompt on real mobile browsers, and PWA behaviour — a hardware-only check).
 
 ## Tests
 
