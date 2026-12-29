@@ -54,6 +54,10 @@ class Places(unittest.TestCase):
     def test_switched_off_in_flea_means_ours_again(self):
         self.assertEqual(len(self.sync(self.NEW.replace("enabled", "disabled"))), 2)
 
+    def test_flea_with_tailnet_skips_tailscale_discovery_and_port_probes(self):
+        with mock.patch.object(oc, "discover_tailscale_peers", side_effect=AssertionError("should not probe peers")):
+            self.assertEqual(self.sync(self.NEW), [MINE])
+
 
 if __name__ == "__main__":
     unittest.main()

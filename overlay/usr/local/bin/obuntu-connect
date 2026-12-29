@@ -148,12 +148,32 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
 
     Machines seen sharing files stay listed while offline (remembered in a cache),
     so the sidebar doesn't jump around; other bookmarks are never touched.
-    Where Flea lists these machines itself, ours are taken out again."""
-    peers = discover_tailscale_peers()
+    Where Flea lists these machines itself, ours are taken out again without
+    querying Tailscale or probing peers."""
     try:
         known = json.loads(TS_CACHE.read_text()) if TS_CACHE.is_file() else {}
     except Exception:
         known = {}
+
+    if files_lists_tailnet():
+        managed = {(u, h) for h, u in known.items()}
+        lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
+
+        def ours(ln: str) -> bool:
+            parts = ln.split(" ", 1)
+            if len(parts) < 2:
+                return False
+            return parts[1].startswith(TS_PREFIX) or (parts[0], parts[1]) in managed
+
+        keep = [ln for ln in lines if not ours(ln)]
+        if keep != lines:
+            BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            BOOKMARKS_FILE.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+        if not quiet:
+            print("Flea lists your Tailscale machines itself, under Tailnet.")
+        return []
+
+    peers = discover_tailscale_peers()
     live = {p["host"]: p for p in peers}
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         found = dict(zip([p["host"] for p in peers], ex.map(_peer_place, peers)))
@@ -169,7 +189,7 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
     # The sidebar shows just the computer name. Our entries are recognised by
     # (address, name) pairs we wrote before, or the old "Tailscale · " prefix.
     managed = {(u, h) for h, u in {**prev, **known}.items()}
-    places = [] if files_lists_tailnet() else sorted(((u, h) for h, u in known.items()), key=lambda x: x[1].lower())
+    places = sorted(((u, h) for h, u in known.items()), key=lambda x: x[1].lower())
     lines = BOOKMARKS_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if BOOKMARKS_FILE.is_file() else []
 
     def ours(ln: str) -> bool:
@@ -184,9 +204,7 @@ def sync_tailscale_places(quiet: bool = False) -> list[tuple[str, str]]:
         BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
         BOOKMARKS_FILE.write_text("\n".join(new) + ("\n" if new else ""), encoding="utf-8")
     if not quiet:
-        if not places and known:
-            print("Flea lists your Tailscale machines itself, under Tailnet.")
-        elif places:
+        if places:
             for u, lbl in places:
                 print(f"  {lbl:<34} {u}")
         else:
