@@ -679,7 +679,7 @@ def daemon(
             cpu = temps(env).get("cpu")
             if cpu is not None and cpu >= 80:
                 wait_s = max(0.0, min(interval, 1.0))
-            elif (cpu is not None and cpu >= 70) or (hw_limit(env) or 999) > HW_LIMIT_C:
+            elif (cpu is not None and cpu >= 70) or not ((hw_limit(env) or 999) <= HW_LIMIT_C or rapl_capped(env)):
                 wait_s = max(0.0, min(interval, 2.0))
             else:
                 wait_s = interval
