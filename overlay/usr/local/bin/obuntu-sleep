@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""obuntu-sleep: did the laptop really sleep, and what did it cost? (Power panel > Sleep)
+
+  obuntu-sleep status [--json]     the last sleep in plain words, and how the recent ones went
+  obuntu-sleep list                every sleep that was measured
+  obuntu-sleep hook pre|post KIND  systemd runs this around each sleep (root)
+
+Everything stays on this computer, in /var/lib/obuntu/sleep.
+"""
+import json
+import os
+import pathlib
+import sys
+import time
+
+for _lib in (pathlib.Path(__file__).resolve().parent.parent / "lib/obuntu", pathlib.Path("/usr/local/lib/obuntu")):
+    if (_lib / "power/sleepcheck.py").is_file():
+        sys.path.insert(0, str(_lib))
+        break
+
+from power import sleepcheck as sc  # noqa: E402
+
+
+def main(argv: list[str]) -> int:
+    cmd, env = argv[0] if argv else "status", sc.Env()
+    if cmd == "status":
+        s = sc.status(env)
+        if "--json" in argv:
+            print(json.dumps(s))
+        elif not s["last"]:
+            print("No sleep measured yet.")
+        else:
+            print("\n".join(x for x in (s["last"]["title"], s["last"]["text"], s["last"]["hint"]) if x))
+        return 0
+    if cmd == "list":
+        for r in sc._load(env, "history.json", []):
+            w = sc.words(r)
+            print(time.strftime("%Y-%m-%d %H:%M", time.localtime(r["at"])), "|", r["verdict"], "|", w["title"], "|", w["text"])
+        return 0
+    if cmd == "hook" and len(argv) == 3 and os.geteuid() == 0:
+        if argv[1] == "pre":
+            sc.before(env, argv[2])
+        else:
+            r = sc.after(env, argv[2])
+            if r and sc.worth_telling(env, r):
+                sc.tell(env, r)
+        return 0
+    print(__doc__)
+    return 0 if cmd in ("-h", "--help", "help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
