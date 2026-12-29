@@ -162,6 +162,7 @@ extern "C" fn close(win: Window, _: *const c_char) {
     notify(win, "NSWindowWillCloseNotification", "windowWillClose:");
     order(win, ORDER_OUT);
     with(win, |w| w.closed = true);
+    crate::documents::window_closed(win);
 }
 
 /// `-performClose:`, also what the desktop's close button does: the app may refuse.
@@ -176,7 +177,9 @@ extern "C" fn perform_close(win: Window, _: *const c_char, _sender: usize) {
             break;
         }
     }
-    send(win, "close");
+    if crate::documents::may_close(win) {
+        send(win, "close");
+    }
 }
 
 pub fn register(cls: *mut ObjcClass) {

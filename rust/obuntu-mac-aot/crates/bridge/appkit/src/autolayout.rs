@@ -190,6 +190,12 @@ extern "C" fn co_set_archived(this: Id, _: Sel, v: bool) {
 fn name_of(attribute: usize) -> &'static str {
     ["none", "left", "right", "top", "bottom", "leading", "trailing", "width", "height", "centerX", "centerY", "lastBaseline", "firstBaseline"].get(attribute).copied().unwrap_or("none")
 }
+/// `OBUNTU_MAC_TRACE_VIEWS`: lists every rule that is in use.
+pub(crate) fn dump() {
+    for c in active() {
+        eprintln!("[rules] {}", describe(c as Id));
+    }
+}
 fn describe(o: Id) -> String {
     let c = constraint(o, |c| c.clone());
     let name = |v: Id| if v.is_null() { "nil".to_owned() } else { format!("{}:{v:p}", obuntu_abi_foundation::payload::class_name_of(v)) };
@@ -473,6 +479,9 @@ extern "C" fn v_guides(this: Id, _: Sel) -> Id {
     array(GUIDES.lock().unwrap().iter().filter(|g| g.0 == this as usize && g.1.is_empty()).map(|g| g.2 as Id).collect())
 }
 
+#[path = "grid.rs"]
+mod grid;
+
 // ---------------------------------------------------------------- NSStackView
 
 /// Whether there is any.
@@ -716,7 +725,7 @@ const RESISTING: [&str; 2] = ["_resisting.h", "_resisting.v"];
 fn wish(v: Id, keys: [&'static str; 2], axis: usize) -> f32 {
     let usual = if keys == RESISTING {
         750.0
-    } else if axis == 1 && (is_a(v, "NSControl") || is_a(v, "NSStackView")) {
+    } else if axis == 1 && (is_a(v, "NSControl") || is_a(v, "NSStackView") || is_a(v, "NSGridView")) {
         // Controls are as tall as they are.
         750.0
     } else {
@@ -924,6 +933,7 @@ fn solve(root: usize, size: Size) -> HashMap<usize, CGRect> {
         })
         .collect();
     let stacks: Vec<usize> = if STACKS.load(SeqCst) { tree.iter().copied().filter(|&v| is_a(v as Id, "NSStackView")).collect() } else { Vec::new() };
+    let grids: Vec<usize> = if grid::GRIDS.load(SeqCst) { tree.iter().copied().filter(|&v| is_a(v as Id, "NSGridView")).collect() } else { Vec::new() };
     // Views that nothing is said about, nor about anything in them, stay out of it.
     let mut involved: HashSet<usize> = HashSet::new();
     let mut guides: HashSet<usize> = HashSet::new();
@@ -939,6 +949,10 @@ fn solve(root: usize, size: Size) -> HashMap<usize, CGRect> {
     for &s in &stacks {
         involve(s);
         stack(s as Id, |s| s.views.clone()).iter().map(|v| v.0.get()).filter(|v| !v.is_null()).for_each(|v| involve(v as usize));
+    }
+    for &g in &grids {
+        involve(g);
+        grid::contents(g).into_iter().for_each(&mut involve);
     }
     if involved.is_empty() {
         return HashMap::new();
@@ -992,6 +1006,9 @@ fn solve(root: usize, size: Size) -> HashMap<usize, CGRect> {
         }
         for &v in &stacks {
             arrange(v, &mut |e| add(e, None));
+        }
+        for &g in &grids {
+            grid::arrange(g, &mut |e| add(e, None));
         }
         for &v in tree.iter().filter(|&&v| involved.contains(&v) && (v == root || !keeps_its_frame(v as Id))) {
             let size = *own_sizes.entry(v).or_insert_with(|| size_of(v as Id));
@@ -1496,6 +1513,7 @@ pub fn register() {
         ("layoutMarginsGuide", v_margins_guide as P),
     ]);
     replace(class("NSWindow"), &[("layoutIfNeeded", w_layout as P), ("contentLayoutGuide", w_content_guide as P)]);
+    grid::register();
     let s = obuntu_abi_foundation::payload::subclass("NSStackView", "NSView");
     obuntu_abi_foundation::payload::override_class_method(s as *mut _, "stackViewWithViews:", st_with_views as P);
     replace(s, &[

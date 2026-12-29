@@ -223,11 +223,6 @@ extern "C" fn app_services_menu(_: *mut c_void, _: *const c_char, _: usize, _: u
     store().lock().unwrap().services_menu as *mut c_void
 }
 
-extern "C" fn app_ordered_documents(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
-    init_foundation_classes();
-    nsarray_from_vec(Vec::new())
-}
-
 extern "C" fn app_document_window_restored(_: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     std::ptr::null_mut()
 }
@@ -268,13 +263,22 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
         del,
         "applicationWillFinishLaunching:",
     );
+    // Files the app was given come before it is told that it is up, as on a Mac.
+    let given = crate::documents::open_given();
     post_notification_and_delegate(
         "NSApplicationDidFinishLaunchingNotification",
         app,
         del,
         "applicationDidFinishLaunching:",
     );
-    open_untitled_document_if_needed(app, del);
+    if !crate::documents::controller().is_null() {
+        crate::documents::fill_recent_menu();
+        if crate::documents::open_what_was_kept() || given {
+            trace_app(format_args!("opened what was given or kept"));
+        } else {
+            open_untitled_document_if_needed(app, del);
+        }
+    }
     post_notification_and_delegate(
         "NSApplicationWillBecomeActiveNotification",
         app,
@@ -298,7 +302,7 @@ extern "C" fn app_finish_launching(app: *mut c_void, _: *const c_char, _: usize,
 
 fn open_untitled_document_if_needed(app: *mut c_void, del: *mut c_void) {
     let has_visible_window = windows().lock().unwrap().values().any(|w| w.visible && !w.closed);
-    let has_doc_types = crate::constants::has_editor_document_types();
+    let has_doc_types = crate::documents::makes_documents();
     trace_app(format_args!("open_untitled: has_visible={has_visible_window} has_doc_types={has_doc_types}"));
     if has_visible_window || !has_doc_types {
         return;
@@ -552,7 +556,22 @@ fn finish_termination(app: *mut c_void) -> ! {
             ws.wayland = None;
         }
     }
+    end_in_any_case();
     std::process::exit(0)
+}
+/// The app is done, and its windows are gone. What the C library still runs at the end, or
+/// another thread, must not keep it from ending.
+fn end_in_any_case() {
+    const PATIENCE: Duration = Duration::from_secs(10);
+    unsafe extern "C" {
+        fn _exit(code: i32) -> !;
+    }
+    let _ = std::thread::Builder::new().name("last resort".into()).spawn(|| {
+        std::thread::sleep(PATIENCE);
+        eprintln!("[obuntu-mac-aot] The app was done but did not end within {PATIENCE:?}; ending it.");
+        // SAFETY: ends the process, running nothing more of it.
+        unsafe { _exit(0) }
+    });
 }
 
 /// `-[NSApplication terminate:]`: asks the delegate `applicationShouldTerminate:`;
@@ -563,6 +582,10 @@ extern "C" fn app_terminate(app: *mut c_void, _: *const c_char, _: usize, _: usi
         return std::ptr::null_mut();
     }
     APP_INSTANCE.store(app as usize, Ordering::Release);
+    // Changes that are not saved are asked about before the app's delegate is.
+    if !crate::documents::may_quit() {
+        return std::ptr::null_mut();
+    }
     let del = APP_DELEGATE.load(Ordering::Acquire) as *mut c_void;
     let mut reply = 1usize;
     if !del.is_null() {
@@ -863,7 +886,6 @@ pub fn register_application_class(responder: *const ObjcClass) -> *const ObjcCla
     class_addMethod(cls, intern_sel("helpMenu"), app_help_menu as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("setServicesMenu:"), app_set_services_menu as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("servicesMenu"), app_services_menu as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("orderedDocuments"), app_ordered_documents as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("documentWindowRestored"), app_document_window_restored as *const c_void, std::ptr::null());
     class_addMethod(
         cls,

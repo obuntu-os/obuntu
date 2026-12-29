@@ -22,6 +22,7 @@ macro_rules! swift_fns {
 pub mod alignment;
 pub mod app;
 pub mod boxes;
+pub mod cg_overlay;
 pub mod conformances;
 pub mod control_styles;
 pub mod core_types;
@@ -102,6 +103,7 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
     modifiers::register(syms);
     control_styles::register(syms);
     host::register(syms);
+    cg_overlay::register(syms);
     alignment::register_swift_fns(syms);
     obuntu_abi_swift::set_algebra::register_option_set(syms, "7SwiftUI21PinnedScrollableViewsV");
     obuntu_abi_swift::set_algebra::register_option_set(syms, "7SwiftUI19AccessibilityTraitsV");

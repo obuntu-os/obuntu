@@ -886,8 +886,10 @@ fn texts_of(file: &Path, language: Option<&str>) -> Texts {
 fn said_in(b: &BundleData, table: &str, key: &str) -> Option<String> {
     let root = Path::new(&b.resource_path);
     let folders = language_folders(b);
-    let name = format!("{table}.strings");
-    let own = folders.iter().map(|f| root.join(f).join(&name)).chain([root.join(&name)]).find_map(|f| texts_of(&f, None).get(key).cloned());
+    let own = folders.iter().map(|f| root.join(f)).chain([root.to_owned()]).find_map(|f| {
+        // One with a number in it is asked for first.
+        crate::plurals::text_in(&f.join(format!("{table}.stringsdict")), key).or_else(|| texts_of(&f.join(format!("{table}.strings")), None).get(key).cloned())
+    });
     own.or_else(|| {
         let all = root.join(format!("{table}.loctable"));
         let wanted = wanted_languages();

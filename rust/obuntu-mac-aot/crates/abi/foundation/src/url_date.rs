@@ -112,6 +112,20 @@ fn resolve_url_resource_value(url: *const c_void, key_str: &str) -> Option<(*mut
     Some((computed, true))
 }
 
+/// What was set on a URL is forgotten, so that it is read from the file again.
+extern "C" fn url_forget_value(obj: *mut c_void, _sel: *const c_char, key: *const c_void) {
+    let (Some(at), Some(k)) = (url_storage_key(obj), nsstring_to_string(key)) else { return };
+    let old = url_resource_store().lock().unwrap().get_mut(&at).and_then(|m| m.remove(normalize_resource_key(&k)));
+    if let Some(o) = old {
+        objc_release(o as *mut c_void);
+    }
+}
+extern "C" fn url_forget_values(obj: *mut c_void, _sel: *const c_char) {
+    let Some(at) = url_storage_key(obj) else { return };
+    let old = url_resource_store().lock().unwrap().remove(&at);
+    old.into_iter().flat_map(|m| m.into_values()).for_each(|o| objc_release(o as *mut c_void));
+}
+
 extern "C" fn url_set_resource_value(
     obj: *mut c_void,
     _sel: *const c_char,
@@ -272,6 +286,8 @@ extern "C" fn date_get_diff(obj: *const c_void, _sel: *const c_char, other: *con
 
 pub fn register_url_date_classes() {
     let url = crate::url::register();
+    add_method(url, "removeCachedResourceValueForKey:", url_forget_value as *const c_void);
+    add_method(url, "removeAllCachedResourceValues", url_forget_values as *const c_void);
     add_method(url, "setResourceValue:forKey:error:", url_set_resource_value as *const c_void);
     add_method(url, "setResourceValues:error:", url_set_resource_values as *const c_void);
     add_method(url, "getResourceValue:forKey:error:", url_get_resource_value as *const c_void);

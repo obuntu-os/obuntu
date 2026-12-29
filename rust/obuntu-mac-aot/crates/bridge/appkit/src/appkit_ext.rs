@@ -301,6 +301,10 @@ pub fn target_for_action(action: *const c_char) -> *mut c_void {
         if responds(wc, action) {
             return wc;
         }
+        let doc = crate::documents::of_window(win);
+        if responds(doc, action) {
+            return doc;
+        }
     }
     if responds(app, action) {
         return app;
@@ -308,6 +312,10 @@ pub fn target_for_action(action: *const c_char) -> *mut c_void {
     let del = send(app, "delegate", 0);
     if responds(del, action) {
         return del;
+    }
+    let documents = crate::documents::controller();
+    if responds(documents, action) {
+        return documents;
     }
     std::ptr::null_mut()
 }
@@ -599,7 +607,6 @@ pub fn register() {
     let window = class("NSWindow");
     property(window, "sharingType", Kind::Int, None, 1);
     property(window, "opaque", Kind::Int, Some("isOpaque"), 1);
-    bool_is_properties(window, &[("documentEdited", false)]);
     properties(window, Kind::Assign, &["appearanceSource"]);
     property(window, "alphaValue", Kind::Real, None, 1.0f64.to_bits());
     properties(window, Kind::Copy, &["identifier", "representedURL", "representedFilename", "subtitle", "tabbingIdentifier", "frameAutosaveName"]);

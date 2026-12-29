@@ -38,6 +38,7 @@ mod carbon_pasteboard;
 mod color_spaces;
 mod combo_button;
 mod frames;
+mod gestures;
 pub mod opengl;
 mod text_input;
 pub mod menus;
@@ -45,6 +46,9 @@ mod nib;
 mod nib_load;
 mod bindings;
 mod more_calls;
+mod small_calls;
+mod temporary;
+pub mod documents;
 mod cell_objects;
 mod carbon_more;
 mod chooser_panels;
@@ -62,7 +66,7 @@ mod collection;
 mod dragging;
 mod panels;
 mod collection_layout;
-mod toolbar;
+pub mod toolbar;
 pub mod views;
 pub mod window;
 mod window_order;
@@ -131,6 +135,7 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         scrolling::register();
         text_system::register();
         text_view::register();
+        temporary::register();
         field_editor::register();
         bindings::register();
         more_calls::register();
@@ -153,10 +158,9 @@ pub fn init_appkit_classes() -> &'static AppKitClasses {
         sheets::register();
         chooser_panels::register();
         file_panel::register();
-        let gr = obuntu_abi_foundation::payload::subclass("NSGestureRecognizer", "NSObject");
-        let _ = obuntu_abi_foundation::payload::subclass("NSClickGestureRecognizer", "NSGestureRecognizer");
-        let _ = obuntu_abi_foundation::payload::subclass("NSGridView", "NSView");
-        let _ = gr;
+        gestures::register();
+        small_calls::register();
+        documents::register();
         appearance::register_owners();
         constants::init_string_constants();
         obuntu_bridge_gpu::register_present_callback(frames::metal);
@@ -214,6 +218,8 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSPanel", "_OBJC_CLASS_$_NSPanel", "_OBJC_METACLASS_$_NSPanel"),
     ("NSAlert", "_OBJC_CLASS_$_NSAlert", "_OBJC_METACLASS_$_NSAlert"),
     ("NSOpenPanel", "_OBJC_CLASS_$_NSOpenPanel", "_OBJC_METACLASS_$_NSOpenPanel"),
+    ("NSDocument", "_OBJC_CLASS_$_NSDocument", "_OBJC_METACLASS_$_NSDocument"),
+    ("NSDocumentController", "_OBJC_CLASS_$_NSDocumentController", "_OBJC_METACLASS_$_NSDocumentController"),
     ("NSSavePanel", "_OBJC_CLASS_$_NSSavePanel", "_OBJC_METACLASS_$_NSSavePanel"),
     ("NSOpenGLContext", "_OBJC_CLASS_$_NSOpenGLContext", "_OBJC_METACLASS_$_NSOpenGLContext"),
     ("NSOpenGLPixelFormat", "_OBJC_CLASS_$_NSOpenGLPixelFormat", "_OBJC_METACLASS_$_NSOpenGLPixelFormat"),
@@ -288,6 +294,11 @@ const APPKIT_CLASS_SYMBOLS: &[(&str, &str, &str)] = &[
     ("NSGestureRecognizer", "_OBJC_CLASS_$_NSGestureRecognizer", "_OBJC_METACLASS_$_NSGestureRecognizer"),
     ("NSClickGestureRecognizer", "_OBJC_CLASS_$_NSClickGestureRecognizer", "_OBJC_METACLASS_$_NSClickGestureRecognizer"),
     ("NSGridView", "_OBJC_CLASS_$_NSGridView", "_OBJC_METACLASS_$_NSGridView"),
+    ("NSGridRow", "_OBJC_CLASS_$_NSGridRow", "_OBJC_METACLASS_$_NSGridRow"),
+    ("NSGridColumn", "_OBJC_CLASS_$_NSGridColumn", "_OBJC_METACLASS_$_NSGridColumn"),
+    ("NSGridCell", "_OBJC_CLASS_$_NSGridCell", "_OBJC_METACLASS_$_NSGridCell"),
+    ("NSPanGestureRecognizer", "_OBJC_CLASS_$_NSPanGestureRecognizer", "_OBJC_METACLASS_$_NSPanGestureRecognizer"),
+    ("NSPressGestureRecognizer", "_OBJC_CLASS_$_NSPressGestureRecognizer", "_OBJC_METACLASS_$_NSPressGestureRecognizer"),
     ("NSTextFieldCell", "_OBJC_CLASS_$_NSTextFieldCell", "_OBJC_METACLASS_$_NSTextFieldCell"),
     ("NSColorPanel", "_OBJC_CLASS_$_NSColorPanel", "_OBJC_METACLASS_$_NSColorPanel"),
     ("NSColorWell", "_OBJC_CLASS_$_NSColorWell", "_OBJC_METACLASS_$_NSColorWell"),
@@ -881,21 +892,16 @@ mod tests {
         assert_eq!(from_pt_imp(win, from_pt_sel, 120.0, 80.0), CGPoint { x: 120.0, y: 80.0 });
         assert_eq!(to_pt_imp(win, to_pt_sel, 120.0, 80.0), CGPoint { x: 120.0, y: 80.0 });
 
-        let mut out_rect = CGRect::new(0.0, 0.0, 0.0, 0.0);
-        obuntu_abi_objc::dispatch::objc_msgSend_stret(
-            &mut out_rect as *mut CGRect as *mut c_void,
-            win,
-            intern_sel("convertRectFromScreen:"),
-            0, 0, 0,
-        );
-        assert_eq!((out_rect.size.width, out_rect.size.height), (640.0, 480.0));
-        obuntu_abi_objc::dispatch::objc_msgSend_stret(
-            &mut out_rect as *mut CGRect as *mut c_void,
-            win,
-            intern_sel("convertRectToScreen:"),
-            0, 0, 0,
-        );
-        assert_eq!((out_rect.size.width, out_rect.size.height), (640.0, 480.0));
+        window::set_frame(win as usize, CGRect::new(100.0, 50.0, 640.0, 480.0));
+        let convert = |m: &str, r: CGRect| {
+            let f: extern "C" fn(*mut c_void, *const c_char, CGRect) -> CGRect =
+                unsafe { std::mem::transmute(class_getMethodImplementation(win_cls, intern_sel(m))) };
+            f(win, intern_sel(m), r)
+        };
+        let inside = CGRect::new(10.0, 20.0, 30.0, 40.0);
+        let outside = convert("convertRectToScreen:", inside);
+        assert_eq!(outside, CGRect::new(110.0, 70.0, 30.0, 40.0));
+        assert_eq!(convert("convertRectFromScreen:", outside), inside);
         objc_msgSend(win, intern_sel("close"), 0, 0, 0, 0);
     }
 

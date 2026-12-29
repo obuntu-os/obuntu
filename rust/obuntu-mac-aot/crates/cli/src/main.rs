@@ -899,6 +899,14 @@ fn cmd_brew(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an argument is a link: a scheme, then a colon.
+fn is_link(a: &str) -> bool {
+    a.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+}
+fn to_open(a: &str) -> bool {
+    !a.starts_with('-') && (is_link(a) || Path::new(a).exists())
+}
+
 fn cmd_exec(args: &[String]) -> Result<(), String> {
     let target = Path::new(args.first().ok_or("exec requires <macho-or-app>")?);
     let mut pref = ArchPreference::Auto;
@@ -906,10 +914,13 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     let mut verbose = false;
     let mut link_only = false;
     let mut prog_args = Vec::<String>::new();
+    // What comes after `--` is for the program as it is.
+    let mut plain = usize::MAX;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--" => {
+                plain = prog_args.len();
                 prog_args.extend_from_slice(&args[i + 1..]);
                 break;
             }
@@ -930,6 +941,13 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     };
     if !link_only {
         identity::adopt(&macho_path);
+    }
+    // On a Mac an app is told of the files and links it is to open; they are not arguments.
+    if is_app {
+        let (open, rest) = prog_args.into_iter().enumerate().partition::<Vec<_>, _>(|(i, a)| *i < plain && to_open(a));
+        prog_args = rest.into_iter().map(|a| a.1).collect();
+        let whole = |a: String| if is_link(&a) { a } else { std::path::absolute(&a).map_or(a, |p| p.to_string_lossy().into_owned()) };
+        obuntu_bridge_appkit::documents::open_at_start(open.into_iter().map(|a| whole(a.1)).collect());
     }
     // Apps start in `/`, as launchd starts them on macOS: an app that treats "the current
     // directory" as its own scratch space must never be pointed at the user's files.

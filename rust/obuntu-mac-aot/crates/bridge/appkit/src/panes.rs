@@ -79,7 +79,19 @@ fn room(s: Id) -> f64 {
 fn limits(p: Id) -> (f64, f64) {
     let i = props::load(p, "splitItem") as Id;
     let bound = |k: &'static str| if i.is_null() { -1.0 } else { real(i, k, -1.0) };
-    let (least, most) = (bound("minimumThickness"), bound("maximumThickness"));
+    let (mut least, mut most) = (bound("minimumThickness"), bound("maximumThickness"));
+    // What a pane of SwiftUI can use is a limit too, where the app gives none.
+    if !i.is_null() && (least < 0.0 || most <= 0.0) && responds(p, "obuntuContentBounds") {
+        let b = crate::more_calls::rect_of(p, "obuntuContentBounds");
+        let across = side_by_side(send(p, "superview", &[]));
+        let own = if across { (b.origin.x, b.size.width) } else { (b.origin.y, b.size.height) };
+        if least < 0.0 {
+            least = own.0;
+        }
+        if most <= 0.0 && own.1.is_finite() {
+            most = own.1;
+        }
+    }
     (least.max(0.0), if most > 0.0 { most.max(least) } else { f64::INFINITY })
 }
 fn holding(s: Id, p: Id) -> f64 {
@@ -388,6 +400,59 @@ extern "C-unwind" fn sc_load(this: Id, _: Sel) {
         props::store(s, "delegate", Kind::Assign, this as u64);
     }
     // They are all there before the room is shared out, so that each has its own size.
+    for i in items(this) {
+        show(this, i);
+    }
+    adjust(s);
+}
+/// Makes a child of a controller, as any controller does.
+fn plain_child(this: Id, vc: Id, at: isize) {
+    let sel = intern_sel("insertChildViewController:atIndex:");
+    let f = obuntu_abi_objc::runtime::class_getMethodImplementation(class("NSViewController") as *const _, sel);
+    // SAFETY: the method of the class all controllers come from.
+    let f: extern "C-unwind" fn(Id, Sel, Id, isize) = unsafe { std::mem::transmute(f) };
+    f(this, sel, vc, at);
+}
+fn of_controller(all: Vec<Id>, vc: Id) -> bool {
+    all.into_iter().any(|i| props::load(i, "viewController") as Id == vc)
+}
+/// A child is a pane: one that comes without an item is given a plain one.
+extern "C-unwind" fn sc_child(this: Id, s: Sel, vc: Id, at: isize) {
+    plain_child(this, vc, at);
+    if !of_controller(items(this), vc) {
+        sc_insert(this, s, send(class("NSSplitViewItem"), "splitViewItemWithViewController:", &[vc as usize]), at);
+    }
+}
+extern "C-unwind" fn sc_add_child(this: Id, s: Sel, vc: Id) {
+    let n = list(send(this, "childViewControllers", &[])).len();
+    sc_child(this, s, vc, n as isize);
+}
+extern "C-unwind" fn tc_child(this: Id, s: Sel, vc: Id, at: isize) {
+    plain_child(this, vc, at);
+    let t = tab_view(this);
+    if !of_controller(tabs(t), vc) {
+        tb_insert(t, s, send(class("NSTabViewItem"), "tabViewItemWithViewController:", &[vc as usize]), at);
+    }
+}
+extern "C-unwind" fn tc_add_child(this: Id, s: Sel, vc: Id) {
+    let n = list(send(this, "childViewControllers", &[])).len();
+    tc_child(this, s, vc, n as isize);
+}
+/// Where a subclass puts the split view in a view of its own, it is made to fill that, and is
+/// filled in turn.
+extern "C-unwind" fn sc_did_load(this: Id, _: Sel) {
+    let (s, v) = (split_view(this), send(this, "view", &[]));
+    if v == s || send(s, "superview", &[]) != v {
+        return;
+    }
+    send(s, "setTranslatesAutoresizingMaskIntoConstraints:", &[0]);
+    for side in ["leadingAnchor", "trailingAnchor", "topAnchor", "bottomAnchor"] {
+        let c = send(send(s, side, &[]), "constraintEqualToAnchor:", &[send(v, side, &[]) as usize]);
+        send(c, "setActive:", &[1]);
+    }
+    if delegate(s).is_null() {
+        props::store(s, "delegate", Kind::Assign, this as u64);
+    }
     for i in items(this) {
         show(this, i);
     }
@@ -750,11 +815,11 @@ extern "C" fn tc_items(this: Id, _: Sel) -> Id {
     array(tabs(tab_view(this)))
 }
 extern "C-unwind" fn tc_insert(this: Id, s: Sel, i: Id, at: isize) {
-    let vc = props::load(i, "viewController") as Id;
-    if !vc.is_null() {
-        send(this, "addChildViewController:", &[vc as usize]);
-    }
     tb_insert(tab_view(this), s, i, at);
+    let vc = props::load(i, "viewController") as Id;
+    if !vc.is_null() && !list(send(this, "childViewControllers", &[])).contains(&vc) {
+        send(this, "insertChildViewController:atIndex:", &[vc as usize, at as usize]);
+    }
 }
 extern "C-unwind" fn tc_add(this: Id, s: Sel, i: Id) {
     let n = tabs(tab_view(this)).len();
@@ -765,6 +830,35 @@ extern "C-unwind" fn tc_remove(this: Id, s: Sel, i: Id) {
     let vc = props::load(i, "viewController") as Id;
     if !vc.is_null() {
         send(vc, "removeFromParentViewController", &[]);
+    }
+}
+/// Another tab view takes over, with the tabs there were unless it has its own.
+extern "C-unwind" fn tc_set_view(this: Id, s: Sel, t: Id) {
+    let old = Held::new(props::load(this, "tabView") as Id);
+    if old.get() == t || t.is_null() {
+        return;
+    }
+    let had: Vec<Held> = if old.get().is_null() { Vec::new() } else { tabs(old.get()).into_iter().map(Held::new).collect() };
+    props::store(this, "tabView", Kind::Strong, t as u64);
+    if props::load(t, "delegate") == 0 {
+        props::store(t, "delegate", Kind::Assign, this as u64);
+    }
+    if tabs(t).is_empty() {
+        for i in &had {
+            tb_remove(old.get(), s, i.get());
+            tb_add(t, s, i.get());
+        }
+    }
+    if yes(this, "isViewLoaded") && send(this, "view", &[]) == old.get() {
+        send(this, "setView:", &[t as usize]);
+    }
+}
+extern "C-unwind" fn tc_set_items(this: Id, s: Sel, all: Id) {
+    for i in tabs(tab_view(this)) {
+        tc_remove(this, s, i);
+    }
+    for i in list(all) {
+        tc_add(this, s, i);
     }
 }
 extern "C-unwind" fn tc_index(this: Id, _: Sel) -> isize {
@@ -881,6 +975,9 @@ pub fn register() {
         ("splitView", sc_view as P),
         ("setSplitView:", sc_set_view as P),
         ("loadView", sc_load as P),
+        ("viewDidLoad", sc_did_load as P),
+        ("addChildViewController:", sc_add_child as P),
+        ("insertChildViewController:atIndex:", sc_child as P),
         ("splitViewItems", sc_items as P),
         ("setSplitViewItems:", sc_set_items as P),
         ("addSplitViewItem:", sc_add as P),
@@ -928,6 +1025,10 @@ pub fn register() {
     }
     replace(tc, &[
         ("tabView", tc_view as P),
+        ("addChildViewController:", tc_add_child as P),
+        ("insertChildViewController:atIndex:", tc_child as P),
+        ("setTabView:", tc_set_view as P),
+        ("setTabViewItems:", tc_set_items as P),
         ("loadView", tc_load as P),
         ("tabViewItems", tc_items as P),
         ("addTabViewItem:", tc_add as P),
@@ -944,6 +1045,22 @@ mod tests {
 
     fn long(s: Id) -> Vec<f64> {
         lengths(s).into_iter().map(|p| p.2).collect()
+    }
+
+    #[test]
+    fn a_child_is_a_pane_or_a_tab() {
+        crate::init_appkit_classes();
+        let new = |c: &str| objc_autorelease(send(class(c), "new", &[]));
+        for (c, all) in [("NSSplitViewController", "splitViewItems"), ("NSTabViewController", "tabViewItems")] {
+            let (c, a, b) = (new(c), new("NSViewController"), new("NSViewController"));
+            send(a, "setView:", &[new("NSView") as usize]);
+            send(b, "setView:", &[new("NSView") as usize]);
+            send(c, "addChildViewController:", &[a as usize]);
+            send(c, "insertChildViewController:atIndex:", &[b as usize, 0]);
+            let order: Vec<Id> = list(send(c, all, &[])).into_iter().map(|i| send(i, "viewController", &[])).collect();
+            assert_eq!(order, [b, a]);
+            assert_eq!(list(send(c, "childViewControllers", &[])), [b, a]);
+        }
     }
 
     #[test]

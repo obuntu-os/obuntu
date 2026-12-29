@@ -37,6 +37,8 @@ pub struct WindowState {
     pub titlebar_separator_style: isize,
     pub collection_behavior: usize,
     pub background_color: [f32; 4],
+    /// It shows a document with changes that are not saved.
+    pub edited: bool,
     /// Where it is from, if it is another in the dark.
     pub background_from: usize,
     pub visible: bool,
@@ -190,6 +192,7 @@ pub fn create_window_for_class(
         titlebar_separator_style: 0,
         collection_behavior: 0,
         background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
         background_from: crate::color::USUAL_WINDOW,
         visible: false,
         is_key: false,
@@ -366,6 +369,7 @@ pub fn save_window_screenshot(win_ptr: usize, path: &Path) -> std::io::Result<()
         };
         eprintln!("[views] window {win_ptr:#x} {} \"{title}\" controller={} contentViewController={}:", cname(win_ptr), cname(wc), cname(cvc));
         crate::state::dump_view_tree(root, 1);
+        crate::autolayout::dump();
     }
     let Some((w, h, rgba)) = window_rgba_snapshot(win_ptr) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown NSWindow"));
@@ -529,6 +533,7 @@ extern "C" fn win_init_rect(obj: *mut c_void, _: *const c_char, style: usize, _:
         titlebar_separator_style: 0,
         collection_behavior: 0,
         background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
         background_from: crate::color::USUAL_WINDOW,
         visible: false,
         is_key: false,
@@ -580,6 +585,7 @@ extern "C" fn win_init_coder(obj: *mut c_void, _: *const c_char, _coder: usize, 
             titlebar_separator_style: 0,
             collection_behavior: 0,
             background_color: [0.11, 0.12, 0.15, 1.0],
+        edited: false,
             background_from: crate::color::USUAL_WINDOW,
             visible: false,
             is_key: false,
@@ -710,10 +716,26 @@ extern "C" fn win_set_titlebar_separator_style(obj: *mut c_void, _: *const c_cha
 extern "C" fn win_set_title(obj: *mut c_void, _: *const c_char, title_ptr: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     let title = extract_string(title_ptr as *const c_void);
     if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)) {
-        ws.title = title.clone();
-        if let Some(ref mut wl) = ws.wayland { let _ = wl.set_title(&title); }
+        ws.title = title;
+        show_title(ws);
     }
     std::ptr::null_mut()
+}
+/// What the desktop calls a window: a document with changes says so, as in a Mac's title bar.
+fn show_title(ws: &mut WindowState) {
+    let title = if ws.edited { format!("{} — Edited", ws.title) } else { ws.title.clone() };
+    if let Some(wl) = &mut ws.wayland {
+        let _ = wl.set_title(&title);
+    }
+}
+extern "C" fn win_set_edited(obj: *mut c_void, _: *const c_char, on: bool) {
+    if let Some(ws) = windows().lock().unwrap().get_mut(&(obj as usize)).filter(|w| w.edited != on) {
+        ws.edited = on;
+        show_title(ws);
+    }
+}
+extern "C" fn win_is_edited(obj: *mut c_void, _: *const c_char) -> bool {
+    windows().lock().unwrap().get(&(obj as usize)).is_some_and(|w| w.edited)
 }
 
 extern "C" fn win_content_view(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
@@ -1384,12 +1406,14 @@ extern "C" fn win_with_content_view_controller(cls: *mut c_void, _: *const c_cha
 pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     let cname = CString::new("NSWindow").unwrap();
     let cls = objc_allocateClassPair(responder, cname.as_ptr(), 0);
-    let methods: [(&str, *const c_void); 17] = [
+    let methods: [(&str, *const c_void); 19] = [
         ("init", win_init_rect as *const c_void),
         ("initWithContentRect:styleMask:backing:defer:", win_init_rect as *const c_void),
         ("initWithCoder:", win_init_coder as *const c_void),
         ("title", win_title as *const c_void),
         ("setTitle:", win_set_title as *const c_void),
+        ("setDocumentEdited:", win_set_edited as *const c_void),
+        ("isDocumentEdited", win_is_edited as *const c_void),
         ("contentView", win_content_view as *const c_void),
         ("setContentView:", win_set_content_view as *const c_void),
         ("contentViewController", win_content_view_controller as *const c_void),
@@ -1427,8 +1451,6 @@ pub fn register_window_class(responder: *const ObjcClass) -> *const ObjcClass {
     }
     class_addMethod(cls, intern_sel("convertRectToBacking:"), win_rect_to_backing as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertRectFromBacking:"), win_rect_from_backing as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("convertRectFromScreen:"), win_frame_stret as *const c_void, std::ptr::null());
-    class_addMethod(cls, intern_sel("convertRectToScreen:"), win_frame_stret as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertPointFromScreen:"), win_convert_point_from_screen as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("convertPointToScreen:"), win_convert_point_to_screen as *const c_void, std::ptr::null());
     class_addMethod(cls, intern_sel("backingScaleFactor"), win_backing_scale as *const c_void, std::ptr::null());

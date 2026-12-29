@@ -622,7 +622,7 @@ fn truthy(v: *mut c_void) -> bool {
     v as usize & 0xff != 0
 }
 
-fn location_in_window(ev: *mut c_void) -> (f64, f64) {
+pub(crate) fn location_in_window(ev: *mut c_void) -> (f64, f64) {
     let f: extern "C" fn(*mut c_void, *const c_char) -> CGPoint =
         unsafe { std::mem::transmute(class_getMethodImplementation(object_getClass(ev as *const c_void), intern_sel("locationInWindow"))) };
     let p = f(ev, intern_sel("locationInWindow"));
@@ -773,7 +773,10 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
             trace_delivery(ty, (x, y), target);
             const CONTROL: usize = 1 << 18;
             let for_menu = ty == LEFT_MOUSE_DOWN && send(ev, "modifierFlags", 0) as usize & CONTROL != 0 && crate::menus::opens_for(target, ev);
-            send(target, if for_menu { "rightMouseDown:" } else { sel }, ev as usize);
+            let sel = if for_menu { "rightMouseDown:" } else { sel };
+            if ty == SCROLL_WHEEL || !crate::gestures::down(target, ev, sel) {
+                send(target, sel, ev as usize);
+            }
         }
         LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP | LEFT_MOUSE_DRAGGED | RIGHT_MOUSE_DRAGGED | OTHER_MOUSE_DRAGGED => {
             let target = {
@@ -785,7 +788,9 @@ extern "C" fn win_send_event(win: *mut c_void, _: *const c_char, ev: *mut c_void
                 t
             };
             trace_delivery(ty, location_in_window(ev), target as *mut c_void);
-            send(target as *mut c_void, sel, ev as usize);
+            if !crate::gestures::goes_on(ev, sel) {
+                send(target as *mut c_void, sel, ev as usize);
+            }
         }
         MOUSE_MOVED => {
             if truthy(send(win, "acceptsMouseMovedEvents", 0)) {
@@ -970,7 +975,14 @@ extern "C" fn menu_perform_key_equivalent(menu: *mut c_void, _: *const c_char, e
         if key.to_lowercase() != chars || mask != flags {
             continue;
         }
-        if !truthy(send(item, "isEnabled", 0)) {
+        let can = truthy(send(item, "isEnabled", 0));
+        if std::env::var_os("OBUNTU_MAC_TRACE_INPUT").is_some() {
+            let name = |m: &str| obuntu_abi_foundation::support::string(send(item, m, 0)).unwrap_or_default();
+            // SAFETY: a selector is a string that stays.
+            let action = Some(send(item, "action", 0)).filter(|a| !a.is_null()).map(|a| unsafe { std::ffi::CStr::from_ptr(a as *const c_char) }.to_string_lossy().into_owned());
+            eprintln!("[input] the key of menu item {:?}: {action:?}, enabled {can}", name("title"));
+        }
+        if !can {
             return false;
         }
         crate::bindings::chosen(item);
@@ -1069,6 +1081,9 @@ extern "C" fn button_mouse_down(btn: *mut c_void, _: *const c_char, _ev: *mut c_
         return;
     }
     send(btn, "highlight:", 1);
+    if crate::small_calls::acts_when_pressed(btn) {
+        send(btn, "performClick:", btn as usize);
+    }
 }
 
 extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_void) {
@@ -1080,7 +1095,7 @@ extern "C" fn button_mouse_up(btn: *mut c_void, _: *const c_char, ev: *mut c_voi
     let (x, y) = location_in_window(ev);
     let all = frame_view(win);
     let hit = if all.is_null() { std::ptr::null_mut() } else { call_hit_test(all, CGPoint { x, y }) };
-    if hit == btn {
+    if hit == btn && crate::small_calls::acts_when_let_go(btn) {
         send(btn, "performClick:", btn as usize);
     }
 }

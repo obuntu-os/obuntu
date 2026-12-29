@@ -116,20 +116,41 @@ pub fn nsnumber_int(v: i64) -> *mut c_void { alloc_with_payload(ns_number_class(
 pub fn nsnumber_double(v: f64) -> *mut c_void { alloc_with_payload(ns_number_class(), NumberVal::Double(v)) }
 pub fn nsnumber_bool(v: bool) -> *mut c_void { alloc_with_payload(ns_number_class(), NumberVal::Bool(v)) }
 
-extern "C" fn num_with_int(cls: *const ObjcClass, _sel: *const c_char, v: i64) -> *mut c_void {
-    alloc_with_payload(cls, NumberVal::Int(v))
+/// Each way to make a number: by the class, and by one just allocated. A narrow argument fills
+/// only the low part of its register, and those below 32 bits may leave the rest as it was, so each is read at its own width.
+macro_rules! number_makers {
+    ($($by_class:ident $own:ident $with:literal $init:literal $t:ty => |$v:ident| $value:expr;)*) => {
+        $(
+            extern "C" fn $by_class(cls: *const ObjcClass, _sel: *const c_char, $v: $t) -> *mut c_void {
+                alloc_with_payload(cls, $value)
+            }
+            extern "C" fn $own(this: *mut c_void, _sel: *const c_char, $v: $t) -> *mut c_void {
+                let made = alloc_with_payload(object_getClass(this), $value);
+                obuntu_abi_objc::runtime::objc_release(this);
+                made
+            }
+        )*
+        fn number_makers() -> Vec<(&'static str, &'static str, *const c_void, *const c_void)> {
+            vec![$(($with, $init, $by_class as *const c_void, $own as *const c_void)),*]
+        }
+    };
 }
-extern "C" fn num_with_uint(cls: *const ObjcClass, _sel: *const c_char, v: u64) -> *mut c_void {
-    alloc_with_payload(cls, NumberVal::UInt(v))
-}
-extern "C" fn num_with_double(cls: *const ObjcClass, _sel: *const c_char, v: f64) -> *mut c_void {
-    alloc_with_payload(cls, NumberVal::Double(v))
-}
-extern "C" fn num_with_float(cls: *const ObjcClass, _sel: *const c_char, v: f32) -> *mut c_void {
-    alloc_with_payload(cls, NumberVal::Double(v as f64))
-}
-extern "C" fn num_with_bool(cls: *const ObjcClass, _sel: *const c_char, v: bool) -> *mut c_void {
-    alloc_with_payload(cls, NumberVal::Bool(v))
+number_makers! {
+    num_with_i8 num_init_i8 "numberWithChar:" "initWithChar:" i32 => |v| NumberVal::Int(v as i8 as i64);
+    num_with_i16 num_init_i16 "numberWithShort:" "initWithShort:" i32 => |v| NumberVal::Int(v as i16 as i64);
+    num_with_i32 num_init_i32 "numberWithInt:" "initWithInt:" i32 => |v| NumberVal::Int(v as i64);
+    num_with_isize num_init_isize "numberWithInteger:" "initWithInteger:" i64 => |v| NumberVal::Int(v);
+    num_with_long num_init_long "numberWithLong:" "initWithLong:" i64 => |v| NumberVal::Int(v);
+    num_with_i64 num_init_i64 "numberWithLongLong:" "initWithLongLong:" i64 => |v| NumberVal::Int(v);
+    num_with_u8 num_init_u8 "numberWithUnsignedChar:" "initWithUnsignedChar:" u32 => |v| NumberVal::UInt(v as u8 as u64);
+    num_with_u16 num_init_u16 "numberWithUnsignedShort:" "initWithUnsignedShort:" u32 => |v| NumberVal::UInt(v as u16 as u64);
+    num_with_u32 num_init_u32 "numberWithUnsignedInt:" "initWithUnsignedInt:" u32 => |v| NumberVal::UInt(v as u64);
+    num_with_usize num_init_usize "numberWithUnsignedInteger:" "initWithUnsignedInteger:" u64 => |v| NumberVal::UInt(v);
+    num_with_ulong num_init_ulong "numberWithUnsignedLong:" "initWithUnsignedLong:" u64 => |v| NumberVal::UInt(v);
+    num_with_u64 num_init_u64 "numberWithUnsignedLongLong:" "initWithUnsignedLongLong:" u64 => |v| NumberVal::UInt(v);
+    num_with_double num_init_double "numberWithDouble:" "initWithDouble:" f64 => |v| NumberVal::Double(v);
+    num_with_float num_init_float "numberWithFloat:" "initWithFloat:" f32 => |v| NumberVal::Double(v as f64);
+    num_with_bool num_init_bool "numberWithBool:" "initWithBool:" u32 => |v| NumberVal::Bool(v as u8 != 0);
 }
 extern "C" fn num_int_val(obj: *const c_void, _sel: *const c_char) -> i64 {
     nsnumber_to_val(obj).map(|n| n.as_i64()).unwrap_or(0)
@@ -329,21 +350,10 @@ extern "C" fn data_init_base64(_obj: *mut c_void, _sel: *const c_char, s: *const
 pub fn register_value_classes() {
     crate::boxed::register();
     let num = define_class::<NumberVal>("NSNumber", crate::payload::get_class("NSValue"));
-    add_class_method(num, "numberWithChar:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithShort:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithInt:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithInteger:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithLong:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithLongLong:", num_with_int as *const c_void);
-    add_class_method(num, "numberWithUnsignedChar:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithUnsignedShort:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithUnsignedInt:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithUnsignedInteger:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithUnsignedLong:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithUnsignedLongLong:", num_with_uint as *const c_void);
-    add_class_method(num, "numberWithDouble:", num_with_double as *const c_void);
-    add_class_method(num, "numberWithFloat:", num_with_float as *const c_void);
-    add_class_method(num, "numberWithBool:", num_with_bool as *const c_void);
+    for (class_name, own_name, class_f, own_f) in number_makers() {
+        add_class_method(num, class_name, class_f);
+        add_method(num, own_name, own_f);
+    }
     add_method(num, "intValue", num_int_val as *const c_void);
     add_method(num, "integerValue", num_int_val as *const c_void);
     add_method(num, "longValue", num_int_val as *const c_void);

@@ -92,7 +92,7 @@ fn ends_line(u: u16, paragraphs: bool) -> bool {
     matches!(u, 0xa | 0xd) || PARAGRAPH_ONLY.contains(&u) || !paragraphs && matches!(u, 0x85 | 0x2028)
 }
 /// Where the lines around a range begin and end, and end without what ends them.
-fn lines_around(u: &[u16], r: std::ops::Range<usize>, paragraphs: bool) -> (usize, usize, usize) {
+pub fn lines_around(u: &[u16], r: std::ops::Range<usize>, paragraphs: bool) -> (usize, usize, usize) {
     let in_pair = |i: usize| i > 0 && i < u.len() && u[i - 1] == 0xd && u[i] == 0xa;
     let mut start = r.start;
     if in_pair(start) {
@@ -152,7 +152,7 @@ extern "C-unwind" fn each_line(o: Id, _: Sel, block: Id) {
     }
 }
 /// The pieces of a kind in a range: each with what is around it that belongs to none.
-fn pieces(u: &[u16], r: std::ops::Range<usize>, kind: usize) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+pub fn pieces(u: &[u16], r: std::ops::Range<usize>, kind: usize) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     const PARAGRAPHS: usize = 1;
     const CHARACTERS: usize = 2;
     const WORDS: usize = 3;

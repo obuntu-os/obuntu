@@ -171,6 +171,28 @@ struct Manager {
     containers: Vec<Held>,
     /// The text laid out, until something changes.
     page: Option<Arc<Page>>,
+    looks: crate::temporary::Looks,
+}
+/// The looks laid over the text of a layout manager.
+pub(crate) struct Shown;
+impl Shown {
+    pub(crate) fn read<R>(m: Id, f: impl FnOnce(&crate::temporary::Looks) -> R) -> R {
+        manager(m, |m| f(&m.looks))
+    }
+    /// Changes them, and has the text drawn again.
+    pub(crate) fn change<R>(m: Id, f: impl FnOnce(&mut crate::temporary::Looks) -> R) -> R {
+        let r = manager(m, |m| {
+            m.page = None;
+            f(&mut m.looks)
+        });
+        for c in manager(m, |m| m.containers.iter().map(Held::get).collect::<Vec<_>>()) {
+            let v = send(c, "textView", &[]);
+            if !v.is_null() {
+                crate::views::mark_window_of_view_dirty(v as usize);
+            }
+        }
+        r
+    }
 }
 /// Laid out text, as points of the container.
 pub(crate) struct Page {
@@ -194,6 +216,9 @@ pub(crate) fn forget(m: Id) {
 }
 fn changed(m: Id, characters: bool, r: NSRange, delta: isize) {
     forget(m);
+    if characters {
+        manager(m, |m| m.looks.moved(r.location..r.location + r.length, delta));
+    }
     for c in manager(m, |m| m.containers.iter().map(Held::get).collect::<Vec<_>>()) {
         let v = send(c, "textView", &[]);
         if !v.is_null() {
@@ -217,6 +242,7 @@ fn new_page(m: Id, look: usize) -> Arc<Page> {
     let padding = if c.is_null() { 0.0 } else { f64::from_bits(padding) };
     let width = if size.width > 0.0 { size.width } else { f64::INFINITY };
     let mut r = if s.is_null() { Rich::default() } else { rich(s, &Paragraph::default()) };
+    manager(m, |m| m.looks.paint(&mut r));
     let v = send(c, "textView", &[]);
     if !v.is_null() && props::load(v, "secure") != 0 {
         // As many dots as there are units, so that places in the text stay the same.
@@ -311,6 +337,9 @@ extern "C" fn lm_replace_storage(this: Id, _: Sel, s: Id) {
         ts_remove_manager(old, std::ptr::null(), this);
     }
     ts_add_manager(s, std::ptr::null(), this);
+}
+extern "C" fn lm_text(this: Id, _: Sel) -> Id {
+    storage(this)
 }
 extern "C" fn lm_ensure(this: Id, _: Sel) {
     page(this);
@@ -530,6 +559,7 @@ pub fn register() {
         ("removeTextContainerAtIndex:", lm_remove as P),
         ("setTextStorage:", lm_set_storage as P),
         ("replaceTextStorage:", lm_replace_storage as P),
+        ("attributedString", lm_text as P),
         ("ensureLayoutForTextContainer:", lm_ensure as P),
         ("ensureLayoutForCharacterRange:", lm_ensure as P),
         ("ensureLayoutForGlyphRange:", lm_ensure as P),

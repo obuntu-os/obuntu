@@ -280,6 +280,13 @@ extern "C" fn cmd_commit(obj: *mut c_void, _: *const c_char, _: usize, _: usize,
     std::ptr::null_mut()
 }
 
+extern "C" fn cmd_began(obj: *mut c_void, _: *const c_char) -> f64 {
+    metal_store().lock().unwrap().command_buffers.get(&(obj as usize)).map_or(0.0, |c| c.ran.0)
+}
+extern "C" fn cmd_ended(obj: *mut c_void, _: *const c_char) -> f64 {
+    metal_store().lock().unwrap().command_buffers.get(&(obj as usize)).map_or(0.0, |c| c.ran.1)
+}
+
 extern "C" fn cmd_wait_completed(obj: *mut c_void, _: *const c_char, _: usize, _: usize, _: usize, _: usize) -> *mut c_void {
     wait_for_command_buffer(obj as usize);
     std::ptr::null_mut()
@@ -1730,6 +1737,9 @@ fn add_m_raw(c: *mut ObjcClass, sel: &str, imp: *const c_void) {
 }
 
 pub fn register_command_buffer_methods(c: *mut ObjcClass, dev_fn: extern "C" fn(*mut c_void, *const c_char, usize, usize, usize, usize) -> *mut c_void) {
+    for (sel, f) in [("GPUStartTime", cmd_began as *const c_void), ("GPUEndTime", cmd_ended as *const c_void), ("kernelStartTime", cmd_began as *const c_void), ("kernelEndTime", cmd_ended as *const c_void)] {
+        obuntu_abi_objc::runtime::class_addMethod(c, intern_sel(sel), f, c"d16@0:8".as_ptr());
+    }
     add_m(c, "renderCommandEncoderWithDescriptor:", cmd_render_encoder);
     add_m(c, "computeCommandEncoder", cmd_compute_encoder);
     add_m(c, "computeCommandEncoderWithDescriptor:", cmd_compute_encoder);

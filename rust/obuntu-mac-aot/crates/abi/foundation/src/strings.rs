@@ -299,11 +299,37 @@ pub fn nsstring_to_string(obj: *const c_void) -> Option<String> {
         return Some(String::from_utf8_lossy(slice).into_owned());
     }
     let cls = NS_STRING_CLS.get().copied().unwrap_or(0) as *const ObjcClass;
-    if cls.is_null() || !objc_opt_isKindOfClass(obj, cls) {
+    if cls.is_null() {
         return None;
     }
-    let m = unsafe { payload_ref::<Mutex<StringPayload>>(obj) }?;
-    Some(m.lock().unwrap().text.clone())
+    if objc_opt_isKindOfClass(obj, cls) {
+        if let Some(m) = unsafe { payload_ref::<Mutex<StringPayload>>(obj) } {
+            return Some(m.lock().unwrap().text.clone());
+        }
+    }
+    asked_for(obj, cls)
+}
+/// The text of a string whose class keeps it in a way of its own, as Swift's do and some apps':
+/// letter by letter, by the two methods such a class has to have.
+fn asked_for(obj: *const c_void, string: *const ObjcClass) -> Option<String> {
+    use obuntu_abi_objc::runtime::{class_getMethodImplementation, objc_msgSend, object_getClass};
+    use obuntu_abi_objc::selector::intern_sel;
+    if !obuntu_abi_objc::runtime::is_objc_instance(obj) {
+        return None;
+    }
+    let (class, length, letter) = (object_getClass(obj), intern_sel("length"), intern_sel("characterAtIndex:"));
+    // What it only has from `NSString` would ask here again.
+    let own = |sel| {
+        let f = class_getMethodImplementation(class, sel);
+        !f.is_null() && f != class_getMethodImplementation(string, sel)
+    };
+    if !own(length) || !own(letter) {
+        return None;
+    }
+    let obj = obj as *mut c_void;
+    let n = objc_msgSend(obj, length, 0, 0, 0, 0) as usize;
+    let units: Vec<u16> = (0..n).map(|i| objc_msgSend(obj, letter, i, 0, 0, 0) as usize as u16).collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 extern "C" fn str_cls_empty(cls: *const ObjcClass, _sel: *const c_char) -> *mut c_void {

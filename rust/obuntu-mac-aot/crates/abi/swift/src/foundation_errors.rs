@@ -10,7 +10,6 @@ use crate::metadata::{
 };
 use crate::rt::{rd64, wr64};
 use crate::swiftcc::SwiftFrame;
-use obuntu_abi_foundation::extras::nserror_new;
 use obuntu_abi_objc::runtime::{objc_msgSend, objc_retain};
 use obuntu_abi_objc::selector::intern_sel;
 use std::collections::HashMap;
@@ -46,6 +45,12 @@ fn make_type(mangled: &str, name: &'static str, kind: usize, size: usize, align:
     TypeRec { meta, desc }
 }
 
+/// An error is one reference to an `NSError`, which each copy of it holds.
+fn make_error_type(mangled: &str, name: &'static str) -> TypeRec {
+    let r = crate::foundation_overlay::make_owning_type(mangled, name);
+    TypeRec { meta: r.meta, desc: r.desc }
+}
+
 extern "C" fn body_code_eq_witness(f: &mut SwiftFrame) {
     let a = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) } else { 0 };
     let b = if f.arg(1) >= 0x1000 { rd64(f.arg(1)) } else { 0 };
@@ -63,11 +68,11 @@ crate::swift_entry!(obuntu_aot_error_byte_eq_witness, body_byte_eq_witness);
 fn error_types() -> &'static ErrorTypes {
     static TYPES: OnceLock<ErrorTypes> = OnceLock::new();
     TYPES.get_or_init(|| {
-        let mach_error = make_type("10Foundation9MachErrorV", "MachError", KIND_STRUCT, 8, 8);
-        let posix_error = make_type("10Foundation10POSIXErrorV", "POSIXError", KIND_STRUCT, 8, 8);
-        let cocoa_error = make_type("10Foundation10CocoaErrorV", "CocoaError", KIND_STRUCT, 8, 8);
+        let mach_error = make_error_type("10Foundation9MachErrorV", "MachError");
+        let posix_error = make_error_type("10Foundation10POSIXErrorV", "POSIXError");
+        let cocoa_error = make_error_type("10Foundation10CocoaErrorV", "CocoaError");
         let cocoa_code = make_type("10Foundation10CocoaErrorV4CodeV", "Code", KIND_STRUCT, 8, 8);
-        let url_error = make_type("10Foundation8URLErrorV", "URLError", KIND_STRUCT, 8, 8);
+        let url_error = make_error_type("10Foundation8URLErrorV", "URLError");
         let url_code = make_type("10Foundation8URLErrorV4CodeV", "Code", KIND_STRUCT, 8, 8);
         let net_unavail_reason = make_type(
             "10Foundation8URLErrorV24NetworkUnavailableReasonO",
@@ -160,28 +165,49 @@ extern "C" fn ma_net_unavail_reason(_: usize) -> MetadataResponse {
     MetadataResponse { value: error_types().net_unavail_reason.meta, state: 0 }
 }
 
-/// `_nsError` getter on any 1-word `_BridgedStoredNSError` struct (`MachError`, `POSIXError`,
-/// `CocoaError`, `URLError`): returns retained `NSError` pointer from `arg(0)`.
+// The error types of Foundation and their codes may grow, so apps pass and are given them by
+// their address, never in a register.
+
+/// `_nsError` of any `_BridgedStoredNSError`: the one object it is made of.
 extern "C" fn body_ns_error_getter(f: &mut SwiftFrame) {
-    let err = f.arg(0);
-    if err >= 0x1000 {
-        objc_retain(err as *mut c_void);
-    }
+    let err = rd64(f.self_);
+    objc_retain(err as *mut c_void);
     f.ret1(err);
 }
 crate::swift_entry!(obuntu_aot_stored_nserror_get, body_ns_error_getter);
 
-/// `Code.rawValue` / `Code.init(rawValue:)` identity on 1-word `Int` error code structs.
-extern "C" fn body_code_identity(f: &mut SwiftFrame) {
-    f.ret1(f.arg(0));
+/// `Code.rawValue`.
+extern "C" fn body_code_raw(f: &mut SwiftFrame) {
+    f.ret1(rd64(f.self_));
 }
-crate::swift_entry!(obuntu_aot_error_code_identity, body_code_identity);
+crate::swift_entry!(obuntu_aot_error_code_raw, body_code_raw);
+/// `Code.init(rawValue:)`.
+extern "C" fn body_code_from_raw(f: &mut SwiftFrame) {
+    wr64(f.indirect, f.arg(0));
+}
+crate::swift_entry!(obuntu_aot_error_code_from_raw, body_code_from_raw);
 
 /// `CocoaError.error(_ code: Code, userInfo: [AnyHashable: Any]?, url: URL?) -> Error`
 extern "C" fn body_cocoa_error_make(f: &mut SwiftFrame) {
-    let code = f.arg(0) as isize;
-    let err = nserror_new("NSCocoaErrorDomain", code, "");
-    f.ret1(err as u64);
+    use obuntu_abi_foundation::support::{class, send, text, Held};
+    let code = rd64(f.arg(0)) as isize;
+    let info = send(class("NSMutableDictionary"), "dictionary", &[]);
+    if f.arg(1) != 0 {
+        let (key, any) = (crate::rt::known_type("s11AnyHashableV"), crate::rt::known_type("yp"));
+        let own = Held::owned(crate::bridge_values::bridge_dict_storage(f.arg(1) as *const c_void, key as *const c_void, any as *const c_void));
+        send(info, "addEntriesFromDictionary:", &[own.get() as usize]);
+    }
+    let url_type = crate::rt::known_type("10Foundation3URLV");
+    if f.arg(2) >= 0x1000 && !crate::rt::is_nil(url_type, f.arg(2)) {
+        let url = Held::owned(crate::bridge_values::bridge_value_at(f.arg(2) as *const c_void, url_type as *const c_void));
+        send(info, "setObject:forKey:", &[url.get() as usize, text("NSURL") as usize]);
+        let path = send(url.get(), "path", &[]);
+        if !path.is_null() {
+            send(info, "setObject:forKey:", &[path as usize, text("NSFilePath") as usize]);
+        }
+    }
+    let e = send(class("NSError"), "errorWithDomain:code:userInfo:", &[text("NSCocoaErrorDomain") as usize, code as usize, info as usize]);
+    f.ret1(e as u64);
 }
 crate::swift_entry!(obuntu_aot_cocoa_error_make, body_cocoa_error_make);
 
@@ -223,7 +249,12 @@ extern "C" fn body_bridged_init_code_userinfo(f: &mut SwiftFrame) {
     let code = if f.arg(0) >= 0x1000 { rd64(f.arg(0)) as isize } else { 0 };
     let user_info = f.arg(1);
     let domain = domain_for_error_meta(f.arg(2));
-    let err = nserror_new(domain, code, "");
+    let err = {
+        use obuntu_abi_foundation::support::{class, send, text, Held};
+        let (key, any) = (crate::rt::known_type("SS"), crate::rt::known_type("yp"));
+        let info = if user_info < 0x1000 { Held::default() } else { Held::owned(crate::bridge_values::bridge_dict_storage(user_info as *const c_void, key as *const c_void, any as *const c_void)) };
+        send(class("NSError"), "errorWithDomain:code:userInfo:", &[text(domain) as usize, code as usize, info.get() as usize])
+    };
     if f.indirect >= 0x1000 {
         wr64(f.indirect, err as u64);
     }
@@ -313,7 +344,7 @@ crate::swift_entry!(obuntu_aot_error_code_match, body_error_code_match);
 macro_rules! code_const {
     ($fn_name:ident, $entry_name:ident, $val:expr) => {
         extern "C" fn $fn_name(f: &mut SwiftFrame) {
-            f.ret1(($val as isize) as u64);
+            wr64(f.indirect, ($val as isize) as u64);
         }
         crate::swift_entry!($entry_name, $fn_name);
     };
@@ -326,6 +357,34 @@ code_const!(c_cocoa_file_read_corrupt_file, e_cocoa_file_read_corrupt_file, 259)
 code_const!(c_cocoa_file_write_file_exists, e_cocoa_file_write_file_exists, 516);
 code_const!(c_cocoa_user_cancelled, e_cocoa_user_cancelled, 3072);
 code_const!(c_cocoa_handoff_failed, e_cocoa_handoff_failed, 4608);
+
+code_const!(c_cocoa_file_read_unknown, e_cocoa_file_read_unknown, 256);
+code_const!(c_cocoa_file_read_no_permission, e_cocoa_file_read_no_permission, 257);
+code_const!(c_cocoa_file_read_invalid_name, e_cocoa_file_read_invalid_name, 258);
+code_const!(c_cocoa_file_read_inapplicable, e_cocoa_file_read_inapplicable, 261);
+code_const!(c_cocoa_file_read_scheme, e_cocoa_file_read_scheme, 262);
+code_const!(c_cocoa_file_read_too_large, e_cocoa_file_read_too_large, 263);
+code_const!(c_cocoa_file_read_encoding, e_cocoa_file_read_encoding, 264);
+code_const!(c_cocoa_file_locking, e_cocoa_file_locking, 255);
+code_const!(c_cocoa_file_write_unknown, e_cocoa_file_write_unknown, 512);
+code_const!(c_cocoa_file_write_no_permission, e_cocoa_file_write_no_permission, 513);
+code_const!(c_cocoa_file_write_invalid_name, e_cocoa_file_write_invalid_name, 514);
+code_const!(c_cocoa_file_write_encoding, e_cocoa_file_write_encoding, 517);
+code_const!(c_cocoa_file_write_scheme, e_cocoa_file_write_scheme, 518);
+code_const!(c_cocoa_file_write_no_space, e_cocoa_file_write_no_space, 640);
+code_const!(c_cocoa_file_write_read_only, e_cocoa_file_write_read_only, 642);
+code_const!(c_cocoa_key_value_validation, e_cocoa_key_value_validation, 1024);
+code_const!(c_cocoa_formatting, e_cocoa_formatting, 2048);
+code_const!(c_cocoa_feature_unsupported, e_cocoa_feature_unsupported, 3328);
+code_const!(c_cocoa_executable_not_loadable, e_cocoa_executable_not_loadable, 3584);
+code_const!(c_cocoa_plist_read_corrupt, e_cocoa_plist_read_corrupt, 3840);
+code_const!(c_cocoa_plist_read_version, e_cocoa_plist_read_version, 3841);
+code_const!(c_cocoa_plist_read_stream, e_cocoa_plist_read_stream, 3842);
+code_const!(c_cocoa_plist_write_stream, e_cocoa_plist_write_stream, 3851);
+code_const!(c_cocoa_plist_write_invalid, e_cocoa_plist_write_invalid, 3852);
+code_const!(c_cocoa_coder_read_corrupt, e_cocoa_coder_read_corrupt, 4864);
+code_const!(c_cocoa_coder_value_missing, e_cocoa_coder_value_missing, 4865);
+code_const!(c_cocoa_coder_invalid_value, e_cocoa_coder_invalid_value, 4866);
 
 // Standard URLError.Code values (NSURLError.h)
 code_const!(c_url_cancelled, e_url_cancelled, -999);
@@ -384,11 +443,12 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$s10Foundation10CocoaErrorV03_nsC0So7NSErrorCvg", addr!(obuntu_aot_stored_nserror_get)),
         ("_$s10Foundation10CocoaErrorVAA21_BridgedStoredNSErrorAAMc", t.c_bridged[2]),
         ("_$s10Foundation10CocoaErrorVs5ErrorAAMc", t.c_error[2]),
+        ("_$s10Foundation10CocoaErrorVs0C0AAMc", t.c_error[2]),
         ("_$s10Foundation10CocoaErrorV4CodeVMa", ma_cocoa_code as *const () as usize),
         ("_$s10Foundation10CocoaErrorV4CodeVMn", t.cocoa_code.desc as usize),
         ("_$s10Foundation10CocoaErrorV4CodeVN", t.cocoa_code.meta as usize),
-        ("_$s10Foundation10CocoaErrorV4CodeV8rawValueSivg", addr!(obuntu_aot_error_code_identity)),
-        ("_$s10Foundation10CocoaErrorV4CodeV8rawValueAESi_tcfC", addr!(obuntu_aot_error_code_identity)),
+        ("_$s10Foundation10CocoaErrorV4CodeV8rawValueSivg", addr!(obuntu_aot_error_code_raw)),
+        ("_$s10Foundation10CocoaErrorV4CodeV8rawValueAESi_tcfC", addr!(obuntu_aot_error_code_from_raw)),
         ("_$s10Foundation10CocoaErrorV4CodeVAA01_cD8ProtocolAAMc", t.c_code_proto[0]),
         ("_$s10Foundation10CocoaErrorV4CodeVSQAAMc", t.c_eq[0]),
         ("_$s10Foundation10CocoaErrorV14fileNoSuchFileAC4CodeVvgZ", addr!(e_cocoa_file_no_such_file)),
@@ -398,6 +458,65 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$s10Foundation10CocoaErrorV4CodeV14fileNoSuchFileAEvgZ", addr!(e_cocoa_file_no_such_file)),
         ("_$s10Foundation10CocoaErrorV4CodeV19fileReadCorruptFileAEvgZ", addr!(e_cocoa_file_read_corrupt_file)),
         ("_$s10Foundation10CocoaErrorV4CodeV25userActivityHandoffFailedAEvgZ", addr!(e_cocoa_handoff_failed)),
+        ("_$s10Foundation10CocoaErrorV15fileReadUnknownAC4CodeVvgZ", addr!(e_cocoa_file_read_unknown)),
+        ("_$s10Foundation10CocoaErrorV4CodeV15fileReadUnknownAEvgZ", addr!(e_cocoa_file_read_unknown)),
+        ("_$s10Foundation10CocoaErrorV20fileReadNoPermissionAC4CodeVvgZ", addr!(e_cocoa_file_read_no_permission)),
+        ("_$s10Foundation10CocoaErrorV4CodeV20fileReadNoPermissionAEvgZ", addr!(e_cocoa_file_read_no_permission)),
+        ("_$s10Foundation10CocoaErrorV23fileReadInvalidFileNameAC4CodeVvgZ", addr!(e_cocoa_file_read_invalid_name)),
+        ("_$s10Foundation10CocoaErrorV4CodeV23fileReadInvalidFileNameAEvgZ", addr!(e_cocoa_file_read_invalid_name)),
+        ("_$s10Foundation10CocoaErrorV34fileReadInapplicableStringEncodingAC4CodeVvgZ", addr!(e_cocoa_file_read_inapplicable)),
+        ("_$s10Foundation10CocoaErrorV4CodeV34fileReadInapplicableStringEncodingAEvgZ", addr!(e_cocoa_file_read_inapplicable)),
+        ("_$s10Foundation10CocoaErrorV25fileReadUnsupportedSchemeAC4CodeVvgZ", addr!(e_cocoa_file_read_scheme)),
+        ("_$s10Foundation10CocoaErrorV4CodeV25fileReadUnsupportedSchemeAEvgZ", addr!(e_cocoa_file_read_scheme)),
+        ("_$s10Foundation10CocoaErrorV16fileReadTooLargeAC4CodeVvgZ", addr!(e_cocoa_file_read_too_large)),
+        ("_$s10Foundation10CocoaErrorV4CodeV16fileReadTooLargeAEvgZ", addr!(e_cocoa_file_read_too_large)),
+        ("_$s10Foundation10CocoaErrorV29fileReadUnknownStringEncodingAC4CodeVvgZ", addr!(e_cocoa_file_read_encoding)),
+        ("_$s10Foundation10CocoaErrorV4CodeV29fileReadUnknownStringEncodingAEvgZ", addr!(e_cocoa_file_read_encoding)),
+        ("_$s10Foundation10CocoaErrorV11fileLockingAC4CodeVvgZ", addr!(e_cocoa_file_locking)),
+        ("_$s10Foundation10CocoaErrorV4CodeV11fileLockingAEvgZ", addr!(e_cocoa_file_locking)),
+        ("_$s10Foundation10CocoaErrorV16fileWriteUnknownAC4CodeVvgZ", addr!(e_cocoa_file_write_unknown)),
+        ("_$s10Foundation10CocoaErrorV4CodeV16fileWriteUnknownAEvgZ", addr!(e_cocoa_file_write_unknown)),
+        ("_$s10Foundation10CocoaErrorV21fileWriteNoPermissionAC4CodeVvgZ", addr!(e_cocoa_file_write_no_permission)),
+        ("_$s10Foundation10CocoaErrorV4CodeV21fileWriteNoPermissionAEvgZ", addr!(e_cocoa_file_write_no_permission)),
+        ("_$s10Foundation10CocoaErrorV24fileWriteInvalidFileNameAC4CodeVvgZ", addr!(e_cocoa_file_write_invalid_name)),
+        ("_$s10Foundation10CocoaErrorV4CodeV24fileWriteInvalidFileNameAEvgZ", addr!(e_cocoa_file_write_invalid_name)),
+        ("_$s10Foundation10CocoaErrorV35fileWriteInapplicableStringEncodingAC4CodeVvgZ", addr!(e_cocoa_file_write_encoding)),
+        ("_$s10Foundation10CocoaErrorV4CodeV35fileWriteInapplicableStringEncodingAEvgZ", addr!(e_cocoa_file_write_encoding)),
+        ("_$s10Foundation10CocoaErrorV26fileWriteUnsupportedSchemeAC4CodeVvgZ", addr!(e_cocoa_file_write_scheme)),
+        ("_$s10Foundation10CocoaErrorV4CodeV26fileWriteUnsupportedSchemeAEvgZ", addr!(e_cocoa_file_write_scheme)),
+        ("_$s10Foundation10CocoaErrorV19fileWriteOutOfSpaceAC4CodeVvgZ", addr!(e_cocoa_file_write_no_space)),
+        ("_$s10Foundation10CocoaErrorV4CodeV19fileWriteOutOfSpaceAEvgZ", addr!(e_cocoa_file_write_no_space)),
+        ("_$s10Foundation10CocoaErrorV23fileWriteVolumeReadOnlyAC4CodeVvgZ", addr!(e_cocoa_file_write_read_only)),
+        ("_$s10Foundation10CocoaErrorV4CodeV23fileWriteVolumeReadOnlyAEvgZ", addr!(e_cocoa_file_write_read_only)),
+        ("_$s10Foundation10CocoaErrorV18keyValueValidationAC4CodeVvgZ", addr!(e_cocoa_key_value_validation)),
+        ("_$s10Foundation10CocoaErrorV4CodeV18keyValueValidationAEvgZ", addr!(e_cocoa_key_value_validation)),
+        ("_$s10Foundation10CocoaErrorV10formattingAC4CodeVvgZ", addr!(e_cocoa_formatting)),
+        ("_$s10Foundation10CocoaErrorV4CodeV10formattingAEvgZ", addr!(e_cocoa_formatting)),
+        ("_$s10Foundation10CocoaErrorV18featureUnsupportedAC4CodeVvgZ", addr!(e_cocoa_feature_unsupported)),
+        ("_$s10Foundation10CocoaErrorV4CodeV18featureUnsupportedAEvgZ", addr!(e_cocoa_feature_unsupported)),
+        ("_$s10Foundation10CocoaErrorV21executableNotLoadableAC4CodeVvgZ", addr!(e_cocoa_executable_not_loadable)),
+        ("_$s10Foundation10CocoaErrorV4CodeV21executableNotLoadableAEvgZ", addr!(e_cocoa_executable_not_loadable)),
+        ("_$s10Foundation10CocoaErrorV23propertyListReadCorruptAC4CodeVvgZ", addr!(e_cocoa_plist_read_corrupt)),
+        ("_$s10Foundation10CocoaErrorV4CodeV23propertyListReadCorruptAEvgZ", addr!(e_cocoa_plist_read_corrupt)),
+        ("_$s10Foundation10CocoaErrorV30propertyListReadUnknownVersionAC4CodeVvgZ", addr!(e_cocoa_plist_read_version)),
+        ("_$s10Foundation10CocoaErrorV4CodeV30propertyListReadUnknownVersionAEvgZ", addr!(e_cocoa_plist_read_version)),
+        ("_$s10Foundation10CocoaErrorV22propertyListReadStreamAC4CodeVvgZ", addr!(e_cocoa_plist_read_stream)),
+        ("_$s10Foundation10CocoaErrorV4CodeV22propertyListReadStreamAEvgZ", addr!(e_cocoa_plist_read_stream)),
+        ("_$s10Foundation10CocoaErrorV23propertyListWriteStreamAC4CodeVvgZ", addr!(e_cocoa_plist_write_stream)),
+        ("_$s10Foundation10CocoaErrorV4CodeV23propertyListWriteStreamAEvgZ", addr!(e_cocoa_plist_write_stream)),
+        ("_$s10Foundation10CocoaErrorV24propertyListWriteInvalidAC4CodeVvgZ", addr!(e_cocoa_plist_write_invalid)),
+        ("_$s10Foundation10CocoaErrorV4CodeV24propertyListWriteInvalidAEvgZ", addr!(e_cocoa_plist_write_invalid)),
+        ("_$s10Foundation10CocoaErrorV16coderReadCorruptAC4CodeVvgZ", addr!(e_cocoa_coder_read_corrupt)),
+        ("_$s10Foundation10CocoaErrorV4CodeV16coderReadCorruptAEvgZ", addr!(e_cocoa_coder_read_corrupt)),
+        ("_$s10Foundation10CocoaErrorV18coderValueNotFoundAC4CodeVvgZ", addr!(e_cocoa_coder_value_missing)),
+        ("_$s10Foundation10CocoaErrorV4CodeV18coderValueNotFoundAEvgZ", addr!(e_cocoa_coder_value_missing)),
+        ("_$s10Foundation10CocoaErrorV17coderInvalidValueAC4CodeVvgZ", addr!(e_cocoa_coder_invalid_value)),
+        ("_$s10Foundation10CocoaErrorV4CodeV17coderInvalidValueAEvgZ", addr!(e_cocoa_coder_invalid_value)),
+        ("_$s10Foundation10CocoaErrorV4CodeV18fileReadNoSuchFileAEvgZ", addr!(e_cocoa_file_read_no_such_file)),
+        ("_$s10Foundation10CocoaErrorV19fileReadCorruptFileAC4CodeVvgZ", addr!(e_cocoa_file_read_corrupt_file)),
+        ("_$s10Foundation10CocoaErrorV4CodeV19fileWriteFileExistsAEvgZ", addr!(e_cocoa_file_write_file_exists)),
+        ("_$s10Foundation10CocoaErrorV13userCancelledAC4CodeVvgZ", addr!(e_cocoa_user_cancelled)),
+        ("_$s10Foundation10CocoaErrorV25userActivityHandoffFailedAC4CodeVvgZ", addr!(e_cocoa_handoff_failed)),
         ("_$s10Foundation10CocoaErrorV5error_8userInfo3urls0C0_pAC4CodeV_SDys11AnyHashableVypGSgAA3URLVSgtFZ", addr!(obuntu_aot_cocoa_error_make)),
         // URLError
         ("_$s10Foundation8URLErrorVMa", ma_url_error as *const () as usize),
@@ -409,8 +528,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         ("_$s10Foundation8URLErrorV4CodeVMa", ma_url_code as *const () as usize),
         ("_$s10Foundation8URLErrorV4CodeVMn", t.url_code.desc as usize),
         ("_$s10Foundation8URLErrorV4CodeVN", t.url_code.meta as usize),
-        ("_$s10Foundation8URLErrorV4CodeV8rawValueSivg", addr!(obuntu_aot_error_code_identity)),
-        ("_$s10Foundation8URLErrorV4CodeV8rawValueAESi_tcfC", addr!(obuntu_aot_error_code_identity)),
+        ("_$s10Foundation8URLErrorV4CodeV8rawValueSivg", addr!(obuntu_aot_error_code_raw)),
+        ("_$s10Foundation8URLErrorV4CodeV8rawValueAESi_tcfC", addr!(obuntu_aot_error_code_from_raw)),
         ("_$s10Foundation8URLErrorV4CodeVAA06_ErrorC8ProtocolAAMc", t.c_code_proto[1]),
         ("_$s10Foundation8URLErrorV4CodeVSQAAMc", t.c_eq[1]),
         ("_$s10Foundation8URLErrorV9cancelledAC4CodeVvgZ", addr!(e_url_cancelled)),
@@ -461,10 +580,14 @@ mod tests {
         assert_ne!(crate::rt::conforms(ma_url_error(0).value as u64, p_err), 0);
         assert_ne!(crate::rt::conforms(ma_url_error(0).value as u64, p_bridged), 0);
         for arch in BOTH {
-            let timed_out = arch.call("_$s10Foundation8URLErrorV4CodeV8timedOutAEvgZ", 0, 0, &[]).ints[0] as isize;
-            assert_eq!(timed_out, -1001);
-            let not_found = arch.call("_$s10Foundation10CocoaErrorV14fileNoSuchFileAC4CodeVvgZ", 0, 0, &[]).ints[0] as isize;
-            assert_eq!(not_found, 4);
+            let code = |name: &str| {
+                let mut out = 0isize;
+                arch.call(name, 0, &mut out as *mut isize as u64, &[]);
+                out
+            };
+            assert_eq!(code("_$s10Foundation8URLErrorV4CodeV8timedOutAEvgZ"), -1001);
+            assert_eq!(code("_$s10Foundation10CocoaErrorV14fileNoSuchFileAC4CodeVvgZ"), 4);
+            assert_eq!(code("_$s10Foundation10CocoaErrorV4CodeV15fileReadUnknownAEvgZ"), 256);
             let mut code_in = -1001isize as u64;
             let mut err_out = 0u64;
             arch.call(

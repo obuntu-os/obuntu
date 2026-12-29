@@ -233,6 +233,12 @@ extern "C-unwind" fn from_screen(w: Id, _: Sel, p: CGPoint) -> CGPoint {
     let r = rect_of(w, "frame");
     CGPoint { x: p.x - r.origin.x, y: p.y - r.origin.y }
 }
+extern "C-unwind" fn rect_to_screen(w: Id, s: Sel, r: CGRect) -> CGRect {
+    CGRect { origin: to_screen(w, s, r.origin), size: r.size }
+}
+extern "C-unwind" fn rect_from_screen(w: Id, s: Sel, r: CGRect) -> CGRect {
+    CGRect { origin: from_screen(w, s, r.origin), size: r.size }
+}
 extern "C-unwind" fn wide_enough(_: Id, _: Sel, title: Id, _style: usize) -> f64 {
     // Room for the buttons at both sides of the title.
     const BUTTONS: f64 = 140.0;
@@ -290,6 +296,15 @@ struct Insets(f64, f64, f64, f64);
 extern "C" fn no_insets(_: Id, _: Sel) -> Insets {
     // Nothing of the screen or the window lies over a view here.
     Insets::default()
+}
+/// How much of a view is under its window's toolbar.
+extern "C" fn safe_insets(v: Id, _: Sel) -> Insets {
+    Insets(crate::toolbar::covers(v as usize), 0.0, 0.0, 0.0)
+}
+extern "C-unwind" fn safe_rect(v: Id, _: Sel) -> CGRect {
+    let (b, over) = (crate::views::view_bounds_rect(v as usize), crate::toolbar::covers(v as usize));
+    let top = if crate::state::view_is_flipped(v as usize) { over } else { 0.0 };
+    CGRect::new(b.origin.x, b.origin.y + top, b.size.width, (b.size.height - over).max(0.0))
 }
 extern "C-unwind" fn own_bounds(v: Id, _: Sel) -> CGRect {
     rect_of(v, "bounds")
@@ -872,7 +887,7 @@ pub fn register() {
         ("setContentResizeIncrements:", set_steps as P), ("aspectRatio", ratio as P), ("setAspectRatio:", set_ratio as P), ("contentAspectRatio", ratio as P), ("setContentAspectRatio:", set_ratio as P),
         ("mouseLocationOutsideOfEventStream", pointer_in as P), ("setTitleWithRepresentedFilename:", title_of_file as P), ("setViewsNeedDisplay:", redraw as P), ("viewsNeedDisplay", needs as P), ("flushWindow", redraw_all as P),
         ("invalidateShadow", nothing as P), ("nextEventMatchingMask:", to_app_next as P), ("nextEventMatchingMask:untilDate:inMode:dequeue:", to_app_next_until as P), ("discardEventsMatchingMask:beforeEvent:", to_app_discard as P),
-        ("postEvent:atStart:", to_app_post as P), ("currentEvent", to_app_current as P), ("update", update as P), ("inLiveResize", resizing_live as P), ("convertBaseToScreen:", to_screen as P), ("convertScreenToBase:", from_screen as P),
+        ("postEvent:atStart:", to_app_post as P), ("currentEvent", to_app_current as P), ("update", update as P), ("inLiveResize", resizing_live as P), ("convertBaseToScreen:", to_screen as P), ("convertScreenToBase:", from_screen as P), ("convertRectToScreen:", rect_to_screen as P), ("convertRectFromScreen:", rect_from_screen as P),
         ("childWindows", children as P), ("setParentWindow:", set_parent as P), ("addChildWindow:ordered:", add_child as P), ("removeChildWindow:", remove_child as P),
         ("canStoreColor", yes as P), ("hasDynamicDepthLimit", no as P), ("depthLimit", depth as P), ("isFloatingPanel", no as P), ("worksWhenModal", no as P), ("isFlushWindowDisabled", no as P), ("backingAlignedRect:options:", aligned as P),
     ]);
@@ -889,7 +904,7 @@ pub fn register() {
 
     let v = class("NSView");
     methods(v, &[
-        ("safeAreaInsets", no_insets as P), ("safeAreaRect", own_bounds as P), ("focusRingMaskBounds", own_bounds as P), ("viewWithTag:", with_tag as P), ("isDescendantOf:", is_in as P), ("ancestorSharedWithView:", shared as P),
+        ("safeAreaInsets", safe_insets as P), ("safeAreaRect", safe_rect as P), ("focusRingMaskBounds", own_bounds as P), ("viewWithTag:", with_tag as P), ("isDescendantOf:", is_in as P), ("ancestorSharedWithView:", shared as P),
         ("replaceSubview:with:", swap as P), ("setSubviews:", set_inside as P), ("removeFromSuperviewWithoutNeedingDisplay", remove_quietly as P), ("needsDisplay", needs_display as P), ("displayRect:", show_part as P),
         ("displayIfNeededInRect:", show_part as P), ("displayRectIgnoringOpacity:", show_part as P), ("canDraw", can_draw as P), ("getRectsBeingDrawn:count:", drawn_parts as P), ("needsToDrawRect:", must_draw as P), ("wantsDefaultClipping", yes as P),
         ("centerScanRect:", to_pixels as P), ("backingAlignedRect:options:", aligned as P), ("convertSize:fromView:", size_from as P), ("convertSize:toView:", size_to as P), ("convertPointToBacking:", point_to_pixels as P),
