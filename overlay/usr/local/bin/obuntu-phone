@@ -23,9 +23,15 @@ or a private network you choose. Super+Space, Connect, "Phone companion" (a pane
                                      malware checks, updates, requests) or every app's
   obuntu-phone admin-commands on|off [ID|NAME]   also send admin commands (pkexec / GUI sudo of any program) to the
                                      phone, showing the exact command and who it runs as (off by default; per phone)
+  obuntu-phone view off|watch|control [ID|NAME]   let a phone see, or see and use, this screen (off by default; per phone).
+                                     Chat, mail and password windows are never shown. `view stop` ends it now
   obuntu-phone locked on|off         keep asking the phone while this screen is locked (on by default; the screen stays locked)
   obuntu-phone quantum-safe on|off   only accept passwords encrypted with the post-quantum hybrid (ML-KEM-768 + P-256);
                                      phone apps too old for it are refused instead of falling back (off by default)
+  obuntu-phone polkit-age HOURS|off  require a phone to have been paired for at least HOURS hours (e.g. 24) before it
+                                     can answer root, sudo, or USB prompts (0 / off by default)
+  obuntu-phone webauthn on|off       require biometric / device user-verification (WebAuthn UV) on the phone before
+                                     submitting administrator passwords (off by default; needs a hostname such as Tailscale)
   obuntu-phone usb-prompt [--rule TEXT | --id VID:PID --name NAME --serial S --port P --interface CC:SS:PP ...]
                      [--timeout S] [--apply --device-id N] [--json]
                                      ask at the desk and on the phone whether to allow one USB device (USBGuard hook):
@@ -82,6 +88,16 @@ def _setup_url(st: dict) -> str:
     return ""
 
 
+def _viewing() -> dict | None:
+    """The phone that is seeing this screen right now."""
+    from companion import view
+    try:
+        d = json.loads(view.state_path().read_text())
+        return d if isinstance(d, dict) and d.get("name") else None
+    except (OSError, ValueError):
+        return None
+
+
 def _status() -> dict:
     from companion import core, screen, server
     cfg = core.load_config()
@@ -93,6 +109,8 @@ def _status() -> dict:
     admin_ok, admin_why = core.policy_allows_admin_commands()
     prefs = core.load_prefs()
     lock_pol_ok, lock_pol_why = core.policy_allows_while_locked()
+    eff_pair_h = core.effective_min_pair_age_hours(prefs)
+    webauthn_req = core.require_webauthn_uv(prefs)
     try:
         scr = screen.status()
     except Exception:
@@ -102,18 +120,35 @@ def _status() -> dict:
         "urls": st.get("urls", []), "interfaces": [dict(i, chosen=i["name"] in cfg["interfaces"], usable=i["kind"] != "other")
                                                    for i in ifaces if any(core.is_private_addr(a, False) for a in i["addrs"])],
         "default_interface": next((i["name"] for i in ifaces if i["kind"] == "tailscale"), ""),
-        "devices": [{"id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"], "allow_polkit": bool(d.get("allow_polkit")),
-                     "allow_admin_commands": bool(d.get("allow_admin_commands"))}
-                    for d in devs],
+        "devices": [
+            {
+                "id": d["id"], "name": d["name"], "added": d["added"], "last_seen": d["last_seen"],
+                "allow_polkit": bool(d.get("allow_polkit")),
+                "allow_admin_commands": bool(d.get("allow_admin_commands")),
+                "view": str(d.get("view") or "off"),
+                "polkit_eligible": core.device_polkit_eligible(d, min_age_hours=eff_pair_h)[0],
+                "polkit_wait_seconds": core.device_polkit_eligible(d, min_age_hours=eff_pair_h)[1],
+                "webauthn_registered": bool(isinstance(d.get("webauthn"), dict) and d["webauthn"].get("cred_id")),
+            }
+            for d in devs
+        ],
+
         "pairing_seconds": int(core.pairing_active()),
         "tls_mode": _tls_mode(st.get("urls", [])), "ca_setup_url": _setup_url(st),
         "pair_user": core.login_user(),
         "polkit_enabled": any(d.get("allow_polkit") for d in devs), "polkit_allowed": pol_ok, "polkit_why": pol_why,
+        "polkit_min_pair_hours": eff_pair_h,
+        "polkit_min_pair_hours_pref": int(prefs.get("min_pair_age_hours", 0)),
+        "polkit_min_pair_hours_policy": core.policy_min_pair_age_hours(),
+        "webauthn_uv_required": webauthn_req,
+        "webauthn_uv_pref": bool(prefs.get("require_webauthn_uv", False)),
+        "webauthn_uv_policy": core.policy_requires_webauthn_uv(),
         "all_alerts": bool(prefs.get("all_alerts", False)),
         "admin_commands_enabled": any(d.get("allow_polkit") and d.get("allow_admin_commands") for d in devs),
         "admin_commands_allowed": admin_ok, "admin_commands_why": admin_why,
         "allow_while_locked": prefs["allow_while_locked"], "locked_allowed": lock_pol_ok, "locked_why": lock_pol_why,
         "post_quantum": _pq_status(prefs),
+        "view_allowed": core.policy_allows_view()[0], "view_why": core.policy_allows_view()[1], "viewing": _viewing(),
         "screen": scr,
     }
 
@@ -489,6 +524,26 @@ def main(argv: list[str]) -> int:
             _systemctl("disable", "--now", AGENT_UNIT)
         _say({"ok": True, "polkit_enabled": anyon}, js, f"Root & permission prompts on phone: {'on' if anyon else 'off'}.")
         return 0
+    if cmd == "view" and rest == ["stop"]:
+        from companion import view
+        on = _viewing()
+        view.state_path().unlink(missing_ok=True)         # the service ends the session within half a second
+        _say({"ok": True, "was": on}, js, f"{on['name']} no longer sees this screen." if on else "No phone is seeing this screen.")
+        return 0
+    if cmd == "view" and rest[:1] in (["off"], ["watch"], ["control"]) and len(rest) <= 2:
+        key = rest[1] if len(rest) == 2 else None
+        if rest[0] != "off":
+            ok, why = core.policy_allows_view()
+            if not ok:
+                print(why, file=sys.stderr)
+                return 2
+        n = core.Devices().set_view(rest[0], key)
+        if not n:
+            print("No such phone. Pair one first." if key or not core.Devices().list() else "Nothing to change.", file=sys.stderr)
+            return 1
+        _say({"ok": True, "view": rest[0]}, js, {"off": "The phone can't see this screen.", "watch": "The phone can see this screen (not use it).",
+                                                "control": "The phone can see and use this screen."}[rest[0]])
+        return 0
     if cmd == "alerts" and rest[:1] in (["obuntu"], ["all"]) and len(rest) == 1:
         prefs = core.load_prefs()
         prefs["all_alerts"] = rest[0] == "all"
@@ -533,6 +588,32 @@ def main(argv: list[str]) -> int:
             return 1
         _say({"ok": True, **pq}, js, "Only quantum-safe phone passwords are accepted now." if prefs["require_pq"]
              else "Phones that cannot do post-quantum encryption are accepted again (they still use P-256 + AES-GCM).")
+        return 0
+    if cmd == "polkit-age" and len(rest) == 1:
+        raw = rest[0].lower()
+        if raw in ("off", "none", "0"):
+            hours = 0
+        elif raw.isdigit() and 0 <= int(raw) <= core.MIN_PAIR_AGE_MAX_HOURS:
+            hours = int(raw)
+        else:
+            print(f"Use: obuntu-phone polkit-age <0..{core.MIN_PAIR_AGE_MAX_HOURS}|off> (e.g. 24).", file=sys.stderr)
+            return 2
+        prefs = core.load_prefs()
+        prefs["min_pair_age_hours"] = hours
+        core.save_prefs(prefs)
+        eff = core.effective_min_pair_age_hours(prefs)
+        _say({"ok": True, "min_pair_age_hours": hours, "effective_min_pair_age_hours": eff}, js,
+             f"Newly paired phones must wait {eff} hour(s) before answering root & permission prompts." if eff
+             else "No pairing cooling-off wait for root & permission prompts.")
+        return 0
+    if cmd == "webauthn" and rest[:1] in (["on"], ["off"]) and len(rest) == 1:
+        prefs = core.load_prefs()
+        prefs["require_webauthn_uv"] = rest[0] == "on"
+        core.save_prefs(prefs)
+        eff = core.require_webauthn_uv(prefs)
+        _say({"ok": True, "require_webauthn_uv": prefs["require_webauthn_uv"], "effective_require_webauthn_uv": eff}, js,
+             "Phone biometric check (WebAuthn UV) is required before administrator passwords." if eff
+             else "Phone biometric check (WebAuthn UV) is optional.")
         return 0
     if cmd == "usb-prompt":
         return _usb_prompt(rest, js)

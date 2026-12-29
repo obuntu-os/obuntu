@@ -331,6 +331,18 @@ ColumnLayout {
                         color: Theme.c.muted; font.family: Theme.font; font.pixelSize: Theme.textSm
                     }
                 }
+                // This screen on that phone: one button that steps Off > See > See and use
+                ObButton {
+                    readonly property string mode: String(modelData.view || "off")
+                    visible: !!ph.info.view_allowed || mode !== "off"
+                    kind: mode === "off" ? "ghost" : "secondary"
+                    implicitHeight: 28
+                    icon: mode === "control" ? "󰍽" : mode === "watch" ? "󰈈" : "󰈉"
+                    text: mode === "control" ? "Sees and uses screen" : mode === "watch" ? "Sees screen" : "Screen off"
+                    accessibleName: "This screen on " + modelData.name + ": " + text
+                    description: "Switch between: can't see this screen, can see it, can see and use it"
+                    onClicked: ph.cmd(["view", mode === "off" ? "watch" : mode === "watch" ? "control" : "off", modelData.id])
+                }
                 ObButton {
                     kind: "secondary"
                     implicitHeight: 28

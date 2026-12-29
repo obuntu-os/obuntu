@@ -260,7 +260,44 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ai_allow_phone_view" class="Machine" displayName="$(string.ai_allow_phone_view)" explainText="$(string.ai_allow_phone_view_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_phone_view">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="ai_allow_phone_while_locked" class="Machine" displayName="$(string.ai_allow_phone_while_locked)" explainText="$(string.ai_allow_phone_while_locked_Help)" key="Software\Policies\Obuntu\AI" valueName="allow_phone_while_locked">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_phone_require_post_quantum" class="Machine" displayName="$(string.ai_phone_require_post_quantum)" explainText="$(string.ai_phone_require_post_quantum_Help)" key="Software\Policies\Obuntu\AI" valueName="phone_require_post_quantum">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ai_phone_polkit_min_pair_hours" class="Machine" displayName="$(string.ai_phone_polkit_min_pair_hours)" explainText="$(string.ai_phone_polkit_min_pair_hours_Help)" key="Software\Policies\Obuntu\AI" presentation="$(presentation.ai_phone_polkit_min_pair_hours)">
+      <parentCategory ref="Obuntu_ai" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <decimal id="phone_polkit_min_pair_hours" valueName="phone_polkit_min_pair_hours" minValue="0" maxValue="4294967295" required="true" />
+      </elements>
+    </policy>
+    <policy name="ai_phone_require_webauthn_uv" class="Machine" displayName="$(string.ai_phone_require_webauthn_uv)" explainText="$(string.ai_phone_require_webauthn_uv_Help)" key="Software\Policies\Obuntu\AI" valueName="phone_require_webauthn_uv">
       <parentCategory ref="Obuntu_ai" />
       <supportedOn ref="SUPPORTED_Obuntu" />
       <enabledValue>

@@ -36,8 +36,9 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-from . import cards, core
+from . import cards, core, webauthn
 from . import insight as insight_mod
+from . import view as view_mod
 
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -186,7 +187,7 @@ class App:
                  sse_ping_interval: float = SSE_PING_INTERVAL,
                  sse_poll_interval: float = SSE_POLL_INTERVAL,
                  sse_notify_interval: float = SSE_NOTIFY_INTERVAL,
-                 insight: "insight_mod.Insight | None" = None) -> None:
+                 insight: "insight_mod.Insight | None" = None, view: "view_mod.Viewer | None" = None) -> None:
         cd = core.config_dir()
         self.devices = devices or core.Devices()
         self.identity = identity or core.load_or_create_key(cd / "identity.pem")
@@ -220,10 +221,13 @@ class App:
         self.sse_poll_interval = sse_poll_interval
         self.sse_notify_interval = sse_notify_interval
         self.events = EventHub()
+        self.webauthn_challenges = webauthn.ChallengeStore(mono)
         self.bus = bus or cards.PermissionBus(gate=bus_gate or self._bus_gate, clock=clock, mono=mono, notifier=getattr(self.desk, "_notify", None),
-                                              audit=getattr(self.desk, "_audit", None))
+                                              audit=getattr(self.desk, "_audit", None), min_pair_age=self._min_pair_age_hours)
         self._wrap_bus_events(self.bus)
         self.insight = insight or insight_mod.Insight(notes=self.desk.notifications, wake=self.events.wake)
+        self.view = view or view_mod.Viewer(allowed=self._view_mode, locked=self.locked_fn, notify=getattr(self.desk, "_notify", lambda t, b: None))
+        self.view_ask = view_mod.Asker(self.devices.set_view)
         self._gate: tuple[float, bool, str] = (0.0, False, "")
         self.id_pub = core.pub_raw(self.identity)
         self.enc_pub = core.pub_raw(self.enc_key)
@@ -245,6 +249,30 @@ class App:
             return bool(self.kem_pub) and core.require_pq(self.prefs_fn())
         except Exception:
             return False
+
+    def _min_pair_age_hours(self) -> int:
+        try:
+            return core.effective_min_pair_age_hours(self.prefs_fn())
+        except Exception:
+            return 0
+
+    def _require_webauthn_uv(self) -> bool:
+        try:
+            return core.require_webauthn_uv(self.prefs_fn())
+        except Exception:
+            return False
+
+    def _dev_polkit_eligible(self, dev: dict[str, Any]) -> tuple[bool, int]:
+        return core.device_polkit_eligible(dev, min_age_hours=self._min_pair_age_hours(), now=self.now())
+
+    def _card_for_device(self, dev: dict[str, Any]) -> dict[str, Any] | None:
+        card = self.bus.public(dev)
+        if card is not None:
+            if card.get("kind") == "system-auth":
+                card["webauthn_required"] = self._require_webauthn_uv()
+                card["webauthn_registered"] = bool(isinstance(dev.get("webauthn"), dict) and dev["webauthn"].get("cred_id"))
+            return card
+        return self.desk.public(self.desk.pending())
 
     def _wrap_bus_events(self, bus: cards.PermissionBus) -> None:
         for meth_name in ("post", "withdraw", "verdict", "answer", "password"):
@@ -299,10 +327,23 @@ class App:
         locked = bool(self.locked_fn())
         allow_locked = bool(self.prefs_fn().get("allow_while_locked", True))
         dev_polkit = bool(dev.get("allow_polkit"))
+        min_pair_h = self._min_pair_age_hours()
+        dev_eligible, wait_s = self._dev_polkit_eligible(dev)
+        webauthn_req = self._require_webauthn_uv()
+        webauthn_reg = bool(isinstance(dev.get("webauthn"), dict) and dev["webauthn"].get("cred_id"))
+        if dev_eligible and prompts_ok:
+            reason = ""
+        elif not dev_polkit:
+            reason = "Root & permission prompts are off for this phone."
+        elif wait_s > 0:
+            reason = f"This phone must be paired for {min_pair_h} hours before approving root prompts ({core.format_wait(wait_s)} remaining)."
+        else:
+            reason = prompts_why
         return {
             "protocol_version": 1,
             "device_id": dev["id"],
             "device_name": dev["name"],
+            "computer": socket.gethostname(),
             "identity_fingerprint": core.fingerprint(self.id_pub),
             "identity_pub": core.b64u(self.id_pub),
             "enc_pub": core.b64u(self.enc_pub),
@@ -320,13 +361,22 @@ class App:
             "password_path": "/api/password",
             "security_path": "/api/security",
             "ask_path": "/api/ask",
+            "view_path": "/api/view/start",
+            "view": self._view_mode(dev["id"]),
+            "view_ask_path": "/api/view/ask" if core.policy_allows_view()[0] else "",
+            "view_ask": self.view_ask.state(dev["id"]),
             "polkit_device_enabled": dev_polkit,
-            "polkit_enabled": bool(dev_polkit and prompts_ok),
+            "polkit_eligible": dev_eligible,
+            "polkit_wait_seconds": wait_s,
+            "polkit_min_pair_hours": min_pair_h,
+            "webauthn_uv_required": webauthn_req,
+            "webauthn_registered": webauthn_reg,
+            "polkit_enabled": bool(dev_eligible and prompts_ok),
             "polkit_allowed": bool(pol_ok),
             "screen_locked": locked,
             "allow_while_locked": allow_locked,
-            "prompts_active": bool(dev_polkit and prompts_ok),
-            "prompts_reason": "" if (dev_polkit and prompts_ok) else (prompts_why if not prompts_ok else "Root & permission prompts are off for this phone."),
+            "prompts_active": bool(dev_eligible and prompts_ok),
+            "prompts_reason": reason,
         }
 
     # ---- gates
@@ -339,8 +389,20 @@ class App:
             self._gate = (t, ok, why)
         return self._gate[1], self._gate[2]
 
+    def _view_mode(self, device: str) -> str:
+        """off | watch | control for this phone right now (organisation policy, companion on, still paired)."""
+        dev = self.devices.get(device)
+        ok = bool(dev) and self.gate()[0] and core.policy_allows_view()[0]
+        mode = str((dev or {}).get("view", "off"))
+        return mode if ok and mode in view_mod.MODES else "off"
+
     def _bus_gate(self) -> tuple[bool, str]:
-        return core.phone_prompts_gate(self.devices.list(), bool(self.config().get("enabled")), policy=self.policy_fn)
+        return core.phone_prompts_gate(
+            self.devices.list(), bool(self.config().get("enabled")),
+            policy=self.policy_fn, polkit_policy=self.polkit_policy_fn,
+            locked=self.locked_fn, prefs=self.prefs_fn(),
+            now=self.now(), min_age_hours=self._min_pair_age_hours(),
+        )
 
     def _signed(self, status: int, obj: Any, nonce: str) -> tuple[int, dict[str, str], bytes]:
         st, h, b = _json(status, obj)
@@ -491,7 +553,7 @@ class App:
         except ValueError:
             return S(400, {"error": "bad request"})
         if method == "GET" and path == "/api/cards":
-            return S(200, {"card": self.bus.public(dev) or self.desk.public(self.desk.pending())})
+            return S(200, {"card": self._card_for_device(dev)})
         if method == "GET" and path == "/api/native-info":
             return S(200, self._native_info(dev))
         if method == "GET" and path == "/api/events":
@@ -506,27 +568,87 @@ class App:
             }
             chunks = [format_sse("hello", {
                 "protocol_version": 1, "device": dev["id"], "name": dev["name"],
-                "polkit": bool(dev.get("allow_polkit")), "locked": bool(self.locked_fn()),
+                "polkit": self._dev_polkit_eligible(dev)[0], "locked": bool(self.locked_fn()),
                 "ts": round(self.now(), 3),
             }, 1)]
-            card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+            card = self._card_for_device(dev)
             if card is not None:
                 chunks.append(format_sse("card", {"card": card}, 2))
             return 200, hdrs, b"".join(chunks)
         if method == "GET" and path == "/api/notifications":
             return S(200, {"items": self.desk.notifications()})
         if method == "GET" and path == "/api/security":
-            return S(200, {**self.insight.security(), "can_fix": bool(dev.get("allow_polkit"))})
+            return S(200, {**self.insight.security(), "can_fix": self._dev_polkit_eligible(dev)[0]})
         if method == "GET" and path == "/api/ask":
             return S(200, {"answers": self.insight.answers(dev["id"])})
+        if method == "POST" and path in ("/api/webauthn/register/begin", "/api/webauthn/register/finish", "/api/webauthn/challenge"):
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            try:
+                rp_id, origin = webauthn.extract_rp_and_origin(headers)
+            except webauthn.WebAuthnError as exc:
+                return S(400, {"error": str(exc)})
+            if path == "/api/webauthn/register/begin":
+                chal = self.webauthn_challenges.issue(dev["id"], "register", rp_id=rp_id, origin=origin)
+                return S(200, {
+                    "challenge": core.b64u(chal),
+                    "rp_id": rp_id,
+                    "rp_name": "Obuntu",
+                    "user_id": core.b64u(dev["id"].encode("utf-8")),
+                    "user_name": dev["name"],
+                })
+            if path == "/api/webauthn/register/finish":
+                pending = self.webauthn_challenges.consume(dev["id"], "register")
+                if not pending:
+                    return S(403, {"error": "Biometric registration expired. Start again."})
+                try:
+                    rec = webauthn.verify_registration(
+                        cred_id_b64=str(req.get("cred_id", "")),
+                        client_data_b64=str(req.get("client_data", "")),
+                        auth_data_b64=str(req.get("auth_data", "")),
+                        spki_b64=str(req.get("spki", "")),
+                        expected_challenge=pending["challenge"],
+                        expected_rp_id=pending["rp_id"],
+                        expected_origin=pending["origin"],
+                    )
+                except webauthn.WebAuthnError as exc:
+                    return S(400, {"error": str(exc)})
+                self.devices.set_webauthn(dev["id"], rec, now=self.now())
+                return S(200, {"ok": True, "cred_id": rec["cred_id"], "rp_id": rec["rp_id"]})
+            # /api/webauthn/challenge
+            cred = dev.get("webauthn")
+            if not isinstance(cred, dict) or not cred.get("cred_id"):
+                return S(409, {"error": "No biometric credential registered on this phone."})
+            cid = str(req.get("id", ""))
+            live_card = self.bus.public(dev)
+            if not cid or not live_card or live_card.get("id") != cid or live_card.get("kind") != "system-auth":
+                return S(409, {"error": "That prompt is no longer waiting."})
+            chal = self.webauthn_challenges.issue(dev["id"], "assert", card_id=cid, rp_id=rp_id, origin=origin)
+            return S(200, {"challenge": core.b64u(chal), "rp_id": rp_id, "cred_id": cred["cred_id"]})
         if method == "POST" and path in ("/api/security/fix", "/api/ask"):
             if not self.asks.allow(dev["id"]):
                 return S(429, {"error": "slow down"})
             if path == "/api/ask":
                 return S(*(self.insight.ask_send(str(req["ask"]), dev["id"]) if "ask" in req else self.insight.ask_preview(req, dev["id"])))
-            if not dev.get("allow_polkit"):       # the same switch that lets this phone see administrator cards
+            dev_ok, wait_s = self._dev_polkit_eligible(dev)
+            if not dev_ok:       # the same switch + cooling-off rule that lets this phone see administrator cards
+                if wait_s > 0:
+                    return S(403, {"error": f"This phone must be paired for {self._min_pair_age_hours()} hours first ({core.format_wait(wait_s)} remaining)."})
                 return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
             return S(*self.insight.fix(str(req.get("id", ""))))
+        if method == "POST" and path == "/api/view/ask":        # a person at this computer answers it, never the phone
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            ok, why = core.policy_allows_view()
+            if not ok:
+                return S(403, {"error": "policy", "message": why or "Your organisation does not allow this."})
+            if self.locked_fn():
+                return S(409, {"error": "locked", "message": "The computer is locked. Unlock it, then ask again."})
+            return S(*self.view_ask.ask(dev))
+        if method == "POST" and path == "/api/view/start":
+            if not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            return S(*self.view.start(req, dev))
         if method == "POST" and path == "/api/unpair":
             self.devices.remove(dev["id"])
             self.sessions.drop_device(dev["id"])
@@ -543,6 +665,31 @@ class App:
                     self.events.wake()
                 return S(st, out)
             if on_bus:       # the phone's ciphertext goes to the requester that holds the key; this server never opens it
+                need_uv = self._require_webauthn_uv()
+                uv_payload = req.get("webauthn")
+                if need_uv or uv_payload is not None:
+                    cred = dev.get("webauthn")
+                    if not isinstance(cred, dict) or not cred.get("cred_id"):
+                        return S(428, {"error": "Biometric verification is required on this phone. Set it up in This phone first."})
+                    if not isinstance(uv_payload, dict):
+                        return S(428, {"error": "Biometric verification is required before sending this password."})
+                    pending = self.webauthn_challenges.consume(dev["id"], "assert", card_id=cid)
+                    if not pending:
+                        return S(403, {"error": "Biometric check expired. Try again."})
+                    try:
+                        new_count = webauthn.verify_assertion(
+                            cred=cred,
+                            cred_id_b64=str(uv_payload.get("cred_id", "")),
+                            client_data_b64=str(uv_payload.get("client_data", "")),
+                            auth_data_b64=str(uv_payload.get("auth_data", "")),
+                            sig_b64=str(uv_payload.get("sig", "")),
+                            expected_challenge=pending["challenge"],
+                            expected_rp_id=pending["rp_id"],
+                            expected_origin=pending["origin"],
+                        )
+                    except webauthn.WebAuthnError as exc:
+                        return S(403, {"error": str(exc)})
+                    self.devices.update_webauthn_count(dev["id"], new_count)
                 return S(*self.bus.password(cid, str(req.get("seen", "")), str(req.get("ct", "")), dev))
             try:
                 blob = core.unb64u(req.get("ct", ""))
@@ -591,6 +738,29 @@ class App:
         }
         return 200, hdrs, b"", (did, tok, sub)
 
+    def open_view(self, method: str, path: str, headers: dict[str, str], ip: str) -> tuple[int, dict[str, str], bytes, Any]:
+        """The screen's video (GET /api/view/stream) or the phone's input (POST /api/view/input) for a session that
+        /api/view/start made. The request is signed like any other (with an empty body); what flows after it carries its own
+        encryption. -> (status, headers, body, iterator | input session | None)"""
+        if not core.client_allowed(ip, self.allow_loopback):
+            return (*_json(403, {"error": "not allowed"}), None)
+        if self.lockout.blocked(ip) or not self.per_ip.allow(ip):
+            return (*_json(429, {"error": "slow down"}), None)
+        auth = headers.get("authorization", "")
+        tok = auth[7:] if auth.startswith("Bearer ") else ""
+        did = self.sessions.device(tok) if tok else None
+        if not did:
+            return (*_json(401, {"error": "session"}), None)
+        dev, nonce = self._verify(ip, method, path, headers, b"", tok)
+        if not dev or dev["id"] != did:
+            return (*_json(401, {"error": "not allowed"}), None)
+        sid = headers.get("x-view", "")
+        got = self.view.stream(sid, did) if method == "GET" else self.view.input_session(sid, did)
+        if got is None:
+            return (*self._signed(409, {"error": "over"}, nonce), None)
+        sig = core.b64u(core.sign(self.identity, core.response_message(nonce, 200, b"obuntu-view")))
+        return 200, {"Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Srv-Sig": sig}, b"", got
+
     def iter_events(self, device_id: str, session_token: str, sub: _SSESubscriber,
                     peer_closed: Callable[[], bool] | None = None) -> Iterator[bytes]:
         """Yield SSE frames (hello, card, cleared, notification, ping) until closed, revoked, or policy turns off."""
@@ -610,7 +780,7 @@ class App:
                 "protocol_version": 1,
                 "device": dev["id"],
                 "name": dev["name"],
-                "polkit": bool(dev.get("allow_polkit")),
+                "polkit": self._dev_polkit_eligible(dev)[0],
                 "locked": bool(self.locked_fn()),
                 "ts": round(self.now(), 3),
             }, frame_id)
@@ -625,7 +795,7 @@ class App:
                         yield format_sse("cleared", {"id": last_card_key[0], "reason": "off" if not ok else "revoked"}, frame_id)
                     break
                 seq = self.events.seq
-                card = self.bus.public(dev) or self.desk.public(self.desk.pending())
+                card = self._card_for_device(dev)
                 if card is not None:
                     key = (str(card.get("id", "")), str(card.get("seen", "")))
                     if key != last_card_key:
@@ -862,7 +1032,65 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (OSError, BrokenPipeError, ConnectionResetError):
             pass
 
+    def _handle_view(self, method: str) -> None:
+        app = self.server.app  # type: ignore[attr-defined]
+        hdrs = {k.lower(): v for k, v in self.headers.items()}
+        st, h, out, got = app.open_view(method, self.path.split("?", 1)[0], hdrs, self.client_address[0])
+
+        def answer(status: int, extra: dict[str, str], body: bytes, sized: bool) -> None:
+            self.send_response(status)
+            for k, v in {**BASE_HEADERS, **extra}.items():
+                self.send_header(k, v)
+            if sized:
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        if got is None:
+            answer(st, h, out, True)
+            return
+        try:
+            if method == "GET":
+                self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)     # a slow phone must be felt early
+                answer(200, h, b"", False)
+                try:
+                    for rec in got:
+                        self.wfile.write(rec)
+                        self.wfile.flush()
+                finally:
+                    got.close()
+                return
+            self._read_input(app, got)
+            answer(200, h, b"", True)
+        except (OSError, ValueError):
+            pass
+
+    def _read_input(self, app: Any, sess: Any) -> None:
+        """A chunked request body that stays open for the whole session: u32 length | encrypted record, over and over."""
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return
+        buf = b""
+        while True:
+            n = int(self.rfile.readline(20).split(b";", 1)[0].strip() or b"0", 16)
+            if n <= 0 or n > 64 * 1024:
+                return
+            buf += self.rfile.read(n)
+            self.rfile.readline(4)
+            while len(buf) >= 4:
+                size = int.from_bytes(buf[:4], "big")
+                if size > view_mod.MAX_INPUT:
+                    return
+                if len(buf) < 4 + size:
+                    break
+                rec, buf = buf[4:4 + size], buf[4 + size:]
+                if not app.view.feed(sess, rec):
+                    return
+
     def _go(self, method: str) -> None:
+        if (method, self.path.split("?", 1)[0]) in (("GET", "/api/view/stream"), ("POST", "/api/view/input")):
+            self._handle_view(method)
+            return
         if method == "GET" and self.path.split("?", 1)[0] == "/api/events" and hasattr(self.server.app, "open_events"):
             self._handle_sse()
             return

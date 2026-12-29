@@ -1,6 +1,7 @@
 package dev.obuntu.companion.net
 
 import dev.obuntu.companion.crypto.ObuntuCrypto
+import dev.obuntu.companion.crypto.ViewHandshake
 import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.AskPreview
 import dev.obuntu.companion.model.CompanionCard
@@ -17,12 +18,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.KeyPair
 
@@ -48,6 +55,17 @@ internal fun trustedKem(srvPubRaw: ByteArray, j: JSONObject): ByteArray? {
         throw CompanionApiException(502, "The computer's post-quantum key could not be verified.")
     }
     return raw
+}
+
+/** Taps and keys go out at once instead of waiting for the last packet to be confirmed. */
+private object NoDelaySockets : javax.net.SocketFactory() {
+    private val real = getDefault()
+    private fun Socket.now() = apply { tcpNoDelay = true }
+    override fun createSocket(): Socket = real.createSocket().now()
+    override fun createSocket(h: String, p: Int): Socket = real.createSocket(h, p).now()
+    override fun createSocket(h: String, p: Int, l: InetAddress, lp: Int): Socket = real.createSocket(h, p, l, lp).now()
+    override fun createSocket(h: InetAddress, p: Int): Socket = real.createSocket(h, p).now()
+    override fun createSocket(h: InetAddress, p: Int, l: InetAddress, lp: Int): Socket = real.createSocket(h, p, l, lp).now()
 }
 
 /**
@@ -164,6 +182,7 @@ class CompanionApi(
             .build()
 
         val call = sseClient.newCall(req)
+        events = call
         call.execute().use { resp ->
             if (resp.code == 401) {
                 val errBody = resp.body?.string().orEmpty()
@@ -208,6 +227,85 @@ class CompanionApi(
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    // ---- the computer's screen (PROTOCOL.md section 9)
+    /** Puts a card on the computer: only the person there can say yes. */
+    suspend fun askForView() {
+        signedCall("POST", "/api/view/ask", JSONObject())
+    }
+
+    /** Asks for a session: both sides' keys are new, and the computer's half is signed by its pinned identity key. */
+    suspend fun startView(mine: ViewHandshake, quality: String): ViewTicket {
+        val body = JSONObject()
+            .put("ec", ObuntuCrypto.b64u(mine.ecPublic))
+            .put("kem", ObuntuCrypto.b64u(mine.kemPublic))
+            .put("quality", quality)
+        val j = signedCall("POST", "/api/view/start", body)
+        val id = j.getString("session")
+        val keys = mine.finish(ObuntuCrypto.unb64u(j.getString("ec")), ObuntuCrypto.unb64u(j.getString("ct")), id)
+        return ViewTicket(id, j.optBoolean("control"), keys)
+    }
+
+    private val viewClient by lazy {
+        // The computer sends something at least every 4 seconds: a silent connection is a dead one
+        PinnedTlsClient.build(pinSpec, forSse = true).newBuilder()
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .socketFactory(NoDelaySockets)
+            .build()
+    }
+    @Volatile private var viewNonce = ""
+
+    /** The video (no [writer]) or this phone's input, which stays open and is written by [writer] as things happen. */
+    internal fun viewCall(view: String, writer: ((BufferedSink) -> Unit)?): Call {
+        val sess = sessionToken ?: throw CompanionApiException(401, "Session expired")
+        val method = if (writer == null) "GET" else "POST"
+        val path = if (writer == null) "/api/view/stream" else "/api/view/input"
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val nonce = ObuntuCrypto.nonce()
+        val sig = ObuntuCrypto.sign(deviceKeyPair.private, ObuntuCrypto.requestMessage(method, path, ts, nonce, ByteArray(0), sess))
+        val b = Request.Builder()
+            .url(host.baseUrl.trimEnd('/') + path)
+            .header("Authorization", "Bearer $sess")
+            .header("X-Device", host.deviceId)
+            .header("X-Ts", ts)
+            .header("X-Nonce", nonce)
+            .header("X-Sig", ObuntuCrypto.b64u(sig))
+            .header("X-View", view)
+        if (writer == null) {
+            viewNonce = nonce
+            return viewClient.newCall(b.get().build())
+        }
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = writer(sink)
+        }
+        // Nothing comes back until the session is over
+        return viewClient.newBuilder().readTimeout(0, java.util.concurrent.TimeUnit.SECONDS).build().newCall(b.post(body).build())
+    }
+
+    internal fun openView(call: Call): Response {
+        val resp = call.execute()
+        val ok = resp.code == 200 && ObuntuCrypto.verify(
+            srvPubRaw,
+            ObuntuCrypto.responseMessage(viewNonce, 200, "obuntu-view".toByteArray(StandardCharsets.UTF_8)),
+            ObuntuCrypto.unb64u(resp.header("X-Srv-Sig").orEmpty())
+        )
+        if (!ok) {
+            val err = if (resp.code == 200) "Could not verify the computer." else
+                runCatching { JSONObject(resp.body?.string().orEmpty()).optString("error") }.getOrDefault("")
+            resp.close()
+            throw CompanionApiException(resp.code, err)
+        }
+        return resp
+    }
+
+    @Volatile private var events: Call? = null
+
+    /** Ends [streamEvents] at once, wherever it is waiting. Not on the main thread. */
+    fun closeEvents() {
+        events?.cancel()
+    }
 
     private suspend fun ensureSession(): String {
         sessionToken?.let { return it }
@@ -260,7 +358,8 @@ class CompanionApi(
             throw CompanionApiException(502, "Response signature could not be verified")
         }
         if (r.status != 200) {
-            throw CompanionApiException(r.status, r.data.optString("error", "Request failed (${r.status})"))
+            val said = r.data.optString("message").ifEmpty { r.data.optString("error", "Request failed (${r.status})") }
+            throw CompanionApiException(r.status, said)
         }
         return r.data
     }

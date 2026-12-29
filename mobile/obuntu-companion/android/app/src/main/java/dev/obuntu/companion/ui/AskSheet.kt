@@ -27,12 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.obuntu.companion.model.AskAnswer
 import dev.obuntu.companion.model.AskPreview
@@ -40,29 +35,6 @@ import kotlinx.coroutines.launch
 
 /** What the person asked about: an alert or a security check (or an answer that is already there, by its id). */
 data class AskTarget(val key: String = "", val id: Any = "", val title: String = "", val answerId: String = "")
-
-/** Bold, code and headings from the AI's Markdown; everything else as it is. */
-internal fun plainMarkdown(text: String): AnnotatedString = buildAnnotatedString {
-    text.trim().lines().filterNot { it.trim().startsWith("```") }.forEachIndexed { i, raw ->
-        if (i > 0) append("\n")
-        val heading = raw.trimStart().startsWith("#")
-        val line = if (heading) raw.trimStart().trimStart('#').trim() else raw.replace(Regex("^(\\s*)[-*] "), "$1• ")
-        var rest = line
-        val bold = SpanStyle(fontWeight = FontWeight.SemiBold)
-        fun part(s: String) {
-            var r = s
-            while (true) {
-                val m = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`").find(r) ?: break
-                append(r.substring(0, m.range.first))
-                if (m.groupValues[1].isNotEmpty()) withStyle(bold) { append(m.groupValues[1]) }
-                else withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(m.groupValues[2]) }
-                r = r.substring(m.range.last + 1)
-            }
-            append(r)
-        }
-        if (heading) { withStyle(bold) { append(rest.replace("**", "")) }; rest = "" } else part(rest)
-    }
-}
 
 /**
  * Ask the computer's AI. First: where the question goes and, on request, exactly what is in it. Only "Ask" sends it.
@@ -105,7 +77,7 @@ fun AskSheet(
                     }
                 }
                 answer != null -> {
-                    SelectionContainer { Text(plainMarkdown(answer.text), style = MaterialTheme.typography.bodyLarge) }
+                    SelectionContainer { MarkdownText(answer.text) }
                     Text("Written by AI. Check a step before you follow it.", style = MaterialTheme.typography.bodySmall, color = ObuntuMuted)
                 }
                 error != null -> Text(error!!, style = MaterialTheme.typography.bodyMedium, color = ObuntuWarn)
