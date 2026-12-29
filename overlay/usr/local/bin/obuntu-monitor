@@ -16,6 +16,11 @@ import urllib.request
 
 RUN_FILE = pathlib.Path("/run/obuntu/monitor.json")
 HIST_FILE = pathlib.Path("/var/log/obuntu/monitor.jsonl")
+DISK_GUARD_STATE = pathlib.Path("/run/obuntu/disk-guard.json")
+DISK_WARN_PCT = 85.0
+DISK_CRIT_PCT = 90.0
+DISK_CRIT_FREE_GB = 15.0
+DISK_ALERT_COOLDOWN_S = 1800
 
 
 def read_meminfo():
@@ -111,6 +116,132 @@ def read_ai_and_gpu_d3cold_safe():
     }
 
 
+def _active_seat_uids():
+    seats_dir = pathlib.Path("/run/systemd/seats")
+    uids = set()
+    if not seats_dir.is_dir():
+        return []
+    for seat in sorted(seats_dir.glob("seat*")):
+        try:
+            for line in seat.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("ACTIVE_UID="):
+                    val = line.split("=", 1)[1].strip()
+                    if val.isdigit() and int(val) >= 1000:
+                        uids.add(int(val))
+        except OSError:
+            continue
+    return sorted(uids)
+
+
+def disk_guard_level(sys_m):
+    """Return 'critical', 'warn', or None based on root disk utilization and free GB."""
+    pct = float(sys_m.get("disk_root_pct", 0.0))
+    free_gb = float(sys_m.get("disk_free_gb", 999.0))
+    if pct >= DISK_CRIT_PCT or free_gb < DISK_CRIT_FREE_GB:
+        return "critical"
+    if pct >= DISK_WARN_PCT:
+        return "warn"
+    return None
+
+
+def run_disk_guard(sys_m, state_file=DISK_GUARD_STATE, now=None, notify_fn=None, cleanup_fn=None):
+    """Rate-limited desktop disk alert + automatic safe pressure cleanup at >= 90% or < 15 GB free."""
+    level = disk_guard_level(sys_m)
+    if level is None:
+        return None
+    ts = datetime.datetime.now(datetime.timezone.utc).timestamp() if now is None else float(now)
+    prev = {}
+    if state_file.is_file():
+        try:
+            prev = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    if level in prev and ts - float(prev[level]) < DISK_ALERT_COOLDOWN_S:
+        return {"level": level, "throttled": True}
+
+    prev[level] = ts
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(prev, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+    pct = sys_m.get("disk_root_pct", 0.0)
+    free_gb = sys_m.get("disk_free_gb", 0.0)
+    summary = "Disk space critically low" if level == "critical" else "Low disk space"
+    body = f"Root filesystem / is {pct}% full ({free_gb} GB free)."
+    if level == "critical":
+        body += " Running automatic safe cleanup (obuntu-cleanup)."
+
+    if notify_fn is not None:
+        notify_fn(level, summary, body)
+    else:
+        _notify_desktop(level, summary, body)
+
+    ran_cleanup = False
+    if level == "critical":
+        ran_cleanup = True
+        if cleanup_fn is not None:
+            cleanup_fn()
+        else:
+            _run_pressure_cleanup()
+    return {"level": level, "throttled": False, "ran_cleanup": ran_cleanup}
+
+
+def _notify_desktop(level, summary, body):
+    urgency = "critical" if level == "critical" else "normal"
+    if not shutil.which("notify-send"):
+        return
+    if os.geteuid() != 0:
+        try:
+            subprocess.run(["notify-send", "-u", urgency, "-a", "Obuntu", summary, body],
+                           capture_output=True, timeout=5)
+        except Exception:
+            pass
+        return
+    import pwd
+    for uid in _active_seat_uids():
+        try:
+            user = pwd.getpwuid(uid).pw_name
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus",
+            }
+            subprocess.run(["runuser", "-u", user, "--", "notify-send", "-u", urgency, "-a", "Obuntu", summary, body],
+                           env=env, capture_output=True, timeout=5)
+        except Exception:
+            continue
+
+
+def _run_pressure_cleanup():
+    if os.geteuid() == 0:
+        if shutil.which("apt-get"):
+            try:
+                subprocess.run(["apt-get", "clean"], capture_output=True, timeout=15)
+            except Exception:
+                pass
+        if shutil.which("journalctl"):
+            try:
+                subprocess.run(["journalctl", "--vacuum-size=100M"], capture_output=True, timeout=15)
+            except Exception:
+                pass
+        if shutil.which("obuntu-cleanup"):
+            import pwd
+            for uid in _active_seat_uids():
+                try:
+                    user = pwd.getpwuid(uid).pw_name
+                    subprocess.run(["runuser", "-u", user, "--", "obuntu-cleanup", "run", "--auto", "--pressure"],
+                                   capture_output=True, timeout=30)
+                except Exception:
+                    continue
+    elif shutil.which("obuntu-cleanup"):
+        try:
+            subprocess.run(["obuntu-cleanup", "run", "--auto", "--pressure"], capture_output=True, timeout=30)
+        except Exception:
+            pass
+
+
 def collect():
     mem = read_meminfo()
     sys_m = read_load_and_disk()
@@ -120,7 +251,7 @@ def collect():
     alerts = []
     if mem["used_pct"] >= 85.0:
         alerts.append(f"High memory usage: {mem['used_pct']}% ({mem['used_mb']} / {mem['total_mb']} MB)")
-    if sys_m["disk_root_pct"] >= 85.0:
+    if sys_m["disk_root_pct"] >= DISK_WARN_PCT or sys_m["disk_free_gb"] < DISK_CRIT_FREE_GB:
         alerts.append(f"Low root disk space: {sys_m['disk_root_pct']}% used ({sys_m['disk_free_gb']} GB free)")
     if failed:
         alerts.append(f"Failed systemd units: {', '.join(failed[:3])}")
@@ -174,6 +305,9 @@ def collect():
             }) + "\n")
     except PermissionError:
         pass
+
+    if os.environ.get("OBUNTU_MONITOR_NO_GUARD") != "1":
+        run_disk_guard(sys_m)
 
     return state
 
