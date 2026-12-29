@@ -419,10 +419,11 @@ PanelWindow {
             : 108
         visible: aiOverlay.explainPv === null
         anchors.centerIn: parent
-        radius: 2
-        color: aiOverlay.theme.bg
+        radius: Theme.panelRadius(2)
+        color: Theme.panelBg
         border.color: aiOverlay.modeAccent
         border.width: 1
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Accessible.role: Accessible.Dialog
         Accessible.name: "Ask AI"
@@ -801,10 +802,11 @@ PanelWindow {
         width: Math.min(640, Math.max(300, parent.width - 40))
         height: Math.min(parent.height - 80, explainCol.implicitHeight + 24)
         anchors.centerIn: parent
-        radius: 2
-        color: aiOverlay.theme.bg
+        radius: Theme.panelRadius(2)
+        color: Theme.panelBg
         border.color: aiOverlay.explainPv && aiOverlay.explainPv.route && aiOverlay.explainPv.route.local ? Theme.greenText : Theme.yellowText
         border.width: 1
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Accessible.role: Accessible.Dialog
         Accessible.name: "Ask AI: what will be shared"

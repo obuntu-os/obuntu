@@ -20,10 +20,11 @@ PopupWindow {
     color: "transparent"
     Rectangle {
         anchors.fill: parent
-        radius: Theme.radius
-        color: Theme.c.bg
+        radius: Theme.menuRadius(Theme.radius)
+        color: Theme.panelBg
         border.width: 1
-        border.color: Theme.c.border
+        border.color: Theme.panelBorder
+        GlassRim {}
         Text {
             id: label
             anchors.centerIn: parent

@@ -511,7 +511,7 @@ def find_pilot_model(*, prefer_pro: bool | None = None) -> dict[str, Any]:
     elif mmproj_path and not actor_path:
         hint = f"Found {mmproj_path.name}, but language weights (obuntu-actor*.gguf) are missing."
     else:
-        hint = "Obuntu Pilot model not installed (run: obuntu-model-fetch pilot --from-local PATH)"
+        hint = "Obuntu Pilot model not installed (run: obuntu-model-fetch pilot)"
 
     return {
         "ready": ready,

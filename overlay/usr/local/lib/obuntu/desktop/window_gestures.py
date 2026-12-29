@@ -62,9 +62,11 @@ SHELL_QML = "/usr/share/obuntu/quickshell/shell.qml"
 # Watch loop tuning constants
 IDLE_POLL_S = 0.150          # 150 ms when a floating window is focused
 DRAG_POLL_S = 0.030          # 30 ms while actively dragging
-LOCKED_POLL_S = 1.0          # 1 s while screen is locked
+LOCKED_POLL_S = 3.0          # 3 s while screen is locked (focus events still wake immediately on unlock)
 REST_AFTER_S = 3.0           # mouse and window still this long: rest
 REST_POLL_S = 0.500          # while resting, only ask where the mouse is: it moves before a window is dragged
+DEEP_REST_AFTER_S = 20.0     # mouse still this long while resting: slow down further to save idle power
+DEEP_REST_POLL_S = 1.500     # deep-rest cursor poll (any Hyprland window event still wakes at once)
 DROP_SETTLE_S = 0.180        # 180 ms of stillness marks drag release
 CURSOR_RELEASE_PX = 3.0      # cursor moving >= 3 px while window is stationary proves release
 POST_SNAP_GRACE_S = 0.450    # 450 ms grace after snapping so release twitch never auto-unsnaps
@@ -1087,7 +1089,7 @@ class GestureController:
 
         if self.resting:
             if self._cursor() == self.rest_cursor:
-                return REST_POLL_S
+                return DEEP_REST_POLL_S if (now - self.still_since) >= DEEP_REST_AFTER_S else REST_POLL_S
             self._wake()
 
         win = self.hypr.query("activewindow")

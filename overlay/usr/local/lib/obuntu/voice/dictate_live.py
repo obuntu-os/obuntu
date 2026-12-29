@@ -239,6 +239,8 @@ def detect_focused_input(allow_atspi: bool = True) -> dict:
     # 1. Primary: AT-SPI2 focused accessible widget across GTK, Qt, Electron, Chromium, Firefox
     if allow_atspi and _atspi_bus_reachable():
         try:
+            from voice import system_gi
+            system_gi.ensure()
             import gi  # type: ignore
             gi.require_version("Atspi", "2.0")
             from gi.repository import Atspi as _Atspi  # type: ignore

@@ -1,0 +1,12 @@
+[package]
+name = "obuntu-bridge-wayland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "100% Linux-native Hyprland Wayland surface, xkbcommon, FreeType/HarfBuzz/Fontconfig text, and xdg-desktop-portal bridge"
+
+[dependencies]
+obuntu-telemetry = { path = "../../core/telemetry" }
+
+[lints]
+workspace = true

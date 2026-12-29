@@ -1,0 +1,20 @@
+[package]
+name = "obuntu-bridge-print"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PDF documents (CGPDF, PDFKit) on poppler and cairo, and printing on the desktop's print portal"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-bridge-appkit = { path = "../appkit" }
+obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-desktop = { path = "../desktop" }
+
+[dev-dependencies]
+obuntu-bridge-desktop = { path = "../desktop", features = ["testing"] }
+
+[lints]
+workspace = true

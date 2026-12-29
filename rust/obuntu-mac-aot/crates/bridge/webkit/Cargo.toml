@@ -1,0 +1,19 @@
+[package]
+name = "obuntu-bridge-webkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JavaScriptCore on QuickJS and WebKit on the user's own browser, for Mac apps"
+build = "build.rs"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-bridge-appkit = { path = "../appkit" }
+obuntu-bridge-cg = { path = "../cg" }
+obuntu-aot-arm64 = { path = "../../core/aot-arm64" }
+
+[lints]
+workspace = true

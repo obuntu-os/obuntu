@@ -1,0 +1,23 @@
+[package]
+name = "obuntu-bridge-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CoreMedia, VideoToolbox and AVFoundation for Mac apps on libavcodec, PipeWire and V4L2"
+
+[dependencies]
+obuntu-abi-darwin = { path = "../../abi/darwin" }
+obuntu-abi-foundation = { path = "../../abi/foundation" }
+obuntu-abi-objc = { path = "../../abi/objc" }
+obuntu-abi-swift = { path = "../../abi/swift" }
+obuntu-bridge-audio = { path = "../audio" }
+obuntu-bridge-cg = { path = "../cg" }
+obuntu-bridge-desktop = { path = "../desktop" }
+obuntu-bridge-wayland = { path = "../wayland" }
+
+[dev-dependencies]
+obuntu-bridge-audio = { path = "../audio", features = ["testing"] }
+obuntu-bridge-desktop = { path = "../desktop", features = ["testing"] }
+
+[lints]
+workspace = true

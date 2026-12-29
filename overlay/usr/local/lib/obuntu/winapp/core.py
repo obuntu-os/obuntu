@@ -147,7 +147,7 @@ def save_apps(apps: dict) -> None:
 # --------------------------------------------------------------------------- organisation policy
 
 POLICY_DEFAULT = {"enabled": True, "allow_wine": True, "allow_vm": True, "allow_own_installers": True,
-                  "allowed_apps": [], "blocked_apps": [], "backends": {}}
+                  "allow_windows_store": True, "allowed_apps": [], "blocked_apps": [], "backends": {}}
 
 
 def load_policy() -> dict:
@@ -174,10 +174,14 @@ def load_policy() -> dict:
             return pol
         if isinstance(sec, dict):
             found.append((sec, org))
+    explicit_store = False
     for sec, org in found:
         pol["managed"] = True
         pol["org"] = pol["org"] or org if isinstance(org, str) else pol["org"]
-        for k, kind in (("enabled", bool), ("allow_wine", bool), ("allow_vm", bool), ("allow_own_installers", bool)):
+        if isinstance(sec.get("allow_windows_store"), bool):
+            explicit_store = True
+        for k, kind in (("enabled", bool), ("allow_wine", bool), ("allow_vm", bool),
+                        ("allow_own_installers", bool), ("allow_windows_store", bool)):
             if isinstance(sec.get(k), kind):
                 pol[k] = sec[k]
         for k in ("allowed_apps", "blocked_apps"):
@@ -185,6 +189,10 @@ def load_policy() -> dict:
                 pol[k] = list(sec[k])
         if isinstance(sec.get("backends"), dict):
             pol["backends"] = {str(a): b for a, b in sec["backends"].items() if b in BACKENDS}
+    # Existing catalog-only policies (allow_own_installers=false) also gate the public winget store
+    # unless the organisation explicitly set allow_windows_store in any merged policy file.
+    if not pol["allow_own_installers"] and not explicit_store:
+        pol["allow_windows_store"] = False
     return pol
 
 
@@ -192,18 +200,45 @@ def _match(app_id: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(app_id, p) for p in patterns)
 
 
-def app_allowed(policy: dict, app_id: str, own_installer: bool = False) -> tuple[bool, str]:
-    """(allowed, reason shown to the person). Blocked beats allowed."""
+def _identity_candidates(app_id: str, aliases: tuple[str, ...] | list[str] = ()) -> list[str]:
+    out = []
+    for c in (app_id, *aliases):
+        if isinstance(c, str) and c and c not in out:
+            out.append(c)
+    return out
+
+
+def app_allowed(
+    policy: dict,
+    app_id: str,
+    own_installer: bool = False,
+    aliases: tuple[str, ...] | list[str] = (),
+) -> tuple[bool, str]:
+    """(allowed, reason shown to the person). Blocked beats allowed; checks both app_id and aliases (e.g. winget_id)."""
     org = f" by {policy['org']}" if policy.get("org") else " by your organisation"
     if not policy.get("enabled", True):
         return False, policy.get("error") or f"Windows apps are turned off{org}."
-    if _match(app_id, policy.get("blocked_apps", [])):
-        return False, f"This Windows app is blocked{org}."
+    candidates = _identity_candidates(app_id, aliases)
+    for c in candidates:
+        if _match(c, policy.get("blocked_apps", [])):
+            return False, f"This Windows app is blocked{org}."
     if own_installer and not policy.get("allow_own_installers", True):
         return False, f"Installing your own Windows programs is turned off{org}. Pick one from the approved list."
     allowed = policy.get("allowed_apps", [])
-    if allowed and not _match(app_id, allowed):
+    if allowed and not any(_match(c, allowed) for c in candidates):
         return False, f"This Windows app is not on the approved list{org}."
+    return True, ""
+
+
+def store_allowed(policy: dict, app_id: str = "", winget_id: str = "") -> tuple[bool, str]:
+    """Check whether Obuntu's optional Windows Store (and an optional package ID) is allowed by policy."""
+    org = f" by {policy['org']}" if policy.get("org") else " by your organisation"
+    if not policy.get("enabled", True):
+        return False, policy.get("error") or f"Windows apps are turned off{org}."
+    if not policy.get("allow_windows_store", True):
+        return False, f"The optional Windows app store is turned off{org}."
+    if app_id or winget_id:
+        return app_allowed(policy, app_id or winget_id, aliases=(winget_id,) if app_id and winget_id else ())
     return True, ""
 
 
@@ -236,7 +271,8 @@ def validate_catalog_entry(e) -> list[str]:
     if e.get("kind") not in ("installer", "portable", "msi"):
         errs.append("kind must be installer, msi or portable")
     if not (isinstance(e.get("exe"), str) and re.match(r"^[A-Za-z]:\\", e["exe"])):
-        errs.append("exe must be a Windows path such as C:\\Program Files\\App\\app.exe")
+        if not (e.get("winget_id") and e.get("kind") in ("installer", "msi") and e.get("exe", "") == ""):
+            errs.append("exe must be a Windows path such as C:\\Program Files\\App\\app.exe")
     if e.get("prefer", "wine") not in ("wine", "vm"):
         errs.append("prefer must be wine or vm")
     return errs
@@ -308,10 +344,10 @@ def choose_backend(app: dict, cfg: dict, policy: dict, avail: dict, native_suppo
     set up). Order for "auto": native layer (when present and it supports the app) -> Wine -> VM (an app can prefer the
     VM). An explicit per-app or default choice is respected, but organisation policy wins over everything. Raises
     WinappError with a plain explanation when nothing can run the app."""
-    ok, why = app_allowed(policy, app.get("id", ""))
+    ok, why = app_allowed(policy, app.get("id", ""), aliases=(app.get("winget_id", ""),))
     if not ok:
         raise WinappError(why)
-    forced = policy.get("backends", {}).get(app.get("id", ""))
+    forced = policy.get("backends", {}).get(app.get("id", "")) or policy.get("backends", {}).get(app.get("winget_id", ""))
     pref = forced or app.get("backend") or cfg.get("default_backend", "auto")
     allowed = {"native": True, "wine": policy.get("allow_wine", True), "vm": policy.get("allow_vm", True)}
     if pref == "auto":

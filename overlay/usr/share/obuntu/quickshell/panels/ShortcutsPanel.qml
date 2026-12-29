@@ -449,10 +449,11 @@ PanelWindow {
         width: Math.min(760, sp.width - 40)
         height: Math.min(sp.height - 80, 640)
         anchors.centerIn: parent
-        radius: Theme.radiusLg
-        color: Theme.c.bg
-        border.color: Theme.c.border
+        radius: Theme.panelRadius(Theme.radiusLg)
+        color: Theme.panelBg
+        border.color: Theme.panelBorder
         border.width: 1
+        GlassRim { shadow: true }
         MouseArea { anchors.fill: parent }
         Accessible.role: Accessible.Dialog
         Accessible.name: "Keyboard shortcuts"

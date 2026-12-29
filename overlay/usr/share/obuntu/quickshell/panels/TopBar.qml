@@ -41,7 +41,9 @@ PanelWindow {
     readonly property bool shown: !autohide || hovering || kbActive || (bar.panel && bar.panel.section !== "")
     implicitHeight: shown ? 24 : 2
     exclusiveZone: autohide ? 0 : 24
-    color: shown ? bar.theme.bg : "transparent"
+    color: shown ? Theme.barBg : "transparent"
+    surfaceFormat.opaque: false        // a bar that starts solid could otherwise never turn to glass
+    Rectangle { visible: Theme.isGlass && bar.shown; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.glassLight(0.4) }
     visible: bar.cfg.visible !== false
     MouseArea {
         id: edgeHover

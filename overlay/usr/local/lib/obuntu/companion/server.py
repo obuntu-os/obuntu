@@ -68,8 +68,8 @@ PQ_NEEDED = ("This computer only accepts quantum-safe passwords. Update the Obun
 SSE_PING_INTERVAL = 25.0
 # Password and permission cards wake the stream at once (EventHub.wake). These two only cover what cannot: an AI approval
 # card (a file) and the alert list. They run all day while a phone is connected, so they must stay rare and cheap.
-SSE_POLL_INTERVAL = 0.5
-SSE_NOTIFY_INTERVAL = 5.0
+SSE_POLL_INTERVAL = 1.5
+SSE_NOTIFY_INTERVAL = 15.0
 
 
 def format_sse(event: str, data: dict[str, Any], event_id: int | None = None) -> bytes:
@@ -1122,7 +1122,7 @@ def read_status() -> dict[str, Any]:
         return {}
 
 
-def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.Event | None = None) -> int:
+def serve(allow_loopback: bool = False, interval: float = 30.0, stop: threading.Event | None = None) -> int:
     stop = stop or threading.Event()
     app = App(allow_loopback=allow_loopback)
     cd = core.config_dir()
@@ -1134,7 +1134,7 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
     bus_srv: BusServer | None = None
     try:
         bus_srv = BusServer(bus_socket_path(), app.bus)
-        threading.Thread(target=bus_srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True).start()
+        threading.Thread(target=bus_srv.serve_forever, kwargs={"poll_interval": 2.0}, daemon=True).start()
     except OSError as e:
         print(f"companion: permission bus unavailable ({e.strerror})", file=sys.stderr, flush=True)
     try:
@@ -1177,7 +1177,7 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                             print(f"companion: cannot listen on {name}:{cfg['port']} ({e.strerror})", file=sys.stderr, flush=True)
                             failed = True
                             continue
-                        th = threading.Thread(target=lis.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+                        th = threading.Thread(target=lis.serve_forever, kwargs={"poll_interval": 2.0}, daemon=True)
                         th.start()
                         listeners[(name, addr)] = (lis, th)
                         host = ts[0] if use_ts else (f"[{addr}]" if ":" in addr else addr)
@@ -1185,7 +1185,7 @@ def serve(allow_loopback: bool = False, interval: float = 15.0, stop: threading.
                         if cfg["port"] < 65535:                                   # the certificate setup page: same address, port + 1, GET only
                             try:
                                 sl = Listener(addr, cfg["port"] + 1, setup_app, None)    # type: ignore[arg-type]
-                                sth = threading.Thread(target=sl.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+                                sth = threading.Thread(target=sl.serve_forever, kwargs={"poll_interval": 2.0}, daemon=True)
                                 sth.start()
                                 listeners[(name + "/setup", addr)] = (sl, sth)
                                 setup.append({"iface": name, "url": f"http://{f'[{addr}]' if ':' in addr else addr}:{cfg['port'] + 1}/setup"})
