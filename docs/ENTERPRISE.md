@@ -365,7 +365,7 @@ signed policy generates; a hand-edited sudoers drop-in or polkit rule is reporte
 by your organisation": **What I can do here** in the Organisation card lists each capability as Allowed or Blocked with the
 reason (which group, or which rule), and the AI Hub greys out what the organisation limits.
 
-Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for roles, a polkit-based approval prompt on the phone.
+Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for roles. (Phone polkit approval prompts, including optional 24-hour pairing cooling-off and WebAuthn user verification, are now shipped in `obuntu-phone`.)
 
 **What was adopted from other projects.** [omarchy-enterprise](https://github.com/piermark/omarchy-enterprise) (MIT; its README
 and docs were read, no code was copied): sign-in to SSH and remote desktop limited to chosen directory groups; privileged
