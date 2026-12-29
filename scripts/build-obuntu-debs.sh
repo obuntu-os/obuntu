@@ -413,7 +413,12 @@ set -e
 if [ "$1" = "configure" ]; then
   # Clean up old multi-user.target symlink that caused an ordering cycle with power-profiles-daemon
   rm -f /etc/systemd/system/multi-user.target.wants/obuntu-cooling.service
-""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  # Without a network disk, open-iscsi only holds up the sign-in screen (obuntu-iscsi.path brings it back when needed)
+  if [ -z "$(ls -A /var/lib/iscsi/nodes 2>/dev/null)" ] && [ -z "$(ls -A /sys/class/iscsi_session 2>/dev/null)" ]; then
+    systemctl disable open-iscsi.service >/dev/null 2>&1 || true
+  fi
+""" + enable_units_sh("obuntu-hardware-tune.service", "obuntu-monitor.timer", "obuntu-cooling.service", "obuntu-fail2ban-ssh.path", "obuntu-iscsi.path") + """  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl start obuntu-iscsi.path 2>/dev/null || true
     # Power mode and fan mode are separate (power-profiles-daemon.service.d/10-obuntu-separate-fans.conf): once, when that is new
     if systemctl is-active --quiet power-profiles-daemon.service && [ "$(tr '\\0' ' ' < "/proc/$(systemctl show -p MainPID --value power-profiles-daemon.service)/cmdline" 2>/dev/null)" = "/usr/libexec/power-profiles-daemon " ]; then
       systemctl daemon-reload 2>/dev/null || true

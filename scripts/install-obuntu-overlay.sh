@@ -493,11 +493,11 @@ echo "[obuntu 7/7] Enabling workstation, low-memory ZRAM/OOMD & security service
 if command -v systemctl >/dev/null 2>&1; then
   [[ -d /run/systemd/system ]] && { systemctl daemon-reload 2>/dev/null || true; }
   disable_units gdm3 gdm lightdm sddm systemd-networkd-wait-online \
-    multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
+    open-iscsi.service multipathd apport whoopsie motd-news.timer cloud-init cloud-config cloud-final
   # Obuntu has no networkd hooks to run.
   [[ "${EDITION}" == server ]] && disable_units networkd-dispatcher
   enable_units NetworkManager greetd ufw apparmor auditd fail2ban systemd-oomd \
-    thermald bolt fstrim.timer obuntu-hardware-tune.service obuntu-cooling.service \
+    thermald bolt fstrim.timer obuntu-iscsi.path obuntu-hardware-tune.service obuntu-cooling.service \
     obuntu-instant-update.timer obuntu-diagnostics.timer obuntu-monitor.timer obuntu-fail2ban-ssh.path
 fi
 
