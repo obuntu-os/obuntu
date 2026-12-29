@@ -2,7 +2,8 @@
 # Obuntu Smart Laptop Lid & External Dock Handler (Hyprland switch:on/off:Lid Switch)
 # - Docked (external monitor connected): disables internal eDP panel cleanly without sleeping.
 # - Keep-Awake active on AC (e.g. T3 Code / phone control): locks screen (CE+) & turns off eDP panel without sleeping!
-# - Otherwise (undocked & no Keep-Awake): locks screen (CE+) and suspends cleanly.
+# - Otherwise (undocked & no Keep-Awake): locks screen (CE+) and suspends cleanly. If a program forbids sleep, the
+#   paired phone is asked to keep going or sleep; no answer in 5 minutes means sleep.
 set -euo pipefail
 
 action="${1:-status}"
@@ -26,7 +27,8 @@ case "$action" in
       fi
     else
       loginctl lock-session >/dev/null 2>&1 || true
-      systemctl suspend >/dev/null 2>&1 || true
+      # A program may forbid sleep (T3 Code does while agents work): ask on the phone, and sleep anyway after 5 minutes
+      systemctl suspend >/dev/null 2>&1 || setsid -f python3 /usr/local/lib/obuntu/power/lidwait.py >/dev/null 2>&1 || true
     fi
     ;;
   open)
