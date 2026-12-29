@@ -19,10 +19,12 @@ backed up in a receipt, restorable with `obuntu-policy rollback`):
                                                          Secure Boot/firmware, virtual machines: per role
     /etc/ssh/sshd_config.d/50-obuntu-permissions.conf   AllowGroups for SSH sign-in (+ local admins, no lock-out)
     /etc/pam.d/obuntu-rdp-access                    PAM fragment for remote-desktop servers (substack)
-    /etc/udev/rules.d/72-obuntu-permissions.rules   camera / microphone, only when NO role may use them
+    /etc/udev/rules.d/72-obuntu-permissions.rules   camera / microphone kernel access rules (strips uaccess, invokes media-acl)
+    /etc/systemd/system/obuntu-media-acl.service    oneshot helper applying per-role POSIX ACLs to camera/microphone nodes
+    /etc/systemd/system/obuntu-media-acl.path       watches /run/systemd/seats for login, logout, and VT switches
     /etc/obuntu/managed/permissions.json            the effective table, read by Obuntu tools and the Organisation card
-Camera, microphone, screen sharing, AI and the phone companion per role are enforced by Obuntu's own tools
-reading permissions.json (see narrow_ai / allowed); the kernel cannot tell two users' roles apart for them.
+Screen sharing, AI and the phone companion per role are enforced by Obuntu's own tools reading permissions.json
+(see narrow_ai / allowed); camera and microphone per role are enforced at the Linux kernel via udev + POSIX ACLs.
 
 This module only plans: it never touches the system itself (see enforcers.Engine).
 """
@@ -50,8 +52,14 @@ POLKIT = "/etc/polkit-1/rules.d/49-obuntu-permissions.rules"
 SSHD = "/etc/ssh/sshd_config.d/50-obuntu-permissions.conf"
 RDP_PAM = "/etc/pam.d/obuntu-rdp-access"
 UDEV = "/etc/udev/rules.d/72-obuntu-permissions.rules"
+MEDIA_SERVICE = "/etc/systemd/system/obuntu-media-acl.service"
+MEDIA_PATH = "/etc/systemd/system/obuntu-media-acl.path"
 EFFECTIVE = "/etc/obuntu/managed/permissions.json"
-FILES = (SUDOERS, POLKIT, SSHD, RDP_PAM, UDEV, EFFECTIVE)
+FILES = (SUDOERS, POLKIT, SSHD, RDP_PAM, UDEV, MEDIA_SERVICE, MEDIA_PATH, EFFECTIVE)
+
+MEDIA_CAPS = ("camera", "microphone")
+VIDEO_DEV_RE = re.compile(r"^video[0-9]+$")
+MIC_DEV_RE = re.compile(r"^pcmC[0-9]+D[0-9]+c$")
 
 GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,62}$")      # nothing sudoers, sshd or polkit could misread
 USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.@-]{0,63}$")
@@ -104,14 +112,18 @@ CAPS = {
         why="Enrolling Secure Boot keys needs administrator (sudo) rights as well."),
     "virtual_machines": _caps("Manage virtual machines", auth="self", allow=(True, True, False), polkit=(
         "org.libvirt.unix.manage",)),
-    "camera": _caps("Use the camera", how="obuntu", allow=(True, True, True)),
-    "microphone": _caps("Use the microphone", how="obuntu", allow=(True, True, True)),
+    "camera": _caps("Use the camera", how="kernel", allow=(True, True, True)),
+    "microphone": _caps("Use the microphone", how="kernel", allow=(True, True, True)),
     "screen_sharing": _caps("Share your screen", how="obuntu", allow=(True, True, True)),
     "phone_companion": _caps("Use the phone companion", how="obuntu", allow=(True, True, True)),
     "ai_cloud": _caps("Use cloud AI", how="obuntu", allow=(True, True, True)),
     "ai_computer_use": _caps("Let AI use the computer", how="obuntu", allow=(True, False, True)),
 }
-HOW_TEXT = {"polkit": "enforced by polkit", "obuntu": "enforced by Obuntu's own tools"}
+HOW_TEXT = {
+    "polkit": "enforced by polkit",
+    "kernel": "enforced by the Linux kernel (udev + per-user POSIX ACLs)",
+    "obuntu": "enforced by Obuntu's own tools",
+}
 
 # helpdesk "approved actions": exact sudo commands (no wildcards, so no argument can be smuggled in)
 HELPDESK_ACTIONS = {
@@ -361,13 +373,237 @@ def gen_rdp_pam(model: dict, header: str) -> str | None:
             + body + "account requisite pam_deny.so\n")
 
 
+def media_mode(model: dict, cap: str) -> str:
+    """'all' (stock uaccess), 'none' (blocked for every role), or 'per_role' (kernel POSIX ACLs per active seat user)."""
+    vals = [bool(model["roles"][r][cap]) for r in ROLES]
+    if all(vals):
+        return "all"
+    if not any(vals):
+        return "none"
+    return "per_role"
+
+
 def gen_udev(model: dict, header: str) -> str | None:
     lines = []
-    if not any(model["roles"][r]["camera"] for r in ROLES):
-        lines.append('SUBSYSTEM=="video4linux", ENV{ID_V4L_CAPABILITIES}=="*:capture:*", TAG-="uaccess", GROUP="root", MODE="0600"')
-    if not any(model["roles"][r]["microphone"] for r in ROLES):
-        lines.append('SUBSYSTEM=="sound", KERNEL=="pcmC[0-9]*D[0-9]*c", TAG-="uaccess", GROUP="root", MODE="0600"')
+    cam = media_mode(model, "camera")
+    mic = media_mode(model, "microphone")
+    if cam != "all":
+        lines.append(
+            'SUBSYSTEM=="video4linux", ENV{ID_V4L_CAPABILITIES}=="*:capture:*", '
+            'TAG-="uaccess", GROUP="root", MODE="0600", '
+            'RUN+="/usr/local/bin/obuntu-policy media-acl --device $devnode --kind camera"'
+        )
+    if mic != "all":
+        lines.append(
+            'SUBSYSTEM=="sound", KERNEL=="pcmC[0-9]*D[0-9]*c", '
+            'TAG-="uaccess", GROUP="root", MODE="0600", '
+            'RUN+="/usr/local/bin/obuntu-policy media-acl --device $devnode --kind microphone"'
+        )
     return (header + "".join(l + "\n" for l in lines)) if lines else None
+
+
+def gen_media_units(model: dict, header: str) -> tuple[str | None, str | None]:
+    """Systemd service + path watcher for per-role camera/microphone kernel ACLs on login/logout/VT switch."""
+    if media_mode(model, "camera") != "per_role" and media_mode(model, "microphone") != "per_role":
+        return None, None
+    svc = (
+        header
+        + "[Unit]\n"
+        + "Description=Apply Obuntu per-role kernel ACLs to camera and microphone devices\n"
+        + f"ConditionPathExists={UDEV}\n\n"
+        + "[Service]\n"
+        + "Type=oneshot\n"
+        + "ExecStart=/usr/local/bin/obuntu-policy media-acl\n"
+        + "NoNewPrivileges=yes\n"
+        + "PrivateNetwork=yes\n"
+        + "PrivateTmp=yes\n"
+        + "ProtectHome=read-only\n"
+        + "CapabilityBoundingSet=CAP_FOWNER CAP_DAC_OVERRIDE\n"
+    )
+    pth = (
+        header
+        + "[Unit]\n"
+        + "Description=Watch logind seat changes for Obuntu per-role camera/microphone ACLs\n"
+        + f"ConditionPathExists={UDEV}\n\n"
+        + "[Path]\n"
+        + "PathChanged=/run/systemd/seats\n"
+        + "Unit=obuntu-media-acl.service\n\n"
+        + "[Install]\n"
+        + "WantedBy=multi-user.target\n"
+    )
+    return svc, pth
+
+
+def active_seat_users(
+    seats_dir: pathlib.Path = pathlib.Path("/run/systemd/seats"),
+    uid_to_name=None,
+) -> list[tuple[int, str]]:
+    """Return sorted [(uid, username), ...] for active local seat users (uid >= 1000). Never grants to SSH sessions."""
+    import pwd
+
+    if uid_to_name is None:
+        def uid_to_name(uid: int) -> str | None:
+            try:
+                return pwd.getpwuid(uid).pw_name
+            except KeyError:
+                return None
+
+    if not seats_dir.is_dir():
+        return []
+    uids: set[int] = set()
+    for seat in sorted(seats_dir.glob("seat*")):
+        if not seat.is_file():
+            continue
+        try:
+            text = seat.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if not line.startswith("ACTIVE_UID="):
+                continue
+            raw = line.split("=", 1)[1].strip()
+            if raw.isdigit():
+                uid = int(raw)
+                if uid >= 1000:
+                    uids.add(uid)
+    out: list[tuple[int, str]] = []
+    for uid in sorted(uids):
+        name = uid_to_name(uid)
+        if name:
+            out.append((uid, name))
+    return out
+
+
+def _validate_media_device(device: str, kind: str, dev_root: pathlib.Path) -> pathlib.Path | None:
+    """Reject symlinks, traversal, or paths outside /dev/video[0-9]+ or /dev/snd/pcmC*D*c."""
+    if not device or kind not in MEDIA_CAPS:
+        return None
+    p = pathlib.Path(device)
+    if p.is_symlink():
+        return None
+    try:
+        rel = p.resolve(strict=False).relative_to(dev_root.resolve(strict=False))
+    except ValueError:
+        return None
+    parts = rel.parts
+    if kind == "camera":
+        if len(parts) != 1 or not VIDEO_DEV_RE.match(parts[0]):
+            return None
+    else:
+        if len(parts) != 2 or parts[0] != "snd" or not MIC_DEV_RE.match(parts[1]):
+            return None
+    return p if p.exists() else None
+
+
+def _is_v4l_capture_node(dev: pathlib.Path, udev_data_dir: pathlib.Path) -> bool:
+    """Check udev metadata for :capture: capability when available; default True in test roots without udev data."""
+    if not udev_data_dir.is_dir():
+        return True
+    try:
+        st = dev.stat()
+    except OSError:
+        return False
+    major, minor = os.major(st.st_rdev), os.minor(st.st_rdev)
+    if major == 0:
+        return True
+    meta = udev_data_dir / f"c{major}:{minor}"
+    if not meta.is_file():
+        return True
+    try:
+        for line in meta.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("E:ID_V4L_CAPABILITIES="):
+                return ":capture:" in line
+    except OSError:
+        return True
+    return True
+
+
+def discover_media_devices(
+    dev_root: pathlib.Path = pathlib.Path("/dev"),
+    udev_data_dir: pathlib.Path = pathlib.Path("/run/udev/data"),
+) -> dict[str, list[pathlib.Path]]:
+    cams: list[pathlib.Path] = []
+    if dev_root.is_dir():
+        for p in sorted(dev_root.iterdir()):
+            if VIDEO_DEV_RE.match(p.name) and not p.is_symlink() and _is_v4l_capture_node(p, udev_data_dir):
+                cams.append(p)
+    mics: list[pathlib.Path] = []
+    snd = dev_root / "snd"
+    if snd.is_dir():
+        for p in sorted(snd.iterdir()):
+            if MIC_DEV_RE.match(p.name) and not p.is_symlink():
+                mics.append(p)
+    return {"camera": cams, "microphone": mics}
+
+
+def sync_media_acls(
+    paths: op.Paths | None = None,
+    device: str | None = None,
+    kind: str | None = None,
+    seats_dir: pathlib.Path = pathlib.Path("/run/systemd/seats"),
+    dev_root: pathlib.Path = pathlib.Path("/dev"),
+    udev_data_dir: pathlib.Path = pathlib.Path("/run/udev/data"),
+    runner=None,
+    uid_to_name=None,
+    groups_for=None,
+    setfacl_path: str | None = None,
+) -> dict:
+    """Apply kernel POSIX ACLs on camera/microphone device nodes for active local seat users by role."""
+    doc = load_effective(paths)
+    if not doc:
+        return {"managed": False, "updated": [], "errors": []}
+    model = doc["model"]
+    setfacl = setfacl_path if setfacl_path is not None else (shutil.which("setfacl") or "/usr/bin/setfacl")
+    if runner is None:
+        def runner(argv):
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+                return r.returncode, (r.stdout + r.stderr).strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return 127, str(e)
+
+    if kind and kind not in MEDIA_CAPS:
+        return {"managed": True, "updated": [], "errors": [f"unknown media kind: {kind}"]}
+    kinds = (kind,) if kind else MEDIA_CAPS
+    seats = active_seat_users(seats_dir=seats_dir, uid_to_name=uid_to_name)
+    discovered = None if device else discover_media_devices(dev_root=dev_root, udev_data_dir=udev_data_dir)
+    updated: list[dict] = []
+    errors: list[str] = []
+
+    for cap in kinds:
+        mode = media_mode(model, cap)
+        if mode == "all":
+            continue
+        if device:
+            dev_path = _validate_media_device(device, cap, dev_root)
+            if dev_path is None:
+                errors.append(f"refused media device path for {cap}: {device}")
+                continue
+            targets = [dev_path]
+        else:
+            targets = discovered[cap]
+
+        allowed_uids: list[int] = []
+        if mode == "per_role":
+            for uid, uname in seats:
+                grps = groups_for(uname) if groups_for is not None else None
+                if effective_for(model, uname, grps)["caps"][cap]["allowed"]:
+                    allowed_uids.append(uid)
+
+        for target in targets:
+            rc_b, out_b = runner([setfacl, "-b", str(target)])
+            if rc_b != 0:
+                errors.append(f"setfacl -b {target}: {out_b}")
+                continue
+            if allowed_uids:
+                spec = ",".join(f"u:{uid}:rw" for uid in allowed_uids)
+                rc_m, out_m = runner([setfacl, "-m", spec, str(target)])
+                if rc_m != 0:
+                    errors.append(f"setfacl -m {spec} {target}: {out_m}")
+                    continue
+            updated.append({"path": str(target), "kind": cap, "mode": mode, "allowed_uids": list(allowed_uids)})
+
+    return {"managed": True, "updated": updated, "errors": errors}
 
 
 def effective_doc(model: dict, ctx_org: str, serial: int) -> str:
@@ -398,7 +634,23 @@ def plan(settings: dict, ctx):
     sec = settings.get("permissions")
     notes: list[str] = []
     if not sec:
-        return [_rm(p, "permissions no longer managed") for p in FILES], notes
+        acts = [_rm(p, "permissions no longer managed") for p in FILES]
+        if ctx.real(MEDIA_PATH).exists():
+            acts += [
+                Action("run", argv=["systemctl", "disable", "--now", "obuntu-media-acl.path"],
+                       why="stop media ACL seat watcher", dest=MEDIA_PATH),
+                Action("run", argv=["systemctl", "daemon-reload"],
+                       why="reload systemd units", dest=MEDIA_PATH),
+            ]
+        if ctx.real(UDEV).exists():
+            acts += [
+                Action("run", argv=["udevadm", "control", "--reload"],
+                       why="reload udev rules", dest=UDEV),
+                Action("run", argv=["udevadm", "trigger", "--subsystem-match=video4linux",
+                                    "--subsystem-match=sound", "--action=change"],
+                       why="restore stock uaccess on camera/microphone devices", dest=UDEV),
+            ]
+        return acts, notes
     errs = validate(sec)
     if errs:
         return [], ["permissions NOT applied: " + "; ".join(errs[:4])]
@@ -435,16 +687,44 @@ def plan(settings: dict, ctx):
         notes.append("remote desktop: obuntu-rdp-access is a PAM fragment; add `account substack obuntu-rdp-access` "
                      "to your remote-desktop server's PAM service (Obuntu does not ship one)")
 
+    acts.append(_w(EFFECTIVE, effective_doc(model, ctx.org, ctx.serial), "read by Obuntu tools and the Organisation card"))
+
     ud = gen_udev(model, hdr)
-    acts.append(_w(UDEV, ud, "camera/microphone refused to every role") if ud else _rm(UDEV))
+    ud_why = "camera/microphone per-role kernel access rules" if any(
+        media_mode(model, c) == "per_role" for c in MEDIA_CAPS
+    ) else "camera/microphone refused to every role"
+    acts.append(_w(UDEV, ud, ud_why) if ud else _rm(UDEV))
     if ud or ctx.real(UDEV).exists():
-        acts.append(Action("run", argv=["udevadm", "control", "--reload"], why="load udev rules", dest=UDEV))
+        acts += [
+            Action("run", argv=["udevadm", "control", "--reload"], why="load udev rules", dest=UDEV),
+            Action("run", argv=["udevadm", "trigger", "--subsystem-match=video4linux",
+                                "--subsystem-match=sound", "--action=change"],
+                   why="re-apply camera/microphone device rules", dest=UDEV),
+        ]
+    if ud:
+        acts.append(Action("run", argv=["obuntu-policy", "media-acl"],
+                           why="sync per-role camera/microphone kernel ACLs", dest=EFFECTIVE))
+
+    svc, pth = gen_media_units(model, hdr)
+    acts.append(_w(MEDIA_SERVICE, svc, "per-role camera/microphone kernel ACL helper") if svc else _rm(MEDIA_SERVICE))
+    acts.append(_w(MEDIA_PATH, pth, "watch logind seat changes for per-role camera/microphone ACLs") if pth else _rm(MEDIA_PATH))
+    if pth:
+        acts += [
+            Action("run", argv=["systemctl", "daemon-reload"], why="load media ACL seat watcher units", dest=MEDIA_PATH),
+            Action("run", argv=["systemctl", "enable", "--now", "obuntu-media-acl.path"],
+                   why="enable seat watcher for per-role camera/microphone ACLs", dest=MEDIA_PATH),
+        ]
+    elif ctx.real(MEDIA_PATH).exists():
+        acts += [
+            Action("run", argv=["systemctl", "disable", "--now", "obuntu-media-acl.path"],
+                   why="stop media ACL seat watcher", dest=MEDIA_PATH),
+            Action("run", argv=["systemctl", "daemon-reload"], why="reload systemd units", dest=MEDIA_PATH),
+        ]
+
     for r in ROLES:
         if any(CAPS[c]["how"] == "obuntu" and model["roles"][r][c] != CAPS[c]["default"][r] for c in CAPS):
-            notes.append("camera, microphone, screen sharing, AI and phone companion limits for a role are enforced by "
-                         "Obuntu's own tools: another program can still open the camera unless it is refused to every role")
+            notes.append("screen sharing, AI and phone companion limits for a role are enforced by Obuntu's own tools")
             break
-    acts.append(_w(EFFECTIVE, effective_doc(model, ctx.org, ctx.serial), "read by Obuntu tools and the Organisation card"))
     return acts, notes
 
 

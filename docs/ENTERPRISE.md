@@ -343,11 +343,10 @@ per role. What each one becomes on the computer:
 | apps, updates, network, vpn, printers, usb_storage, secure_boot, virtual_machines | `/etc/polkit-1/rules.d/49-obuntu-permissions.rules`: the action is refused (`NO`), or needs the person's **own** password instead of an administrator's, depending on role | polkit |
 | SSH sign-in groups | `/etc/ssh/sshd_config.d/50-obuntu-permissions.conf` (`AllowGroups`), `sshd -t` first | sshd |
 | Remote-desktop sign-in groups | `/etc/pam.d/obuntu-rdp-access` (a PAM `substack` for your remote-desktop server; Obuntu ships none, so you add one line to its PAM service) | PAM, once wired |
-| camera, microphone | refused to **every** role: a udev rule removes the session ACL; for one role only: Obuntu's own tools (below) | kernel only if refused to all |
+| camera, microphone | `/etc/udev/rules.d/72-obuntu-permissions.rules` strips `uaccess` (`root:root 0600`) whenever any role is refused; `obuntu-media-acl.path` watches `/run/systemd/seats` and `obuntu-policy media-acl` sets per-active-seat-user POSIX ACLs (`setfacl`) on `/dev/video*` capture nodes and `/dev/snd/pcmC*D*c` capture nodes | Linux kernel (udev + POSIX ACLs) |
 | screen sharing, AI (cloud / computer use), phone companion | `/etc/obuntu/managed/permissions.json` read by Obuntu's screen-share picker and AI loader; an AI limit for a role can only **narrow** the organisation-wide `[ai]` policy | Obuntu's tools |
 
-The last row is the honest limit: the kernel cannot tell two people's roles apart for the camera, so a program that does not
-go through Obuntu can still open it unless it is refused to all roles.
+Camera and microphone restrictions apply per active local seat user directly in the Linux kernel, so even a program that does not go through Obuntu receives `EACCES` when that user's role is denied (SSH sessions never receive seat media ACLs). Screen sharing, AI, and the phone companion remain enforced by Obuntu's own tools.
 
 **Commands** (`obuntu-enterprise permissions ...`):
 
@@ -365,7 +364,7 @@ signed policy generates; a hand-edited sudoers drop-in or polkit rule is reporte
 by your organisation": **What I can do here** in the Organisation card lists each capability as Allowed or Blocked with the
 reason (which group, or which rule), and the AI Hub greys out what the organisation limits.
 
-Not done yet: per-user camera/microphone at the kernel, Samba GPO rights for roles. (Phone polkit approval prompts, including optional 24-hour pairing cooling-off and WebAuthn user verification, are now shipped in `obuntu-phone`.)
+Not done yet: Samba GPO rights for roles. (Per-user kernel camera/microphone ACL enforcement and phone polkit approval prompts, including optional 24-hour pairing cooling-off and WebAuthn user verification, are now shipped.)
 
 **What was adopted from other projects.** [omarchy-enterprise](https://github.com/piermark/omarchy-enterprise) (MIT; its README
 and docs were read, no code was copied): sign-in to SSH and remote desktop limited to chosen directory groups; privileged

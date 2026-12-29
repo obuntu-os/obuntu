@@ -25,6 +25,8 @@
                                       convert a GPO Registry.pol into an unsigned policy bundle (JSON) to sign
   obuntu-policy admx verify [ADMX [ADML]]
                                       check the templates: XML, references, coverage of the policy schema
+  obuntu-policy media-acl [--device PATH] [--kind camera|microphone] [--json]
+                                      sync per-role kernel POSIX ACLs on camera/microphone device nodes
   obuntu-policy self-test             run the offline tests
 
 Changing anything needs root (pkexec). Every change is backed up in
@@ -325,6 +327,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", help="admx: output directory (export) or file (import-pol)")
     ap.add_argument("--serial", type=int, default=1, help="admx import-pol: bundle serial")
     ap.add_argument("--days", type=int, default=365, help="admx import-pol: days until the bundle expires")
+    ap.add_argument("--device", help="media-acl: single /dev/video* or /dev/snd/pcmC*D*c node")
+    ap.add_argument("--kind", choices=("camera", "microphone"), help="media-acl: restrict sync to camera or microphone")
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args(argv)
     if a.help or a.cmd in ("help",):
@@ -576,6 +580,16 @@ def dispatch(a, paths: op.Paths) -> int:
         return 0
     if a.cmd == "admx":
         return admx_cmd(a)
+    if a.cmd == "media-acl":
+        need_root(a.dry_run)
+        from enterprise import permissions as perm
+        res = perm.sync_media_acls(paths, device=a.device, kind=a.kind)
+        if a.json:
+            print(op.dumps(res), end="")
+        elif res["errors"]:
+            for e in res["errors"]:
+                print(f"obuntu-policy media-acl: {e}", file=sys.stderr)
+        return 0 if not res["errors"] else 5
     if a.cmd == "self-test":
         import unittest
         from enterprise import enterprise_tests
