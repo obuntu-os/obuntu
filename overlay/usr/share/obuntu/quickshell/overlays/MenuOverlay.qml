@@ -1213,7 +1213,7 @@ PanelWindow {
         windows: [overlay]
         onDismissed: overlay.open = false
     }
-    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.35) }
+    Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, Theme.isGlass ? 0.2 : 0.35) }
 
     Rectangle {
         id: card
@@ -1225,10 +1225,11 @@ PanelWindow {
                 : (60 + 1 + Math.min(overlay.height * 0.62, Math.max(40, list.contentHeight)) + 16 + 1 + 34)
         anchors.horizontalCenter: parent.horizontalCenter
         y: overlay.appsGridActive ? Math.max(30, Math.round((overlay.height - height) / 2)) : Math.round(overlay.height * 0.16)
-        radius: 16
-        color: overlay.theme.bg
-        border.color: overlay.aiPrefixActive ? overlay.theme.cyan : overlay.theme.border
+        radius: Theme.panelRadius(16)
+        color: Theme.panelBg
+        border.color: overlay.aiPrefixActive ? overlay.theme.cyan : Theme.panelBorder
         border.width: 1
+        GlassRim { shadow: true }
         Behavior on width { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         Behavior on height { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }
         Behavior on y { NumberAnimation { duration: Theme.fast; easing.type: Theme.easing } }

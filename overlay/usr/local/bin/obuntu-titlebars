@@ -138,8 +138,11 @@ c = {
     "green": "c8f560",
 }
 loaded = set()
+glass = None
 try:
-    for k, v in json.load(open(theme_path)).get("colors", {}).items():
+    theme = json.load(open(theme_path))
+    glass = theme.get("glass")
+    for k, v in theme.get("colors", {}).items():
         v = str(v).lstrip("#")
         if len(v) == 6:
             c[k] = v
@@ -174,6 +177,10 @@ def pick_float_colour(palette):
 
 c["float_btn"] = pick_float_colour(c)
 rgb = lambda k: f"rgb({c[k]})"
+bar_color, bar_blur = rgb("surface"), ""
+if isinstance(glass, dict):     # a theme with glass surfaces: the bar is see-through and blurred like its panels
+    bar_color = f"rgba({c['bg']}{round(float(glass.get('panel_opacity', 0.62)) * 255):02x})"
+    bar_blur = "        bar_blur = true\n"
 drag = ("\n# Alt+drag moves, Alt+right-drag resizes (alt_drag)\n"
         "bindm = ALT, mouse:272, movewindow\nbindm = ALT, mouse:273, resizewindow\n") if s.get("alt_drag") else ""
 if not s["enabled"] or s.get("mode") == "off":
@@ -232,8 +239,8 @@ plugin {{
     hyprbars {{
         enabled = true
         bar_height = {height}
-        bar_color = {rgb('surface')}
-        col.text = {rgb('fg')}
+        bar_color = {bar_color}
+{bar_blur}        col.text = {rgb('fg')}
         bar_text_font = Inter, Symbols Nerd Font Mono
         bar_text_size = {9 if s['size'] == 'small' else 10 if s['size'] == 'normal' else 11}
         bar_title_enabled = {'false' if s['title'] == 'off' else 'true'}

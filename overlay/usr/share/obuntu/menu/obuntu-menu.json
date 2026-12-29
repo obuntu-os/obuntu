@@ -1416,6 +1416,12 @@
           "action": "obuntu-toggle animations"
         },
         {
+          "id": "transparency",
+          "icon": "󰂵",
+          "label": "Glass transparency: on / off",
+          "action": "obuntu-toggle transparency"
+        },
+        {
           "id": "win_pop",
           "icon": "󰐃",
           "label": "Pop out this window (float + pin)",
