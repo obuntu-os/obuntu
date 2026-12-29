@@ -308,20 +308,21 @@ class Authenticator:
 
 
 def admin_phone_ready() -> bool:
-    """Can an admin command (pkexec of any program) go to a phone: phone prompts ready, organisation allows it and a
-    paired phone has both switches on."""
+    """Can an admin command (pkexec of any program) go to a phone: phone prompts ready, organisation allows it and an
+    eligible paired phone has both switches on."""
     try:
         return phone_ready() and core.policy_allows_admin_commands()[0] and any(
-            d.get("allow_polkit") and d.get("allow_admin_commands") for d in core.Devices().list())
+            core.device_polkit_eligible(d)[0] and d.get("allow_admin_commands") for d in core.Devices().list())
     except Exception:
         return False
 
 
 def phone_ready() -> bool:
-    """Cheap: is the phone companion on and does a paired phone take root / permission prompts? (the real gate, with
-    organisation policy and the lock screen, is checked by the phone service for every prompt)"""
+    """Cheap: is the phone companion on and does an eligible paired phone take root / permission prompts? (the real gate,
+    with organisation policy and the lock screen, is checked by the phone service for every prompt)"""
     try:
-        return bool(core.load_config().get("enabled")) and core.policy_allows()[0] and any(d.get("allow_polkit") for d in core.Devices().list())
+        return bool(core.load_config().get("enabled")) and core.policy_allows()[0] and any(
+            core.device_polkit_eligible(d)[0] for d in core.Devices().list())
     except Exception:
         return False
 

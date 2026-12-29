@@ -293,7 +293,7 @@ class GlassThemes(unittest.TestCase):
             self.assertEqual(corners.count("{"), corners.count("}"))
             self.assertRegex((cur / "foot-colors.ini").read_text(), r"(?m)^alpha=0\.\d+$")
             self.assertIn("background-opacity", (cur / "ghostty.conf").read_text())
-            self.assertIn("border-radius=18", (cur / "mako-colors").read_text())
+            self.assertIn("border-radius=20", (cur / "mako-colors").read_text())
             self.assertIn("lock.jpg", (cur / "hyprlock-colors.conf").read_text())
 
     def test_solid_in_power_saver_and_with_reduced_transparency(self):
@@ -315,10 +315,10 @@ class GlassThemes(unittest.TestCase):
 
     def test_values_are_kept_in_range(self):
         clean = self.ts.clean_glass({"panel_opacity": 0.0, "blur_passes": 99, "radius": "x", "edge": True, "exec": "evil"})
-        self.assertEqual(clean["panel_opacity"], 0.5)
+        self.assertEqual(clean["panel_opacity"], 0.4)
         self.assertEqual(clean["blur_passes"], 4)
-        self.assertEqual(clean["radius"], 22)
-        self.assertEqual(clean["edge"], 0.55)
+        self.assertEqual(clean["radius"], 24)
+        self.assertEqual(clean["edge"], 0.8)
         self.assertNotIn("exec", clean)
         self.assertIsNone(self.ts.clean_glass(None))
         self.assertIsNone(self.ts.clean_glass("yes"))
@@ -667,6 +667,55 @@ class RemoveOneNotification(unittest.TestCase):
     def test_only_a_number_is_accepted(self):
         self.assertEqual(self.m.main(["remove", "-a"]), 2)
         self.assertEqual((self.ids(), self.ran), ([7, 6, 5], []))
+
+
+class ThemeKeepsWallpaper(unittest.TestCase):
+    """Themes are colour/surface schemas: switching themes keeps the active desktop background
+    while Appearance > Wallpaper (obuntu-wallpaper) chooses desktop images."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.ts = load("obuntu-theme-set")
+        self.ts.THEMES_DIR = Path(__file__).resolve().parents[4] / "share/obuntu/themes"
+        self.ts.USER_THEMES_DIR = root / "user-themes"
+        self.ts.CURRENT_DIR = root / "current"
+        self.ts.STATE_DIR = root / "state"
+        self.ts.CUR_FILE = self.ts.STATE_DIR / "current-theme"
+        self.ts.PREV_FILE = self.ts.STATE_DIR / "previous-theme"
+        self.ts.LOCK_PICTURE = self.ts.CURRENT_DIR / "lock.jpg"
+        self.ts.GREETER_DIR = root / "no-greeter"
+        self.ts.ap.OB_CFG = root / "obuntu"
+        self.ts.ap.PREFS = self.ts.ap.OB_CFG / "appearance.json"
+        self.ts.ap.CORNERS_CONF = self.ts.ap.OB_CFG / "corners.conf"
+        self.ts.ap.CURRENT_DIR = self.ts.CURRENT_DIR
+        self.ts.ap.STATE_DIR = self.ts.STATE_DIR
+
+    def hp_path(self) -> str:
+        for line in (self.ts.CURRENT_DIR / "hyprpaper.conf").read_text().splitlines():
+            if line.strip().startswith("path ="):
+                return line.split("=", 1)[1].strip()
+        return ""
+
+    def test_switching_themes_keeps_previous_background(self):
+        # First theme apply uses obuntu-obsidian's artwork
+        self.ts.apply_theme("obuntu-obsidian", reload_apps=False)
+        self.assertIn("wallpaper", self.hp_path())
+        # Switching to liquid-glass keeps obuntu-obsidian's background image instead of replacing it
+        self.ts.apply_theme("liquid-glass", reload_apps=False)
+        self.assertEqual(self.hp_path(), str(self.ts.THEMES_DIR / "obuntu-obsidian/wallpaper.jpg"))
+        # Switching to liquid-glass-light keeps the same background image too
+        self.ts.apply_theme("liquid-glass-light", reload_apps=False)
+        self.assertEqual(self.hp_path(), str(self.ts.THEMES_DIR / "obuntu-obsidian/wallpaper.jpg"))
+
+    def test_explicit_reset_switches_to_active_themes_artwork(self):
+        self.ts.apply_theme("obuntu-obsidian", reload_apps=False)
+        self.ts.apply_theme("liquid-glass", reload_apps=False)
+        self.ts.ap.save_prefs(wallpaper=None)
+        self.ts.apply_wallpaper()
+        self.assertTrue(self.hp_path().endswith("/current/wallpaper.jpg"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -125,5 +125,21 @@
     "iv_hex": "a0a1a2a3a4a5a6a7a8a9aaab",
     "password_utf8": "sudo-auth-secret-99!",
     "blob_b64u": "AgRX6Xf2234zw_56zyhC7ZhwCcr1bUWGgvykR7fT12KrNMWrN3C6Vzvf9UFAZWQP-1s0bfqE3sTbTWjl9ZzEccLsPgwTiulcYXCsG9kbGFdXudzrkS_uV_IwPwR_0ktbJ3fAhT8bb67APB8rZ50R1t-nigcU69F36LTS45SXPmx9OjgIsNdAVcyBBulMfZeAP5c9op5MpFdpQBybNA8Wt-4Y9g-BYXyPvdvKBH25w4bmzeylojY8DYG0TEj8p2gax0LCEMn8e7atdsQwbkWaY7FKNSG6efyEQS9iyL8EZNruyErG5XXPYWC29_lOzhxc9W8OuTkkh8euf5zWELE8vi58aQ1ymgPo81LmeEcqgV4k00ninWXNSZvMxaeOaKVkk935JjqOWS9MFgz7vFL1jsxgo70PjQyP5WuN4FOH4nsaG9UveeDw1gTHWj5kWrnR-_reSJUYWnFI_qj5WR0AqDv2C7gPI8zF27mTvmA6ey4c_H3t_i4KgvA81Z732Yxwf1cmoC0zNY1BoXFNTol32waUSZ-t4gaI9kcMNnAF9PG79ubQXy9S-y5T89ieqB5Inay_8P-Zsl_Qhyap3VBjjEVJGjUc4_xQ2TolX89DA-vxy6JKbUYb01YyM-ILUPujS-eQ8ZWhpkD59kNCItVv5uAHYJJiYggB_NDW_9s5dTrGWErpMCgpuWVUb6JJ2g58ey_puJhBXfV_Ki3FOwGxCxZyjb7vuu45E8bQKoFqUG6f1J6dUUuE4bJJkd9GfzySBl8N5YG-pnY3FQFqy6cU5RMu0N8rh1w7s2UEK5ltb19qZ5F3IwgHEqgLjmOPDGftiRWyDWSEg8QVywKvqv22r5qFGkOtAmkby55lWh-IJHeqNKWY7Wv_lsQqvgY1ZiXNgKbXrwkhqYAS49xLERTHod7UQyyNIqJtJk2wf4FrsJRMEI8KwWDO-mrc3v62hmKZpr1jA-1HPL824NH8lYuy3yJQ2DTeM8zfpySnP2H01xIrkiMqqVvg0z-z0GtNuC8DnxFbkZzwxjmaiqOfStfCAK4WUC8ITP-hPGOU7hNwYGiFulEePoL5XPx4Mx09l_vqLTR2yZtguE9RkFkzNkoqvP5A3E2wU-39GsuruhPjfTVbm2vEyPYaeUExA_uyyHtAZSh7hK1YFUP796aAnNj43FHMunjZF78-6qlNEvWxsLb4PGf7-h0cE1P83kulrIXiYBOpsFcheAu1CBPD4KUwD2khLpEJMBpj2xP1t54lFN8Dfyk_VqwoTKcN8pK2ABIKHaEEUsy1LckMNGWDkpaxe7OrvL6EzXxIsYEVdvWCEaHd12GVIbRmBvWqgovWeR60bK7Abj7IVGTQNywJQ4mfwJoEtrXlEgVoSq8c9gxKf6OiL3zbXmAvCk0Q2vB9wn_eViKarRVmhLrcfHSpxk2budl8WT-LtPQ4bJsUqOO_kq5ZCaCHc9A1leaIul17NY-nEXpCNPgo0dxMzuPMOdGsUfYAew_Bw0zKntIpWOHIwkSMQr3CweWJa7mrLDc6e-r5QC6goaKjpKWmp6ipqqudTQO_4dh9CcDJhO166Dd5-8UlSpazr2p25sDDGbZM9WQvLdw"
+  },
+  "screen_view": {
+    "_note": "One screen-viewing session: ML-KEM-768 key pair, ciphertext and shared secret are those of post_quantum_password. Records are u32 length | AES-256-GCM(type byte + payload), nonce = record number (12 bytes, big endian, from 0), AAD = session.",
+    "session": "00112233445566778899aabb",
+    "phone_ec_private_scalar_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "phone_ec_public_b64u": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+    "computer_ec_private_scalar_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "computer_ec_public_b64u": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+    "ecdh_shared_hex": "ccfc261f58193c98ca4ad4a53bbac6f0ee29bc4d48438090446908622ca79af6",
+    "video_key_hex": "52e2a77550e16bd31bef44485e0b15903c5558142c2be460edbdde3c84ee763e",
+    "input_key_hex": "d45f9b4741239b180f7473e073f9c348cd435390db4172c75c9b99f12deaf6f8",
+    "video_records_b64u": [
+      "AAAAI52dE93I3BDO-_8eNWCtDRdsVVcCyClK_rTPlN3j2HG16-uo",
+      "AAAAFs_5iGmiHh1O-0mOhcKpyBviu4yAWOs"
+    ],
+    "input_record_b64u": "AAAALxnocpudL9Mem54KHqZHhwX3-5k3PXEg9jxS3MVCXoh3xt-uZNo27kYhkoQ7wJBI"
   }
 }

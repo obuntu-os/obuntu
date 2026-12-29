@@ -37,11 +37,12 @@ assert_no_high_mem() {
 }
 
 assert_high_mem() {
-  local want_max="$1" f
+  local want_high="$1" want_max="$2" f
   for f in "$HIGH_MEM_APP_CONF" "$HIGH_MEM_CONF"; do
     grep -Fqx '[Slice]' "$f"
+    grep -Fqx "MemoryHigh=${want_high}" "$f"
     grep -Fqx "MemoryMax=${want_max}" "$f"
-    grep -Fqx 'MemorySwapMax=8192M' "$f"
+    grep -Fqx 'MemorySwapMax=16384M' "$f"
   done
 }
 
@@ -107,24 +108,24 @@ assert_no_high_mem
 printf 'MemTotal:       58720256 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 25' "$WATERMARK_CONF"
-assert_high_mem 46080M
+assert_high_mem 53248M 55296M
 
-# 6) 64 GiB workstation: watermark_scale_factor=25 + app.slice & app-graphical.slice MemoryMax/MemorySwapMax
+# 6) 64 GiB workstation: watermark_scale_factor=25 + app.slice & app-graphical.slice MemoryHigh/MemoryMax/MemorySwapMax
 printf 'MemTotal:       67108864 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 25' "$WATERMARK_CONF"
-assert_high_mem 54272M
+assert_high_mem 61440M 63488M
 
-# 7) 128 GiB & 188 GiB workstations: watermark_scale_factor=10 + scaled MemoryMax on both app slices
+# 7) 128 GiB & 188 GiB workstations: watermark_scale_factor=10 + scaled MemoryHigh/MemoryMax on both app slices
 printf 'MemTotal:      134217728 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 10' "$WATERMARK_CONF"
-assert_high_mem 119808M
+assert_high_mem 126976M 129024M
 
 printf 'MemTotal:      197132288 kB\n' > "$MEMINFO"
 run_profile
 grep -Fqx 'vm.watermark_scale_factor = 10' "$WATERMARK_CONF"
-assert_high_mem 181248M
+assert_high_mem 188416M 190464M
 
 # Verify downgrading back to 32 GiB and 16 GiB cleans up both app.slice and app-graphical.slice drop-ins
 printf 'MemTotal:       32000000 kB\n' > "$MEMINFO"
@@ -134,7 +135,7 @@ assert_no_high_mem
 
 printf 'MemTotal:       67108864 kB\n' > "$MEMINFO"
 run_profile
-assert_high_mem 54272M
+assert_high_mem 61440M 63488M
 
 printf 'MemTotal:       16000000 kB\n' > "$MEMINFO"
 run_profile

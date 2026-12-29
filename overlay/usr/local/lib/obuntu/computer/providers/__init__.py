@@ -31,13 +31,14 @@ from .base import (
     default_policy,
     normalize_usage,
 )
+from .escalating import EscalatingProvider
 from .gemini import GeminiComputerUse
 from .local_vlm import LocalVisionPilot
 from .openai import CodexSubscription, OpenAIComputerUse
 from .text_planner import TextOnlyPlanner
 
 __all__ = [
-    "ActionOutcome", "Geometry", "Observation", "PilotAction", "PilotProvider", "PrivacyBlocked",
+    "ActionOutcome", "EscalatingProvider", "Geometry", "Observation", "PilotAction", "PilotProvider", "PrivacyBlocked",
     "ProviderError", "ProviderUnavailable", "Session", "StepResult", "BACKENDS", "make", "choose",
     "list_backends", "for_route", "normalize_usage",
 ]

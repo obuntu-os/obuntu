@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12 and newer show their own start screen: dark like the app, not a white flash -->
+    <style name="Theme.ObuntuCompanion" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#0B0B0C</item>
+        <item name="android:navigationBarColor">#0B0B0C</item>
+        <item name="android:windowBackground">#0B0B0C</item>
+        <item name="android:windowSplashScreenBackground">#0B0B0C</item>
+    </style>
+</resources>

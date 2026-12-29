@@ -159,6 +159,7 @@ def classify(rel: str) -> str | None:
 
     # --- obuntu-security ---
     sec_exact = {
+        "usr/share/pam-configs/obuntu-u2f",
         "etc/apparmor.d/obuntu.mpv",
         "etc/apparmor.d/obuntu.ffmpeg",
         "etc/apparmor.d/obuntu.tesseract",
@@ -522,7 +523,7 @@ exit 0
     },
     "obuntu-phone": {
         "depends": f"obuntu-core (= {version}), python3, python3-cryptography",
-        "recommends": "qrencode, python3-gi",
+        "recommends": "qrencode, python3-gi, wf-recorder, wtype",
         "breaks": f"obuntu-ai (<< {version})",
         "replaces": f"obuntu-ai (<< {version})",
         "description": "Obuntu optional phone companion & remote approval agent (opt-in)\n"

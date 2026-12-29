@@ -30,6 +30,7 @@ from typing import Any, Callable
 from . import click_ground as CG
 from . import cloud_guard
 from . import episodic_memory
+from . import frame_diff
 from . import verifier
 from . import PAUSE_FLAG_PATH, RUNTIME_DIR, Rect, ScreenState, UIElement, control, get_runtime_dir
 from .browser_cdp import activate_tab
@@ -54,6 +55,7 @@ from .perception import (
 )
 from .providers import (
     ActionOutcome,
+    EscalatingProvider,
     Geometry,
     Observation,
     PilotAction,
@@ -67,6 +69,8 @@ from .providers import (
     make,
     normalize_usage,
 )
+from .providers import escalating as _escalating
+from .providers.local_vlm import LocalVisionPilot
 from .recipes import run_recipe
 import lockstate
 from .safety import classify_action_safety, detect_handoff, log_computer_audit
@@ -320,7 +324,7 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
             return None, str(e)
         if isinstance(be, TextOnlyPlanner):
             return None, note
-        return be, note
+        return _maybe_wrap_cpu_first(be, policy), note
     if backend == "legacy":
         return None, ""
     if backend == "text":
@@ -335,7 +339,18 @@ def resolve_backend(backend: str | None, provider: str | None, model: str | None
         if "screenshot" in why.lower():
             return TextOnlyPlanner(route_provider=be.route_provider or provider or None), f"{be.label}: {why}"
         raise ProviderUnavailable(why)
-    return be, ""
+    return _maybe_wrap_cpu_first(be, policy), ""
+
+
+def _maybe_wrap_cpu_first(be: PilotProvider, policy: dict[str, Any]) -> PilotProvider:
+    """When opt-in CPU-first escalation is enabled, place a verified loopback CPU planner in front of LocalVisionPilot."""
+    if not _escalating.enabled(policy) or not isinstance(be, LocalVisionPilot):
+        return be
+    pid, cpu_model = _escalating.cpu_spec(policy)
+    fast = _escalating.build_local_cpu_planner(pid, cpu_model, policy=policy)
+    if fast is None:
+        return be
+    return EscalatingProvider(fast, be)
 
 
 def _cloud_bound(be: PilotProvider) -> bool:
@@ -376,12 +391,13 @@ def backend_info(be: PilotProvider) -> dict[str, Any]:
 # Observation
 # ---------------------------------------------------------------------------
 
-def _encode_for_backend(path: str, be: PilotProvider) -> tuple[str, int, int, str]:
+def _encode_for_backend(path: str, be: PilotProvider, *, max_edge: int | None = None) -> tuple[str, int, int, str]:
     from PIL import Image  # type: ignore
     with Image.open(path) as raw:
         im = raw.convert("RGB")
         tok = getattr(be, "max_visual_tokens", 0)
-        w, h = Geometry.fit(im.width, im.height, be.max_image_edge, tok)
+        edge = int(max_edge) if max_edge else be.max_image_edge
+        w, h = Geometry.fit(im.width, im.height, edge, tok)
         if (w, h) != im.size:
             im = im.resize((w, h), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
@@ -714,6 +730,7 @@ def run_native_task(
     empty_turns = 0
     extensions = 0
     hold = None if background else HoldFocus()
+    frame_tracker = frame_diff.FrameTracker() if frame_diff.enabled(policy) else None
     mem_on = not dry_run and episodic_memory.enabled(policy)
     mem_blocked = False
     memory_hint = ""
@@ -905,9 +922,13 @@ def run_native_task(
                 want_img = not background and _wants_image(be, policy, state, need_look=look_next, sticky=image_mode)
                 if guard_apps and be.sends_screenshots_off_device():
                     want_img = False   # hard block: never captured, never encoded, never sent
+                    if frame_tracker is not None:
+                        frame_tracker.clear()
                 if want_img and text_only_first and step <= 1 and not look_next and not be.needs_screenshot and not image_mode:
                     want_img = False   # S1 is sure the accessibility tree is enough; a failure still brings the picture
+                need_full_look = look_next
                 look_next = False
+                diff_note = ""
                 if want_img and (observe_override is None or capture is not None):
                     image_mode = image_mode or not be.needs_screenshot
                     hud.hide_for_capture(True)
@@ -918,7 +939,12 @@ def run_native_task(
                     if shot_path:
                         _blackout_sensitive_rects(shot_path, region, state.elements)
                         try:
-                            b64, iw, ih, mime = _encode_for_backend(shot_path, be)
+                            fdiff = frame_tracker.compare(shot_path) if frame_tracker is not None else None
+                            diff_note = fdiff.note() if fdiff is not None else ""
+                            max_edge = frame_diff.choose_max_edge(
+                                be, state, look_next=need_full_look, diff=fdiff, policy=policy,
+                            )
+                            b64, iw, ih, mime = _encode_for_backend(shot_path, be, max_edge=max_edge)
                             obs.screenshot_b64, obs.screenshot_mime = b64, mime
                             if not be.sends_screenshots_off_device():
                                 obs.screenshot_path = shot_path
@@ -926,11 +952,16 @@ def run_native_task(
                         except Exception:
                             pass
                         task.thumbnail(shot_path, region, state.elements)
-                task.frame(step, shot_path, obs.a11y_text)
                 cur_dhash = state.dhash or (compute_dhash(shot_path) if shot_path else "")
                 sig = screen_signature(obs.a11y_text, cur_dhash)
                 obs.screen_unchanged = bool(prev_screen) and sig == prev_screen
                 prev_screen = sig
+                if diff_note:
+                    if "</screen>" in obs.a11y_text:
+                        obs.a11y_text = obs.a11y_text.replace("</screen>", diff_note + "\n</screen>", 1)
+                    else:
+                        obs.a11y_text = (obs.a11y_text + "\n" + diff_note).strip()
+                task.frame(step, shot_path, obs.a11y_text)
 
                 t_seen = time.monotonic()
                 # --- did last turn's click do anything? one retry on a nearby element if not --------------
@@ -984,6 +1015,7 @@ def run_native_task(
                 except ProviderError as e:
                     retries += 1
                     if be.escalate(session, "unusable answer"):
+                        look_next = True
                         task.step("Using a stronger model for the rest of this task", "escalate", ok=True,
                                   detail="the last answer was unusable")
                     history_out.append(f"Step {step}: model error: {e}")
@@ -1172,6 +1204,8 @@ def run_native_task(
         if stopped() and final_status not in ("done",):
             final_status, final_summary = "aborted", f"Stopped: {monitor.reason}"
     finally:
+        if frame_tracker is not None:
+            frame_tracker.clear()
         if hold is not None:
             hold.__exit__(None, None, None)
         try:

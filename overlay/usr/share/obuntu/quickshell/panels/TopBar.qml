@@ -39,11 +39,23 @@ PanelWindow {
     readonly property bool autohide: bar.cfg.autohide === true
     property bool hovering: false
     readonly property bool shown: !autohide || hovering || kbActive || (bar.panel && bar.panel.section !== "")
-    implicitHeight: shown ? 24 : 2
-    exclusiveZone: autohide ? 0 : 24
-    color: shown ? Theme.barBg : "transparent"
+    margins.top: Theme.isGlass && shown ? 6 : 0
+    margins.left: Theme.isGlass && shown ? 10 : 0
+    margins.right: Theme.isGlass && shown ? 10 : 0
+    implicitHeight: shown ? (Theme.isGlass ? 28 : 24) : 2
+    exclusiveZone: autohide ? 0 : (Theme.isGlass ? 34 : 24)
+    color: (shown && !Theme.isGlass) ? Theme.barBg : "transparent"
     surfaceFormat.opaque: false        // a bar that starts solid could otherwise never turn to glass
-    Rectangle { visible: Theme.isGlass && bar.shown; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Theme.glassLight(0.4) }
+    // Floating sculpted liquid-glass capsule (strictly for glass themes; solid themes keep the 24px flush strip)
+    Rectangle {
+        visible: Theme.isGlass && bar.shown
+        anchors.fill: parent
+        radius: height / 2
+        color: Theme.barBg
+        border.width: 1
+        border.color: Theme.panelBorder
+        GlassRim {}
+    }
     visible: bar.cfg.visible !== false
     MouseArea {
         id: edgeHover
@@ -151,6 +163,18 @@ PanelWindow {
     }
     // the file appears when hands-free starts: look again now and then
     Timer { interval: 10000; repeat: true; running: !bar.voiceListen.on; onTriggered: voiceListenFile.reload() }
+    // The phone that sees this screen right now, or null (companion/view.py writes the file and removes it at the end)
+    property var phoneView: null
+    FileView {
+        id: phoneViewFile
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/obuntu/phone/view.json"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { try { const j = JSON.parse(text()); bar.phoneView = j && j.name ? j : null; } catch (e) {} }
+        onLoadFailed: bar.phoneView = null
+    }
+    Timer { interval: 1500; repeat: true; running: true; onTriggered: phoneViewFile.reload() }   // it appears and disappears
     property bool aiLive: false
 
     // AI quota: tightest subscription window (obuntu-ai-usage bar --json; cached, ~0.1 s)
@@ -593,6 +617,30 @@ PanelWindow {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: bar.runCmd("obuntu-voice always-on off")
+            }
+        }
+
+        // A phone is seeing this screen: always said, for as long as it lasts. Click: stop it.
+        Text {
+            id: viewItem
+            readonly property var v: bar.phoneView
+            visible: v !== null
+            text: viewMa.containsMouse ? "󰅖 Stop" : "󰄜 " + (v ? v.name : "") + (v && v.control ? " is using this screen" : " sees this screen")
+            color: Theme.redText
+            font.family: Theme.mono
+            font.pixelSize: Theme.textSm
+            font.bold: true
+            activeFocusOnTab: bar.kbActive && visible
+            Keys.onPressed: ev => bar.itemKey(ev, it => bar.runCmd("obuntu-phone view stop"), null)
+            Accessible.role: Accessible.Button
+            Accessible.name: (v ? v.name : "A phone") + " sees this screen. Stop"
+            FocusRing {}
+            MouseArea {
+                id: viewMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.runCmd("obuntu-phone view stop")
             }
         }
 

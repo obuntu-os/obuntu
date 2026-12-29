@@ -3618,22 +3618,18 @@ Scope {
                                 }
                             }
                         }
-                        // A background you picked yourself stays when the colour theme changes
+                        // Themes are colour & surface schemes; desktop images stay as chosen in Wallpaper
                         RowLayout {
-                            visible: !!qp.walls.custom
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             Text {
                                 Layout.fillWidth: true
-                                text: "Your own wallpaper is kept when you change theme."
+                                text: "Themes change colours and surfaces only. Desktop images stay as set in Wallpaper."
                                 color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                             }
                             ObButton {
-                                implicitHeight: 24; kind: "ghost"; text: "Use theme's"
-                                onClicked: {
-                                    qp.walls = Object.assign({}, qp.walls, { custom: false });
-                                    qp.appRun(["obuntu-theme-set", "--reset-wallpaper"], wallProc);
-                                }
+                                implicitHeight: 24; kind: "ghost"; text: "Wallpaper"
+                                onClicked: qp.appTab = "wallpaper"
                             }
                         }
                         Btn { icon: "󰊢"; label: "Install a theme from Git…"; onClicked: qp.appDetached(["obuntu-theme-set", "--install-gui"]) }
@@ -3647,8 +3643,7 @@ Scope {
                         Text {
                             Layout.fillWidth: true
                             Layout.topMargin: 6
-                            text: qp.walls.custom ? "Your pick stays when you change theme. Choose \"Theme's\" to follow the theme again."
-                                                  : "Following the theme's background. Pick another to keep it when you change theme."
+                            text: "Desktop images are chosen here and stay the same when you switch colour themes."
                             color: qp.theme.muted; font.family: Theme.font; font.pixelSize: Theme.textXs; wrapMode: Text.WordWrap
                         }
                         Flickable {
