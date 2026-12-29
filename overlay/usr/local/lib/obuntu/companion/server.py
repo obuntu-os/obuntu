@@ -361,6 +361,7 @@ class App:
             "password_path": "/api/password",
             "security_path": "/api/security",
             "ask_path": "/api/ask",
+            "ai_fix_path": "/api/ask/fix",
             "view_path": "/api/view/start",
             "view": self._view_mode(dev["id"]),
             "view_ask_path": "/api/view/ask" if core.policy_allows_view()[0] else "",
@@ -581,6 +582,12 @@ class App:
             return S(200, {**self.insight.security(), "can_fix": self._dev_polkit_eligible(dev)[0]})
         if method == "GET" and path == "/api/ask":
             return S(200, {"answers": self.insight.answers(dev["id"])})
+        if method == "POST" and path == "/api/ask/fix":
+            if req.get("op") != "show" and not self.asks.allow(dev["id"]):
+                return S(429, {"error": "slow down"})
+            if not dev.get("allow_polkit"):       # the same switch that lets this phone answer administrator cards
+                return S(403, {"error": "Turn on password prompts for this phone on the computer first."})
+            return S(*self.insight.ai_fix(req, dev["id"]))
         if method == "POST" and path in ("/api/webauthn/register/begin", "/api/webauthn/register/finish", "/api/webauthn/challenge"):
             if not self.asks.allow(dev["id"]):
                 return S(429, {"error": "slow down"})

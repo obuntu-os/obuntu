@@ -304,6 +304,11 @@ Offered when `/api/native-info` carries `security_path` and `ask_path`. All call
   exactly what would be sent and `note` says where. Only alerts this phone can already see.
 - `POST /api/ask` `{ask}`: sends that preview, once. Answers: `GET /api/ask` -> `{answers: [{id, title, state, text}]}`, with
   `state` `thinking`, `done` or `failed`; each phone sees only its own.
+  `can_fix` says AI may be asked to fix it.
+- `POST /api/ask/fix` `{op, id}`: let AI fix it. Needs the phone's password-prompt switch. `start` takes the answer's id, everything else the
+  fix's: `show`, `approve` (`hash`), `answer` (`answer`: `gone` or `still`), `retry`, `undo`, `upstream`, `post` (`hash`). Answer: `{fix}` with `stage`,
+  `cause`, `steps[]` (`title`, `why`, `command`, `note`, `root`, `undo`), `hash`, `advice`, `error`, `can_retry`, `can_undo`, `can_upstream` and `upstream`
+  (`state`, `repo`, `title`, `body`, `patch`, `files[]`, `hash`, `url`). `hash` covers exactly what is shown: another one is refused (409).
 - SSE `insight` `{answers}`: a fix or an answer moved on.
 
 ## 9. The computer's screen

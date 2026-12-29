@@ -41,6 +41,7 @@ import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.model.PairedHost
 import dev.obuntu.companion.net.CompanionApi
 import dev.obuntu.companion.screen.ScreenActivity
+import dev.obuntu.companion.security.BiometricGate
 import dev.obuntu.companion.security.CompanionStateHolder
 import dev.obuntu.companion.security.DeviceStore
 import dev.obuntu.companion.service.CompanionEventService
@@ -264,6 +265,14 @@ class MainActivity : FragmentActivity() {
                             answers = answers,
                             onPreview = { key, id -> runCatching { buildApi(host).askPreview(key, id) } },
                             onSend = { id -> runCatching { buildApi(host).askSend(id); CompanionStateHolder.setAnswers(buildApi(host).fetchAnswers()) } },
+                            onFix = { op, id, extra ->
+                                // Changing the computer, or posting in this person's name, takes their fingerprint
+                                val words = when (op) { "approve" -> "Let AI make this change"; "post" -> "Post this on GitHub"; else -> "" }
+                                val ok = if (words.isEmpty()) Result.success(Unit)
+                                    else if (!BiometricGate.isAvailable(this@MainActivity)) Result.failure(SecurityException("Set a screen lock on this phone first."))
+                                    else BiometricGate.authenticate(this@MainActivity, words, "Confirm it's you")
+                                ok.fold({ runCatching { buildApi(host).aiFix(op, id, extra) } }, { Result.failure(it) })
+                            },
                             onClose = { ask = null }
                         )
                         // Opened from the notification after the app was closed: fetch the answer once

@@ -15,7 +15,7 @@ const src = fs.readFileSync(jsPath, "utf8").replace(/^\.pragma\s+library\s*\n/, 
 const sandbox = {};
 vm.createContext(sandbox);
 vm.runInContext(
-    src + "\nthis.__exports = { escapeHtml, isSafeUrl, isBrowserSafeUrl, sanitizeStyle, sanitizeHtml, buildStandaloneHtmlPreview, renderInline, parseBlocks, plainText };",
+    src + "\nthis.__exports = { escapeHtml, isSafeUrl, isBrowserSafeUrl, sanitizeStyle, sanitizeHtml, buildStandaloneHtmlPreview, renderInline, parseBlocks, plainText, words };",
     sandbox,
     { filename: jsPath }
 );
@@ -180,6 +180,10 @@ test("marks only count when they hug the words", () => {
     assert.equal(RT.renderInline("2 * 3 * 4 and snake_case_name"), "2 * 3 * 4 and snake_case_name");
     assert.equal(RT.renderInline("\\*not\\* **a *b* c**"), "*not* <b>a <i>b</i> c</b>");
     assert.equal(RT.renderInline("(*yes*), **no**."), "(<i>yes</i>), <b>no</b>.");
+});
+
+test("screen readers get words, not tags", () => {
+    assert.equal(RT.words(RT.parseBlocks("**Let AI** fix `it` & <b>go</b>")[0].html), "Let AI fix it & go");
 });
 
 test("plainText drops the marks and keeps the words", () => {

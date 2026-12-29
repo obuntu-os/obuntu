@@ -24,6 +24,7 @@ QML UI test, and the practice-VM end-to-end run (`doctor_e2e`, 29/29; see "What 
   * **Explain with AI**: shows exactly what the AI would receive and where it goes (this computer's local model, or which
     cloud AI) before anything is sent. Local model first; a cloud AI only if your AI policy allows it *and* you press Send
     on a preview that says it leaves this computer. The answer is words only: nothing the AI says is ever run.
+  * **Let AI fix it**: opens Ask AI, which can go on to propose steps you approve one by one (see [AI-FIX.md](AI-FIX.md)).
   * **Report to Obuntu** (Obuntu's own problems) / **Report to its maker** (everything else): the full draft, editable.
   * **Copy developer report** / **Save**: everything a developer needs, redacted, as Markdown.
   * **Forget** (one) / **Forget all**, and **Pause Doctor**.

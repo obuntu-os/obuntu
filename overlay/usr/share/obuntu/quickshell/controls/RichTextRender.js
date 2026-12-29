@@ -594,11 +594,13 @@ function parseBlocks(text, palette) {
     return blocks;
 }
 
+// The words of a rendered block, for screen readers
+function words(html) {
+    return unescapeBasicEntities(String(html || "").replace(/<br\/>/g, "\n").replace(/<\/p>/g, "\n").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, "")).trim();
+}
+
 // The same words without any marks, for places that show one plain line (the voice pill)
 function plainText(text) {
-    function words(html) {
-        return unescapeBasicEntities(String(html).replace(/<br\/>/g, "\n").replace(/<\/p>/g, "\n").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, ""));
-    }
     return parseBlocks(text).map(function (b) {
         if (b.type === "code") return b.code;
         if (b.type === "item") return b.marker + " " + words(b.html);
