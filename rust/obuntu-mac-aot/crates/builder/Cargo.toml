@@ -1,0 +1,23 @@
+[package]
+name = "obuntu-mac-builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Apple-free cross-platform (Linux & Windows) macOS SDK generator, optimized arm64/x86_64 compiler driver, Fat Mach-O lipo, ad-hoc LC_CODE_SIGNATURE signer, and .app bundler"
+
+[lib]
+name = "obuntu_mac_builder"
+path = "src/lib.rs"
+
+[[bin]]
+name = "obuntu-mac-build"
+path = "src/bin/obuntu-mac-build.rs"
+
+[[bin]]
+name = "obuntu-mac-sdk"
+path = "src/bin/obuntu-mac-sdk.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

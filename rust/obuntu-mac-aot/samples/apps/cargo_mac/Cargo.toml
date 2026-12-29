@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "obuntu-cargo-mac"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "ObuntuCargoApp"
+path = "src/main.rs"

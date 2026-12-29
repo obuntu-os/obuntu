@@ -19,6 +19,7 @@ obuntu-bridge-gpu = { path = "../bridge/gpu" }
 obuntu-bridge-security = { path = "../bridge/security" }
 obuntu-bridge-wayland = { path = "../bridge/wayland" }
 obuntu-macho = { path = "../core/macho" }
+obuntu-mac-builder = { path = "../builder" }
 obuntu-mac-pkg = { path = "../pkg" }
 obuntu-mac-runtime = { path = "../core/runtime" }
 obuntu-telemetry = { path = "../core/telemetry" }
