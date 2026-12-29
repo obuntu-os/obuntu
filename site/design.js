@@ -7,7 +7,7 @@
   function shade() {
     var bar = document.querySelector('meta[name="theme-color"]');
     root.classList.toggle("dark", system.matches);
-    if (bar) bar.content = system.matches ? "#0b0e14" : "#ffffff";
+    if (bar) bar.content = system.matches ? "#040b1c" : "#f7f5f0";
   }
   root.classList.add("js");
   root.dataset.page = location.href.slice(base.length).split(/[/?#]/)[0] || "home";

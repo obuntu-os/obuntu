@@ -1,6 +1,6 @@
 /* Shared by every page: the menu, the page headers with their picture, and the dark colours (design.js puts .dark on <html>). */
-:root{--nav-bg:rgba(255,255,255,.88);--nav-ink:#10131f;--nav-ring:#2340e8;--nav-get:#2340e8;--nav-get-ink:#fff;--nav-hi:rgba(35,64,232,.09)}
-html.dark{--nav-bg:rgba(11,14,20,.72);--nav-ink:#fff;--nav-ring:#fff;--nav-get:#fff;--nav-get-ink:#10131f;--nav-hi:rgba(255,255,255,.12)}
+:root{--nav-bg:rgba(247,245,240,.90);--nav-ink:#0d1b2a;--nav-ring:#0d1b2a;--nav-get:#c8102e;--nav-get-ink:#fff;--nav-hi:rgba(13,27,42,.08)}
+html.dark{--nav-bg:rgba(4,11,28,.82);--nav-ink:#f8fafc;--nav-ring:#f8fafc;--nav-get:#c8102e;--nav-get-ink:#fff;--nav-hi:rgba(255,255,255,.12)}
 /* menu */
 .top{position:sticky;top:0;z-index:40;background:var(--nav-bg);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);color:var(--nav-ink);font:400 16px/1.4 var(--font,"Onest",system-ui,sans-serif);font-variation-settings:normal}
 .hero .top{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -30,31 +30,31 @@ html:not(.js) .top .links{width:100%;flex-wrap:wrap;margin:0}
 .js .top .links a{min-height:54px;padding:0 16px;margin:0 -16px;border-radius:18px;font-size:22px;font-weight:500;letter-spacing:-.015em}
 .js .top .links a.get{justify-content:center;margin:12px 0 0;border-radius:27px;font-size:18px;font-weight:600}
 }
-:root{--sheet:#fff}html.dark{--sheet:#141924}
+:root{--sheet:#f7f5f0}html.dark{--sheet:#06132e}
 
 @media print{.top{display:none}}
 
 /* ---------- dark colours and page headers ---------- */
-html.dark{color-scheme:dark;--ring:#fff;
---bg:#0b0e14;--surface:#141924;--surface-2:#1d2433;--surface-3:#283145;--ink:#fff;--ink-2:#c2c9dd;--ink-3:#a0a9c2;--rule:#232b3b;--rule-hi:#364158;
---accent:#c8f560;--accent-ink:#10131f;--accent-soft:rgba(255,255,255,.09);--accent-line:rgba(200,245,96,.34);--cyan:#7dd3fc;--cyan-soft:rgba(56,189,248,.13);--moss:#5eead4;--brick:#fca5a5;--amber:#fbbf24;
---sub:#c2c9dd;--mist:#141924;--soft:#232b3b;--line:#2c3549;--blue:#c8f560}
+html.dark{color-scheme:dark;--ring:#f8fafc;
+--bg:#040b1c;--surface:#06132e;--surface-2:#091b42;--surface-3:#102652;--ink:#f8fafc;--ink-2:#cbd5e1;--ink-3:#94a3b8;--rule:#1e3e82;--rule-hi:#2b509c;
+--accent:#c8102e;--accent-ink:#ffffff;--accent-soft:rgba(200,16,46,.14);--accent-line:rgba(200,16,46,.42);--cyan:#60a5fa;--cyan-soft:rgba(59,130,246,.14);--moss:#22c55e;--brick:#fca5a5;--amber:#fbbf24;
+--sub:#cbd5e1;--mist:#06132e;--soft:#102652;--line:#1e3e82;--blue:#c8102e}
 /* One picture (scripts/gen-site-hero.py), in light and dark colours, kept clear behind the text */
-html{--page:243,245,251;--wall:url(img/hero-light.svg);--on-wall:#3f475c;
---scrim:linear-gradient(transparent 70%,var(--under,#fff)),linear-gradient(90deg,rgb(var(--page)) 34%,rgba(var(--page),.86) 58%,rgba(var(--page),0) 82%)}
-html.dark{--page:11,14,20;--wall:url(img/hero-dark.svg);--on-wall:#e6eaf5;--under:#0b0e14}
+html{--page:247,245,240;--wall:url(img/hero-light.svg);--on-wall:#334155;--under:#f7f5f0;
+--scrim:linear-gradient(transparent 70%,var(--under,#f7f5f0)),linear-gradient(90deg,rgb(var(--page)) 34%,rgba(var(--page),.86) 58%,rgba(var(--page),0) 82%)}
+html.dark{--page:4,11,28;--wall:url(img/hero-dark.svg);--on-wall:#e2e8f0;--under:#040b1c}
 html[data-page=home] .hero{background:radial-gradient(ellipse 46% 62% at 50% 40%,rgb(var(--page)) 62%,rgba(var(--page),0)),linear-gradient(rgba(var(--page),0) 78%,rgb(var(--page))) 0 62px/100% max(56.4vw,620px) no-repeat,var(--wall) 50% 62px/max(100%,1100px) auto no-repeat,rgb(var(--page))}
 html .hero .top{background:var(--nav-bg);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
 /* dark colours for the parts home.css draws light */
-.dark .btn:not(.btn-ghost):not(.soft):not(.dark){background:#c8f560;border-color:#c8f560;color:#10131f}
-.dark .btn:not(.btn-ghost):not(.soft):not(.dark):hover{background:#d8ff7c}
-.dark .pick button[aria-pressed=true]{color:#10131f}
-.dark .chips button{background:#141924}
-.dark .dial circle:first-child{stroke:#5b78ff}
-.dark .iso>div:first-child,.dark .key li:nth-child(3) i{background:#364158!important}
-.dark .close svg path{stroke:#fff}
-.dark .lid{box-shadow:0 0 0 1px #364158}.dark .base{background:#3b455c}.dark .base::after{background:#283145}
-html.dark body{background:#0b0e14;color:#fff}
+.dark .btn:not(.btn-ghost):not(.soft):not(.dark){background:#c8102e;border-color:#c8102e;color:#fff}
+.dark .btn:not(.btn-ghost):not(.soft):not(.dark):hover{background:#a60d26}
+.dark .pick button[aria-pressed=true]{color:#fff}
+.dark .chips button{background:#06132e}
+.dark .dial circle:first-child{stroke:#3b82f6}
+.dark .iso>div:first-child,.dark .key li:nth-child(3) i{background:#1e3e82!important}
+.dark .close svg path{stroke:#c8102e}
+.dark .lid{box-shadow:0 0 0 1px #1e3e82}.dark .base{background:#1e3e82}.dark .base::after{background:#091b42}
+html.dark body{background:#040b1c;color:#f8fafc}
 /* the full-width pictures are 100vw, which is wider than the page when a scrollbar shows */
 html,html body{overflow-x:clip}
 html .page-head,html .ent-hero{position:relative;isolation:isolate;max-width:none;min-height:min(680px,80svh);padding:150px 0 72px;text-align:left}

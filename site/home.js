@@ -4,6 +4,8 @@
   var img = (document.querySelector("[data-img]") || {}).dataset;
   var base = img ? img.img : "img/";
   var THEMES = {
+    "osmund-admiralty": ["#040b1c", "#f8fafc", "#c8102e", "#3b82f6", "#1e3e82"],
+    "osmund-dover-chalk": ["#f7f5f0", "#0d1b2a", "#c8102e", "#2e5e4e", "#d8d2c5"],
     "obsidian": ["#0b0e14", "#edf2f7", "#3b6dff", "#c8f560", "#263145"],
     "rust-horizon": ["#0b0d13", "#f3efe9", "#f97316", "#60a5fa", "#2c3140"],
     "shibuya-rain": ["#0b0e1a", "#e8ecf8", "#f43f5e", "#2dd4bf", "#2b3454"],
@@ -27,7 +29,7 @@
         if (!next) {
           next = new Image();
           next.className = "wall"; next.alt = ""; next.dataset.id = id;
-          next.src = base + "wallpapers/obuntu-" + id + ".webp";
+          next.src = base + "wallpapers/" + (id.indexOf("osmund-") === 0 ? id : "obuntu-" + id) + ".webp";
           old.after(next);
         }
         next.decode().catch(function () {}).then(function () {
