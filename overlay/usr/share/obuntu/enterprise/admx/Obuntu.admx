@@ -38,6 +38,9 @@
     <category name="Obuntu_browser" displayName="$(string.Cat_browser)">
       <parentCategory ref="Obuntu" />
     </category>
+    <category name="Obuntu_permissions" displayName="$(string.Cat_permissions)">
+      <parentCategory ref="Obuntu" />
+    </category>
     <category name="Obuntu_wifi_8021x" displayName="$(string.Cat_wifi_8021x)">
       <parentCategory ref="Obuntu" />
     </category>
@@ -449,6 +452,58 @@
       <elements>
         <text id="firefox_policies" valueName="firefox_policies" maxLength="16384" />
       </elements>
+    </policy>
+    <policy name="permissions_groups" class="Machine" displayName="$(string.permissions_groups)" explainText="$(string.permissions_groups_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_groups)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="groups" valueName="groups" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="permissions_members" class="Machine" displayName="$(string.permissions_members)" explainText="$(string.permissions_members_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_members)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="members" valueName="members" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="permissions_roles" class="Machine" displayName="$(string.permissions_roles)" explainText="$(string.permissions_roles_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_roles)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <text id="roles" valueName="roles" maxLength="16384" />
+      </elements>
+    </policy>
+    <policy name="permissions_helpdesk_actions" class="Machine" displayName="$(string.permissions_helpdesk_actions)" explainText="$(string.permissions_helpdesk_actions_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_helpdesk_actions)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="helpdesk_actions" valueName="helpdesk_actions" />
+      </elements>
+    </policy>
+    <policy name="permissions_ssh_login_groups" class="Machine" displayName="$(string.permissions_ssh_login_groups)" explainText="$(string.permissions_ssh_login_groups_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_ssh_login_groups)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="ssh_login_groups" valueName="ssh_login_groups" />
+      </elements>
+    </policy>
+    <policy name="permissions_rdp_login_groups" class="Machine" displayName="$(string.permissions_rdp_login_groups)" explainText="$(string.permissions_rdp_login_groups_Help)" key="Software\Policies\Obuntu\Permissions" presentation="$(presentation.permissions_rdp_login_groups)">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <elements>
+        <multiText id="rdp_login_groups" valueName="rdp_login_groups" />
+      </elements>
+    </policy>
+    <policy name="permissions_ssh_keep_local_admins" class="Machine" displayName="$(string.permissions_ssh_keep_local_admins)" explainText="$(string.permissions_ssh_keep_local_admins_Help)" key="Software\Policies\Obuntu\Permissions" valueName="ssh_keep_local_admins">
+      <parentCategory ref="Obuntu_permissions" />
+      <supportedOn ref="SUPPORTED_Obuntu" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
     </policy>
     <policy name="wifi_8021x_ssid" class="Machine" displayName="$(string.wifi_8021x_ssid)" explainText="$(string.wifi_8021x_ssid_Help)" key="Software\Policies\Obuntu\Wifi8021x" presentation="$(presentation.wifi_8021x_ssid)">
       <parentCategory ref="Obuntu_wifi_8021x" />

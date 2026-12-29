@@ -181,8 +181,40 @@ class Templates(unittest.TestCase):
                 found.add((sec, n))
         want = {(s, k) for s in admx.ADMX_SECTIONS for k in op.SCHEMA_KEYS[s]}
         self.assertEqual(found, want)
-        self.assertTrue({"screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser", "wifi_8021x", "lock"}
+        self.assertTrue({"screen", "usb", "firewall", "ai", "voice", "flatpak", "snap", "browser",
+                         "permissions", "wifi_8021x", "lock", "laps"}
                         <= set(admx.ADMX_SECTIONS))
+
+    def test_permissions_gpo_roundtrip(self):
+        from enterprise import permissions as perm
+        entries = [
+            admx.PolEntry(admx.reg_key("permissions"), "groups", admx.REG_SZ,
+                          json.dumps({"admin": "Corp Linux Admins", "helpdesk": "Corp Helpdesk"})),
+            admx.PolEntry(admx.reg_key("permissions"), "members", admx.REG_SZ,
+                          json.dumps({"admin": ["alice"], "helpdesk": ["hank"]})),
+            admx.PolEntry(admx.reg_key("permissions"), "roles", admx.REG_SZ,
+                          json.dumps({"helpdesk": {"printers": True, "ai_computer_use": False},
+                                      "user": {"camera": False, "usb_storage": False}})),
+            admx.PolEntry(admx.reg_key("permissions"), "helpdesk_actions", admx.REG_MULTI_SZ,
+                          ["diagnostics", "updates", "printers"]),
+            admx.PolEntry(admx.reg_key("permissions"), "ssh_login_groups", admx.REG_MULTI_SZ,
+                          ["Corp Linux Admins", "Corp Helpdesk"]),
+            admx.PolEntry(admx.reg_key("permissions"), "rdp_login_groups", admx.REG_MULTI_SZ,
+                          ["Corp Linux Admins"]),
+            admx.PolEntry(admx.reg_key("permissions"), "ssh_keep_local_admins", admx.REG_DWORD, 1),
+        ]
+        pol_bytes = admx.build_registry_pol(entries)
+        doc, notes = admx.convert_pol(pol_bytes, org="Example Ltd", serial=7)
+        self.assertEqual(notes, [])
+        self.assertEqual(doc["permissions"]["groups"]["admin"], "Corp Linux Admins")
+        self.assertEqual(doc["permissions"]["roles"]["user"]["camera"], False)
+        self.assertEqual(doc["permissions"]["helpdesk_actions"], ["diagnostics", "updates", "printers"])
+        self.assertTrue(doc["permissions"]["ssh_keep_local_admins"])
+        self.assertEqual(perm.validate(doc["permissions"]), [])
+        # Inverse round-trip: policy -> Registry.pol -> policy produces identical permissions
+        roundtrip_bytes = admx.build_registry_pol(admx.policy_to_entries(doc))
+        doc2, _ = admx.convert_pol(roundtrip_bytes, org="Example Ltd", serial=7)
+        self.assertEqual(doc2["permissions"], doc["permissions"])
 
     def test_reference_integrity(self):
         strings = {s.get("id") for s in ET.fromstring(self.adml_xml).iter(f"{{{admx.NS}}}string")}

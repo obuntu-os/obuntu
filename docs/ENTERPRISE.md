@@ -422,7 +422,7 @@ sudo obuntu-laps read [--host H] [--json]            self-test
 | Policy parse, validation, signatures (minisign format), serial/expiry rules, targets, merge, locks | Offline unit tests |
 | Each enforcer's dry run, apply into a temporary root, idempotent re-apply, rollback after a failure | Offline unit tests |
 | Join plan, pre-flight logic (with simulated DNS, ports and NTP), sssd/sudoers/polkit/PAM writers, apply and rollback in a temporary root | Offline unit tests |
-| Obuntu Directory (Samba AD DC setup, join codes, signed policy from SYSVOL, management CLI) | Offline unit tests (37 tests); two-VM proof script ready, live run pending (OBUNTU-DIRECTORY.md) |
+| Obuntu Directory (Samba AD DC setup, join codes, signed policy from SYSVOL, management CLI) | Offline unit tests (37 tests) + two-VM Samba AD DC and Ubuntu 26.04 client end-to-end proof (46/46 checks passed; OBUNTU-DIRECTORY.md) |
 | `realm join` against Windows Server, FreeIPA enrolment, LDAP sign-in at the greeter | **Not tested** |
 | logind `IdleAction=lock` under Hyprland, usbguard rules.d ordering, ufw on a live PC | **Not tested** |
 | Interop with the `minisign` binary | **Not tested** (format implemented from the spec) |

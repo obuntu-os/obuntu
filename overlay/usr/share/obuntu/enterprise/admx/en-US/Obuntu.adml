@@ -106,6 +106,21 @@
       <string id="browser_chromium_policies_Help">A JSON object of Chromium enterprise policies.</string>
       <string id="browser_firefox_policies">Extra Firefox policies (JSON)</string>
       <string id="browser_firefox_policies_Help">A JSON object of Firefox enterprise policies.</string>
+      <string id="Cat_permissions">Roles and permissions</string>
+      <string id="permissions_groups">Role group names (JSON)</string>
+      <string id="permissions_groups_Help">JSON object mapping roles (admin, helpdesk, user) to directory group names, for example {"admin":"Obuntu Admins","helpdesk":"Obuntu Helpdesk"}.</string>
+      <string id="permissions_members">Named role members (JSON)</string>
+      <string id="permissions_members_Help">JSON object mapping admin and helpdesk to local user names, for example {"admin":["alice"],"helpdesk":["hank"]}.</string>
+      <string id="permissions_roles">Per-role capabilities (JSON)</string>
+      <string id="permissions_roles_Help">JSON object setting capabilities and sudo level (full, approved, none) per role, for example {"helpdesk":{"printers":true,"ai_computer_use":false},"user":{"camera":false,"usb_storage":false}}.</string>
+      <string id="permissions_helpdesk_actions">Approved helpdesk sudo actions</string>
+      <string id="permissions_helpdesk_actions_Help">Exact privileged action groups allowed for the helpdesk role (diagnostics, updates, network, printers, directory, policy, reboot). One per line.</string>
+      <string id="permissions_ssh_login_groups">SSH sign-in groups</string>
+      <string id="permissions_ssh_login_groups_Help">Directory or local groups permitted to sign in over SSH (sshd AllowGroups). One per line.</string>
+      <string id="permissions_rdp_login_groups">Remote-desktop sign-in groups</string>
+      <string id="permissions_rdp_login_groups_Help">Directory or local groups permitted to sign in over remote desktop (PAM obuntu-rdp-access). One per line.</string>
+      <string id="permissions_ssh_keep_local_admins">Keep local sudo group in SSH AllowGroups</string>
+      <string id="permissions_ssh_keep_local_admins_Help">Keep the local sudo group in sshd AllowGroups so an incorrect directory group name cannot lock administrators out.</string>
       <string id="Cat_wifi_8021x">Enterprise Wi-Fi (802.1X)</string>
       <string id="wifi_8021x_ssid">Wi-Fi network name (SSID)</string>
       <string id="wifi_8021x_ssid_Help">The WPA-Enterprise network to configure. Passwords are never part of a policy.</string>
@@ -215,6 +230,33 @@
         <textBox refId="firefox_policies">
           <label>Extra Firefox policies (JSON)</label>
         </textBox>
+      </presentation>
+      <presentation id="permissions_groups">
+        <textBox refId="groups">
+          <label>Role group names (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="permissions_members">
+        <textBox refId="members">
+          <label>Named role members (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="permissions_roles">
+        <textBox refId="roles">
+          <label>Per-role capabilities (JSON)</label>
+        </textBox>
+      </presentation>
+      <presentation id="permissions_helpdesk_actions">
+        <text>Approved helpdesk sudo actions</text>
+        <multiTextBox refId="helpdesk_actions" />
+      </presentation>
+      <presentation id="permissions_ssh_login_groups">
+        <text>SSH sign-in groups</text>
+        <multiTextBox refId="ssh_login_groups" />
+      </presentation>
+      <presentation id="permissions_rdp_login_groups">
+        <text>Remote-desktop sign-in groups</text>
+        <multiTextBox refId="rdp_login_groups" />
       </presentation>
       <presentation id="wifi_8021x_ssid">
         <textBox refId="ssid">
