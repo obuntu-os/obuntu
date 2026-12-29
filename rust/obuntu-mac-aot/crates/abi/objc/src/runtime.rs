@@ -9,7 +9,7 @@ pub use crate::dispatch::{
 
 use crate::ivar::{ObjcIvar, ObjcProperty};
 use crate::selector::intern_sel;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, OnceLock, RwLock};
 
@@ -71,7 +71,7 @@ static SIDE_TABLE: OnceLock<[Mutex<HashMap<usize, ObjMeta>>; SIDE_TABLE_SHARDS]>
 
 #[inline]
 fn side_shard(addr: usize) -> &'static Mutex<HashMap<usize, ObjMeta>> {
-    let table = SIDE_TABLE.get_or_init(|| std::array::from_fn(|_| Mutex::new(HashMap::new())));
+    let table = SIDE_TABLE.get_or_init(|| std::array::from_fn(|_| Mutex::new(HashMap::default())));
     &table[(addr >> 4) & (SIDE_TABLE_SHARDS - 1)]
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn side_table_remove_deallocating(obj: *const c_void) -> bool {
 
 struct ClassRegistry {
     by_name: HashMap<String, usize>,
-    known_ptrs: std::collections::HashSet<usize>,
+    known_ptrs: obuntu_abi_darwin::fast::HashSet<usize>,
     ns_object: usize,
     ns_object_meta: usize,
 }
@@ -442,8 +442,8 @@ fn new_class_box(
             instance_size,
             is_meta,
             raw_swift_cls: 0,
-            methods: RwLock::new(HashMap::new()),
-            method_types: RwLock::new(HashMap::new()),
+            methods: RwLock::new(HashMap::default()),
+            method_types: RwLock::new(HashMap::default()),
             ivars: RwLock::new(Vec::new()),
             protocols: RwLock::new(Vec::new()),
             properties: RwLock::new(Vec::new()),
@@ -508,9 +508,9 @@ fn registry() -> &'static RwLock<ClassRegistry> {
             cm.insert(intern_sel("instanceMethodForSelector:") as usize, nsobject_instance_method_for_selector as *const () as usize);
             cm.insert(intern_sel("conformsToProtocol:") as usize, nsobject_cls_conforms_to as *const () as usize);
         }
-        let mut by_name = HashMap::new();
+        let mut by_name = HashMap::default();
         by_name.insert("NSObject".into(), ns_obj as usize);
-        let mut known_ptrs = std::collections::HashSet::new();
+        let mut known_ptrs = std::collections::HashSet::default();
         known_ptrs.insert(ns_obj as usize);
         known_ptrs.insert(ns_meta as usize);
         RwLock::new(ClassRegistry {

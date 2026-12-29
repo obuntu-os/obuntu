@@ -14,7 +14,7 @@ use crate::payload::payload_init_if_null;
 use obuntu_abi_objc::dispatch::{objc_release, objc_retain};
 use obuntu_abi_objc::runtime::{objc_msgSend, ObjcClass};
 use obuntu_abi_objc::selector::{intern_sel, sel_getName};
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, OnceLock};
 
@@ -66,15 +66,15 @@ struct Accessor {
 /// property within a class hierarchy, and classes using the same selector agree on kind).
 fn accessors() -> &'static Mutex<HashMap<(usize, String), Accessor>> {
     static A: OnceLock<Mutex<HashMap<(usize, String), Accessor>>> = OnceLock::new();
-    A.get_or_init(|| Mutex::new(HashMap::new()))
+    A.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 static HOLDER_KEY: u8 = 0;
 
 /// Classes defined with a `PropBag` payload slot (and so their subclasses).
-fn prop_classes() -> &'static Mutex<std::collections::HashSet<usize>> {
-    static S: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+fn prop_classes() -> &'static Mutex<obuntu_abi_darwin::fast::HashSet<usize>> {
+    static S: OnceLock<Mutex<obuntu_abi_darwin::fast::HashSet<usize>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::default()))
 }
 
 /// Defines a class whose instances keep their declared properties in their own payload.

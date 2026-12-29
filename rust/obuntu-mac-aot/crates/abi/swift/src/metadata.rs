@@ -14,7 +14,7 @@ use obuntu_abi_objc::macho_init::canonical_objc_class;
 use obuntu_abi_objc::runtime::{
     class_getInstanceSize, is_known_objc_class, is_objc_instance, object_getClass, ObjcClass,
 };
-use std::collections::{HashMap, HashSet};
+use obuntu_abi_darwin::fast::{HashMap, HashSet};
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -913,13 +913,13 @@ pub fn single_payload_enum_metadata(desc: *const c_void, key: &[usize]) -> *cons
 
 fn named_descriptors() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Mangled type names of descriptors made by [`named_descriptor_for_symbol`].
 fn descriptor_mangled_names() -> &'static Mutex<HashMap<usize, String>> {
     static MAP: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// A nominal type descriptor (`<type>Mn`) or protocol descriptor (`<proto>Mp`) for a Swift
@@ -1160,7 +1160,7 @@ struct RuntimeProtocol {
 
 fn runtime_protocols() -> &'static Mutex<HashMap<usize, RuntimeProtocol>> {
     static P: OnceLock<Mutex<HashMap<usize, RuntimeProtocol>>> = OnceLock::new();
-    P.get_or_init(|| Mutex::new(HashMap::new()))
+    P.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Defines a resilient protocol with `reqs` = `(flags, default implementation or 0)` in
@@ -1293,7 +1293,7 @@ pub fn protocol_is_class_bound(proto: usize) -> bool {
 
 fn known_protocols() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers a protocol descriptor under its mangled name (`SQ`, `7SwiftUI4ViewP`).
@@ -1686,7 +1686,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
         let int_meta = alloc_type_metadata(KIND_STRUCT, 8, 8, std::ptr::null(), 0, 0) as usize;
         let bool_meta = alloc_type_metadata_args_xi(KIND_STRUCT, 1, 1, 254, std::ptr::null(), [0; 4]) as usize;
         let fb = [int_meta; 4];
-        let mut mangled: HashMap<String, usize> = HashMap::new();
+        let mut mangled: HashMap<String, usize> = HashMap::default();
         mangled.insert("Si".into(), int_meta);
         mangled.insert("Sb".into(), bool_meta);
         mangled.insert("SS".into(), alloc_type_metadata_args_xi(KIND_STRUCT, 16, 8, 0x7fff_ffff, std::ptr::null(), fb) as usize);
@@ -1754,28 +1754,28 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
             unsafe { *(m as *mut usize).sub(1) = vwt as usize };
         }
         Mutex::new(MetadataRegistry {
-            witnesses: HashMap::new(),
-            generics: HashMap::new(),
-            witness_tables: HashMap::new(),
-            mutable_witness_tables: HashSet::new(),
-            assoc_types: HashMap::new(),
-            assoc_confs: HashMap::new(),
-            opaque_types: HashMap::new(),
-            foreign: HashMap::new(),
-            functions: HashMap::new(),
-            metatypes: HashMap::new(),
-            existential_metatypes: HashMap::new(),
-            existentials: HashMap::new(),
-            existential_info: HashMap::new(),
-            objc_classes: HashMap::new(),
-            objc_wrapper_to_class: HashMap::new(),
+            witnesses: HashMap::default(),
+            generics: HashMap::default(),
+            witness_tables: HashMap::default(),
+            mutable_witness_tables: HashSet::default(),
+            assoc_types: HashMap::default(),
+            assoc_confs: HashMap::default(),
+            opaque_types: HashMap::default(),
+            foreign: HashMap::default(),
+            functions: HashMap::default(),
+            metatypes: HashMap::default(),
+            existential_metatypes: HashMap::default(),
+            existentials: HashMap::default(),
+            existential_info: HashMap::default(),
+            objc_classes: HashMap::default(),
+            objc_wrapper_to_class: HashMap::default(),
             mangled,
-            desc_to_meta: HashMap::new(),
-            optionals: HashMap::new(),
-            enums: HashMap::new(),
+            desc_to_meta: HashMap::default(),
+            optionals: HashMap::default(),
+            enums: HashMap::default(),
             registered_protocols: Vec::new(),
             registered_conformances: Vec::new(),
-            non_conformances: HashMap::new(),
+            non_conformances: HashMap::default(),
             registered_type_records: Vec::new(),
         })
     })
@@ -1786,7 +1786,7 @@ fn meta_reg() -> &'static Mutex<MetadataRegistry> {
 pub fn report_type_error(what: &str, which: &str) {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let line = format!("{what}: {which}");
-    if SEEN.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(line.clone()) {
+    if SEEN.get_or_init(|| Mutex::new(HashSet::default())).lock().unwrap().insert(line.clone()) {
         eprintln!("[swift] {line}");
     }
 }
@@ -2511,7 +2511,7 @@ struct HostGenericType {
 
 fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HostGenericType>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers a generic type whose metadata the runtime builds itself (a framework type
@@ -2520,7 +2520,7 @@ fn host_generic_types() -> &'static Mutex<HashMap<usize, HostGenericType>> {
 pub fn register_host_generic_type(desc: *const c_void, num_args: usize, instantiate: HostGenericInstantiator) {
     host_generic_types().lock().unwrap().insert(
         desc as usize,
-        HostGenericType { num_args, num_witnesses: 0, witnesses: None, instantiate, cache: HashMap::new() },
+        HostGenericType { num_args, num_witnesses: 0, witnesses: None, instantiate, cache: HashMap::default() },
     );
 }
 
@@ -2538,7 +2538,7 @@ pub fn register_host_generic_type_with_witnesses(
 ) {
     host_generic_types().lock().unwrap().insert(
         desc as usize,
-        HostGenericType { num_args, num_witnesses, witnesses: Some(witnesses), instantiate, cache: HashMap::new() },
+        HostGenericType { num_args, num_witnesses, witnesses: Some(witnesses), instantiate, cache: HashMap::default() },
     );
 }
 
@@ -2569,7 +2569,7 @@ pub fn host_generic_key_args(desc: *const c_void, type_args: &[usize]) -> Option
 
 fn host_generic_names() -> &'static Mutex<HashMap<String, usize>> {
     static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Names a host generic type by its mangled nominal name (`s6ResultO`), so type names
@@ -2929,7 +2929,7 @@ pub type HostConformanceLookup = fn(type_meta: usize, proto: usize) -> Option<us
 
 fn host_conformances() -> &'static Mutex<HashMap<usize, HostConformance>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HostConformance>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 fn host_conformance_lookups() -> &'static Mutex<Vec<HostConformanceLookup>> {
@@ -3370,7 +3370,7 @@ fn runtime_associated_conformance(assoc_type: *const c_void, assoc_conformance: 
 
 fn runtime_assoc_protocols() -> &'static Mutex<HashMap<usize, usize>> {
     static MAP: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Records that the associated-conformance requirement at `requirement` requires a
@@ -3455,7 +3455,7 @@ pub type HostOpaqueResolver = fn(desc: usize, args: &[usize], index: usize) -> O
 
 fn host_opaque_types() -> &'static Mutex<HashMap<usize, (usize, HostOpaqueResolver)>> {
     static MAP: OnceLock<Mutex<HashMap<usize, (usize, HostOpaqueResolver)>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers an opaque type descriptor defined by the runtime (a framework function's
@@ -3466,7 +3466,7 @@ pub fn register_host_opaque_type(desc: usize, num_key_args: usize, resolve: Host
 
 fn opaque_cache() -> &'static Mutex<HashMap<(usize, Vec<usize>, usize), usize>> {
     static MAP: OnceLock<Mutex<HashMap<(usize, Vec<usize>, usize), usize>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 fn opaque_key_args(desc: usize, arguments: *const *const c_void) -> Vec<usize> {
@@ -4146,7 +4146,7 @@ fn read_class_field_layout_safe(ptr: *const c_void) -> (usize, usize) {
 
 thread_local! {
     static IN_CLASS_LAYOUT: std::cell::RefCell<HashSet<usize>> =
-        std::cell::RefCell::new(HashSet::new());
+        std::cell::RefCell::new(HashSet::default());
 }
 
 /// Inspect a Swift or ObjC superclass pointer at `meta + 0x08` to find its instance size & alignment.
@@ -5214,7 +5214,7 @@ mod pointer_xi_tests {
 
     #[test]
     fn raw_pointer_and_optional_unsafe_continuation_use_null_extra_inhabitant() {
-        let mut syms = HashMap::new();
+        let mut syms = std::collections::HashMap::new();
         crate::stdlib::register_stdlib_symbols(&mut syms);
         crate::concurrency::register_symbols(&mut syms);
 

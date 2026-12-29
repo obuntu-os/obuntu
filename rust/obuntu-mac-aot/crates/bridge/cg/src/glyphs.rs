@@ -146,6 +146,70 @@ extern "C" fn cubic_to(c1: *const FtVector, c2: *const FtVector, to: *const FtVe
     0
 }
 
+/// How much of each pixel a glyph covers, at one size and place within a pixel.
+struct Shape {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    cover: Vec<u8>,
+}
+/// A font, a glyph, how it is turned and sized, and the quarter of a pixel it begins at.
+type ShapeKey = (usize, u16, [u32; 4], [u8; 2]);
+#[derive(Default)]
+struct Shapes {
+    known: obuntu_abi_darwin::fast::HashMap<ShapeKey, Arc<Shape>>,
+    bytes: usize,
+}
+/// The shape of a glyph for a matrix from font units to pixels, and the pixel it is counted from;
+/// `None` for one so large that it is better drawn at once.
+fn shape(font: &Arc<SfntFont>, glyph: u16, to: &CGAffineTransform) -> Option<(i32, i32, Arc<Shape>)> {
+    const PARTS: f64 = 4.0;
+    const MOST_BYTES: usize = 4 << 20;
+    const LARGEST: f64 = 256.0;
+    static SHAPES: Mutex<Option<Shapes>> = Mutex::new(None);
+    if ![to.a, to.b, to.c, to.d, to.tx, to.ty].iter().all(|v| v.is_finite()) || to.tx.abs().max(to.ty.abs()) > 1e6 {
+        return None;
+    }
+    let split = |v: f64| {
+        let v = (v * PARTS).round();
+        ((v / PARTS).floor() as i32, v.rem_euclid(PARTS) as u8)
+    };
+    let ((x, px), (y, py)) = (split(to.tx), split(to.ty));
+    let key = (Arc::as_ptr(font) as usize, glyph, [to.a, to.b, to.c, to.d].map(|v| (v as f32).to_bits()), [px, py]);
+    let lock = || SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = lock().get_or_insert_default().known.get(&key) {
+        return Some((x, y, s.clone()));
+    }
+    let own = CGAffineTransform { tx: f64::from(px) / PARTS, ty: f64::from(py) / PARTS, ..*to };
+    let mut runs = outline(font, glyph).transformed(&own).flatten(16);
+    let points = || runs.iter().flat_map(|r| r.0.iter());
+    let (low, high) = points().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(l, h), p| ([l[0].min(p.x), l[1].min(p.y)], [h[0].max(p.x), h[1].max(p.y)]));
+    let new = if low[0] > high[0] {
+        Shape { left: 0, top: 0, width: 0, height: 0, cover: Vec::new() }
+    } else {
+        let (left, top) = (low[0].floor(), low[1].floor());
+        let (w, h) = (high[0].ceil() - left, high[1].ceil() - top);
+        if w.max(h) > LARGEST {
+            return None;
+        }
+        let (width, height) = (w.max(1.0) as u32, h.max(1.0) as u32);
+        let polygons: Vec<crate::raster::Subpath> = runs.drain(..).map(|(p, closed)| crate::raster::Subpath { points: p.iter().map(|p| (p.x - left, p.y - top)).collect(), closed }).collect();
+        let mut cover = vec![0u8; (width * height) as usize];
+        crate::raster::fill(&polygons, crate::raster::FillRule::NonZero, width, height, |x, y, c| cover[(y as u32 * width + x as u32) as usize] = (c * 255.0 + 0.5) as u8);
+        Shape { left: left as i32, top: top as i32, width, height, cover }
+    };
+    let new = Arc::new(new);
+    let mut all = lock();
+    let all = all.get_or_insert_default();
+    if all.bytes > MOST_BYTES {
+        *all = Shapes::default();
+    }
+    all.bytes += new.cover.len() + size_of::<Shape>() + size_of::<ShapeKey>();
+    all.known.insert(key, new.clone());
+    Some((x, y, new))
+}
+
 /// Draws glyphs at `positions`, in the context's text space. `matrix` takes font units to
 /// that space.
 pub fn draw(ctx: &mut CGContext, font: &Arc<SfntFont>, matrix: CGAffineTransform, glyphs: &[u16], positions: &[CGPoint]) {
@@ -156,7 +220,17 @@ pub fn draw(ctx: &mut CGContext, font: &Arc<SfntFont>, matrix: CGAffineTransform
     }
     // Text modes 0 to 2 are fill, stroke and both; from 4 the same again, also clipping.
     let drawing = [0, 2, 3][(mode & 3).clamp(0, 2) as usize];
+    // Filled in one colour, a glyph looks the same each time.
+    let plain = mode == 0 && ctx.gstate.shadow.is_none() && ctx.gstate.fill_pattern.is_none();
+    let text = CGAffineTransform { tx: ctx.text_x, ty: ctx.text_y, ..ctx.gstate.text_matrix }.concat(ctx.device_matrix());
     for (&glyph, p) in glyphs.iter().zip(positions) {
+        if plain {
+            let to = matrix.concat(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: p.x, ty: p.y }).concat(text);
+            if let Some((x, y, s)) = shape(font, glyph, &to) {
+                ctx.blend_alpha_mask(x + s.left, y + s.top, s.width, s.height, &s.cover);
+                continue;
+            }
+        }
         let path = outline(font, glyph);
         if path.is_empty() {
             continue;
@@ -198,6 +272,33 @@ mod tests {
         assert_eq!(inked(18..40, 0..26), 0, "nothing at the top right");
         let p = ctx.pixels().chunks_exact(4).find(|p| p[3] == 255).unwrap();
         assert_eq!(p, [0, 0, 255, 255], "red, blue first");
+    }
+
+    /// Drawn from a kept shape and from its outline, a glyph covers the same.
+    #[test]
+    fn a_kept_shape_is_the_glyph() {
+        let font = crate::ct_font::default_sfnt_font();
+        let glyph = font.glyph_for_codepoint('g' as u32);
+        let format = PixelFormat::from_bitmap_info(8, 3, 1).unwrap();
+        let scale = 30.0 / font.units_per_em as f64;
+        let draw_at = |x: f64, y: f64, turned: f64, outlined: bool| {
+            let mut ctx = unsafe { CGContext::bitmap(std::ptr::null_mut(), 60, 60, 0, format) }.unwrap();
+            ctx.set_rgb_fill_color(1.0, 1.0, 1.0, 1.0);
+            if outlined {
+                // A pattern or shadow takes the other way; so does clipping to text.
+                ctx.gstate.text_drawing_mode = 4;
+            }
+            ctx.concat_ctm(CGAffineTransform { a: turned.cos(), b: turned.sin(), c: -turned.sin(), d: turned.cos(), tx: 0.0, ty: 0.0 });
+            draw(&mut ctx, &font, CGAffineTransform::scale(scale, scale), &[glyph, glyph], &[CGPoint { x, y }, CGPoint { x: x + 18.25, y }]);
+            ctx.to_image().rgba.chunks_exact(4).map(|p| i32::from(p[3])).collect::<Vec<_>>()
+        };
+        for (x, y, turned) in [(4.0, 20.0, 0.0), (4.25, 20.5, 0.0), (14.0, 12.0, 0.3)] {
+            let (kept, drawn) = (draw_at(x, y, turned, false), draw_at(x, y, turned, true));
+            assert!(kept.iter().sum::<i32>() > 10_000);
+            let worst = kept.iter().zip(&drawn).map(|(a, b)| (a - b).abs()).max().unwrap();
+            // A turned one is moved by up to an eighth of a pixel.
+            assert!(worst <= if turned == 0.0 { 3 } else { 48 }, "{worst} at {x},{y} turned {turned}");
+        }
     }
 
     #[test]

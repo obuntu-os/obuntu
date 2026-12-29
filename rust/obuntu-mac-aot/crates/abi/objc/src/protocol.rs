@@ -2,7 +2,7 @@
 
 use crate::runtime::ObjcClass;
 use crate::selector::intern_sel;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, CStr};
 use std::sync::{OnceLock, RwLock};
 
@@ -71,7 +71,7 @@ unsafe impl Sync for ObjcProtocol {}
 static PROTO_REGISTRY: OnceLock<RwLock<HashMap<String, usize>>> = OnceLock::new();
 
 fn proto_registry() -> &'static RwLock<HashMap<String, usize>> {
-    PROTO_REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+    PROTO_REGISTRY.get_or_init(|| RwLock::new(HashMap::default()))
 }
 
 pub fn register_named_protocol(name: &str) -> *const ObjcProtocol {

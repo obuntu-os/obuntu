@@ -3,7 +3,8 @@
 use obuntu_abi_objc::runtime::{
     is_objc_deallocating, is_objc_instance, objc_release, objc_retain, objc_try_retain,
 };
-use std::collections::{BTreeMap, HashMap};
+use obuntu_abi_darwin::fast::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
@@ -67,7 +68,7 @@ fn is_mapped_readable(ptr: *const c_void) -> bool {
 static SWIFT_ALLOCATED_OBJECTS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
 
 fn allocated_objects() -> &'static Mutex<HashMap<usize, usize>> {
-    SWIFT_ALLOCATED_OBJECTS.get_or_init(|| Mutex::new(HashMap::new()))
+    SWIFT_ALLOCATED_OBJECTS.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 pub fn is_swift_allocated_object(ptr: *const c_void) -> bool {
@@ -130,7 +131,7 @@ fn weak_table() -> &'static Mutex<SwiftWeakTable> {
     SWIFT_WEAK.get_or_init(|| {
         Mutex::new(SwiftWeakTable {
             slot_to_obj: BTreeMap::new(),
-            obj_to_slots: HashMap::new(),
+            obj_to_slots: HashMap::default(),
         })
     })
 }
@@ -334,7 +335,7 @@ pub type HeapDestroyer = fn(obj: *mut SwiftHeapObject);
 
 fn heap_destroyers() -> &'static Mutex<HashMap<usize, HeapDestroyer>> {
     static MAP: OnceLock<Mutex<HashMap<usize, HeapDestroyer>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    MAP.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 /// Registers the destroyer for objects allocated with `metadata` (runtime-defined boxes).

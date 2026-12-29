@@ -1,7 +1,8 @@
 //! Spec-accurate Darwin `kqueue` / `kevent` / `kevent64` backed by Linux `epoll`,
 //! `timerfd`, `eventfd`, and cross-process Mach IPC notifications.
 
-use std::collections::{HashMap, VecDeque};
+use crate::fast::HashMap;
+use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -217,12 +218,12 @@ impl Kq {
         Self {
             ep,
             next_token: 1,
-            tokens: HashMap::new(),
-            fds: HashMap::new(),
-            timers: HashMap::new(),
-            users: HashMap::new(),
-            machports: HashMap::new(),
-            procs: HashMap::new(),
+            tokens: HashMap::default(),
+            fds: HashMap::default(),
+            timers: HashMap::default(),
+            users: HashMap::default(),
+            machports: HashMap::default(),
+            procs: HashMap::default(),
             pending: VecDeque::new(),
         }
     }
@@ -258,7 +259,7 @@ impl Kq {
 static KQ_STATE: OnceLock<Mutex<HashMap<c_int, Kq>>> = OnceLock::new();
 
 fn kqs() -> &'static Mutex<HashMap<c_int, Kq>> {
-    KQ_STATE.get_or_init(|| Mutex::new(HashMap::new()))
+    KQ_STATE.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 #[inline]

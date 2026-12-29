@@ -5,7 +5,7 @@
 use crate::macho_init::{canonical_non_swift_objc_class, canonical_objc_class};
 use crate::runtime::{class_getMethodImplementation, is_known_objc_class, object_getClass, ObjcClass};
 use std::cell::Cell;
-use std::collections::HashMap;
+use obuntu_abi_darwin::fast::HashMap;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
