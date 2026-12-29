@@ -668,5 +668,54 @@ class RemoveOneNotification(unittest.TestCase):
         self.assertEqual(self.m.main(["remove", "-a"]), 2)
         self.assertEqual((self.ids(), self.ran), ([7, 6, 5], []))
 
+
+class ThemeKeepsWallpaper(unittest.TestCase):
+    """Themes are colour/surface schemas: switching themes keeps the active desktop background
+    while Appearance > Wallpaper (obuntu-wallpaper) chooses desktop images."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.ts = load("obuntu-theme-set")
+        self.ts.THEMES_DIR = Path(__file__).resolve().parents[4] / "share/obuntu/themes"
+        self.ts.USER_THEMES_DIR = root / "user-themes"
+        self.ts.CURRENT_DIR = root / "current"
+        self.ts.STATE_DIR = root / "state"
+        self.ts.CUR_FILE = self.ts.STATE_DIR / "current-theme"
+        self.ts.PREV_FILE = self.ts.STATE_DIR / "previous-theme"
+        self.ts.LOCK_PICTURE = self.ts.CURRENT_DIR / "lock.jpg"
+        self.ts.GREETER_DIR = root / "no-greeter"
+        self.ts.ap.OB_CFG = root / "obuntu"
+        self.ts.ap.PREFS = self.ts.ap.OB_CFG / "appearance.json"
+        self.ts.ap.CORNERS_CONF = self.ts.ap.OB_CFG / "corners.conf"
+        self.ts.ap.CURRENT_DIR = self.ts.CURRENT_DIR
+        self.ts.ap.STATE_DIR = self.ts.STATE_DIR
+
+    def hp_path(self) -> str:
+        for line in (self.ts.CURRENT_DIR / "hyprpaper.conf").read_text().splitlines():
+            if line.strip().startswith("path ="):
+                return line.split("=", 1)[1].strip()
+        return ""
+
+    def test_switching_themes_keeps_previous_background(self):
+        # First theme apply uses obuntu-obsidian's artwork
+        self.ts.apply_theme("obuntu-obsidian", reload_apps=False)
+        self.assertIn("wallpaper", self.hp_path())
+        # Switching to liquid-glass keeps obuntu-obsidian's background image instead of replacing it
+        self.ts.apply_theme("liquid-glass", reload_apps=False)
+        self.assertEqual(self.hp_path(), str(self.ts.THEMES_DIR / "obuntu-obsidian/wallpaper.jpg"))
+        # Switching to liquid-glass-light keeps the same background image too
+        self.ts.apply_theme("liquid-glass-light", reload_apps=False)
+        self.assertEqual(self.hp_path(), str(self.ts.THEMES_DIR / "obuntu-obsidian/wallpaper.jpg"))
+
+    def test_explicit_reset_switches_to_active_themes_artwork(self):
+        self.ts.apply_theme("obuntu-obsidian", reload_apps=False)
+        self.ts.apply_theme("liquid-glass", reload_apps=False)
+        self.ts.ap.save_prefs(wallpaper=None)
+        self.ts.apply_wallpaper()
+        self.assertTrue(self.hp_path().endswith("/current/wallpaper.jpg"))
+
+
 if __name__ == "__main__":
     unittest.main()

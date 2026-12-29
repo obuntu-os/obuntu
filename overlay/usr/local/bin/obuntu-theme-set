@@ -206,10 +206,13 @@ def apply_theme(name: str, reload_apps: bool = True, quiet: bool = False):
     CURRENT_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
+    old_theme = None
     if CUR_FILE.is_file():
         old = CUR_FILE.read_text().strip()
         if old and old != name:
+            old_theme = old
             PREV_FILE.write_text(old + "\n")
+    preserve_current_wallpaper(old_theme)
 
     # 1. Quickshell shell.json
     shell_json = {
@@ -493,7 +496,56 @@ def apply_theme(name: str, reload_apps: bool = True, quiet: bool = False):
     print(f"Applied Obuntu theme: {name} ({meta.get('display_name', name)})")
 
 
-# ---- Wallpaper: the theme's own, unless you picked one (obuntu-wallpaper) ----
+# ---- Wallpaper: kept across theme switches; changed in Appearance > Wallpaper ----
+def find_theme_source_bg(name: str) -> pathlib.Path | None:
+    """Original artwork file shipped with a theme (not the copy in current/)."""
+    tdir = list_themes().get(name)
+    if not tdir:
+        return None
+    extra = sorted(p for p in (tdir / "backgrounds").glob("*") if p.suffix.lower() in ap.IMAGE_EXTS) \
+        if (tdir / "backgrounds").is_dir() else []
+    for cand in [tdir / f"wallpaper{ext}" for ext in (".jpg", ".jpeg", ".png", ".webp")] + extra[:1]:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def preserve_current_wallpaper(old_theme: str | None):
+    """Treat themes as colour/surface schemas: switching themes keeps the active desktop background
+    unless the user explicitly opted into wallpaper_follows_theme."""
+    prefs = ap.prefs()
+    if prefs.get("wallpaper_follows_theme"):
+        return
+    w = prefs.get("wallpaper")
+    if w and pathlib.Path(w).is_file():
+        return
+    if not old_theme:
+        return
+    # Prefer the currently active hyprpaper image if it lives outside current/
+    hp = CURRENT_DIR / "hyprpaper.conf"
+    if hp.is_file():
+        for line in hp.read_text().splitlines():
+            s = line.strip()
+            if s.startswith("path ="):
+                p = pathlib.Path(s.split("=", 1)[1].strip())
+                if p.is_file() and p.suffix.lower() in ap.IMAGE_EXTS and p.parent.resolve() != CURRENT_DIR.resolve():
+                    ap.save_prefs(wallpaper=str(p))
+                    return
+    # Otherwise pin the previous theme's original artwork so copying the new theme's wallpaper won't overwrite it
+    src = find_theme_source_bg(old_theme)
+    if src is not None:
+        ap.save_prefs(wallpaper=str(src))
+        return
+    # Previous theme had only a generated SVG/PNG inside current/: preserve a copy
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cur = CURRENT_DIR / f"wallpaper{ext}"
+        if cur.is_file():
+            kept = CURRENT_DIR / f"kept-wallpaper{ext}"
+            shutil.copy2(cur, kept)
+            ap.save_prefs(wallpaper=str(kept))
+            return
+
+
 def chosen_wallpaper(theme_bg: pathlib.Path) -> pathlib.Path:
     w = ap.prefs().get("wallpaper")
     if w:
