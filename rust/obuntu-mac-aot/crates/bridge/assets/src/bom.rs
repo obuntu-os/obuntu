@@ -13,14 +13,16 @@ fn u32be(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
+use crate::contents::Contents;
+
 pub struct Bom {
-    data: Vec<u8>,
+    data: Contents,
     blocks: Vec<(usize, usize)>,
     variables: Vec<(String, usize)>,
 }
 
 impl Bom {
-    pub fn parse(data: Vec<u8>) -> Option<Bom> {
+    pub fn parse(data: Contents) -> Option<Bom> {
         if data.get(..8)? != b"BOMStore" {
             return None;
         }

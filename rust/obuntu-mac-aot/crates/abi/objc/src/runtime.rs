@@ -8,7 +8,6 @@ pub use crate::dispatch::{
 };
 
 use crate::ivar::{ObjcIvar, ObjcProperty};
-use crate::protocol::class_conformsToProtocol;
 use crate::selector::intern_sel;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -602,8 +601,8 @@ extern "C" fn nsobject_instances_respond(cls: *const ObjcClass, _sel: *const c_c
     }
     ok
 }
-extern "C" fn nsobject_conforms_to(obj: *const c_void, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { class_conformsToProtocol(object_getClass(obj), proto) }
-extern "C" fn nsobject_cls_conforms_to(cls: *const ObjcClass, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { class_conformsToProtocol(cls, proto) }
+extern "C" fn nsobject_conforms_to(obj: *const c_void, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(object_getClass(obj), proto) }
+extern "C" fn nsobject_cls_conforms_to(cls: *const ObjcClass, _sel: *const c_char, proto: *const crate::protocol::ObjcProtocol) -> bool { crate::protocol::class_keeps_to(cls, proto) }
 extern "C" fn nsobject_is_subclass_of(cls: *const ObjcClass, _sel: *const c_char, target: *const ObjcClass) -> bool {
     let mut cur = cls;
     let mut depth = 0;

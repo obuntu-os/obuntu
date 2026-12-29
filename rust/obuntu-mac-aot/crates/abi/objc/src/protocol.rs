@@ -167,6 +167,37 @@ pub extern "C" fn protocol_conformsToProtocol(
     false
 }
 
+/// The protocol itself, for one that a library still has in its own form.
+fn known(proto: *const ObjcProtocol) -> *const ObjcProtocol {
+    if proto.is_null() || unsafe { *(proto as *const usize) } == protocol_class() as usize {
+        return proto;
+    }
+    let name = unsafe { *(proto as *const *const c_char).add(1) };
+    if name.is_null() { proto } else { register_named_protocol(&unsafe { CStr::from_ptr(name) }.to_string_lossy()) }
+}
+/// Whether objects of a class do what a protocol asks. The engine's own classes do not all say
+/// which protocols they have, so those are judged by what they answer to.
+pub fn class_keeps_to(cls: *const ObjcClass, proto: *const ObjcProtocol) -> bool {
+    let proto = known(proto);
+    if cls.is_null() || proto.is_null() {
+        return false;
+    }
+    if class_conformsToProtocol(cls, proto) {
+        return true;
+    }
+    // The nearest class that is the engine's; an app's own says what it is.
+    let mut own = cls;
+    while !own.is_null() && crate::introspection::is_of_an_image(unsafe { &(*own).name }) {
+        own = unsafe { (*own).superclass };
+    }
+    !own.is_null() && answers_all(own, proto)
+}
+fn answers_all(cls: *const ObjcClass, proto: *const ObjcProtocol) -> bool {
+    let (methods, adopted) = unsafe { ((*proto).methods.read().unwrap_or_else(|e| e.into_inner()).clone(), (*proto).adopted.read().unwrap_or_else(|e| e.into_inner()).clone()) };
+    let asked = methods.iter().filter(|m| m.required && m.instance);
+    asked.clone().all(|m| crate::runtime::class_respondsToSelector(cls, m.sel as *const c_char)) && adopted.iter().all(|&a| a == proto as usize || answers_all(cls, a as *const ObjcProtocol))
+}
+
 pub extern "C" fn class_addProtocol(cls: *mut ObjcClass, proto: *const ObjcProtocol) -> bool {
     if cls.is_null() || proto.is_null() {
         return false;

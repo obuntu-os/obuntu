@@ -306,6 +306,8 @@ pub fn register_symbols(syms: &mut HashMap<&'static str, usize>) {
         "_CCHmacFinal" => cc::cc_hmac_final,
         "_CCCrypt" => cc::cc_crypt,
         "_CCCryptorCreate" => cc::cc_cryptor_create,
+        "_CCCryptorCreateWithMode" => cc::cc_cryptor_create_with_mode,
+        "_CCKeyDerivationPBKDF" => cc::cc_key_derivation_pbkdf,
         "_CCCryptorUpdate" => cc::cc_cryptor_update,
         "_CCCryptorFinal" => cc::cc_cryptor_final,
         "_CCCryptorReset" => cc::cc_cryptor_reset,

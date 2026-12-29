@@ -723,27 +723,45 @@ pub extern "C" fn swift_dynamicCastObjCClassUnconditional(
     }
 }
 
-pub extern "C" fn swift_dynamicCastObjCProtocolConditional(
-    obj: *mut c_void,
-    _num_protocols: usize,
-    _protocols: *const *const c_void,
-) -> *mut c_void {
-    if obj.is_null() {
-        std::ptr::null_mut()
-    } else {
-        obj
-    }
+/// Whether a class has all of some Objective-C protocols.
+unsafe fn has_protocols(cls: *const ObjcClass, count: usize, protocols: *const *const c_void) -> bool {
+    use obuntu_abi_objc::protocol::{class_keeps_to, ObjcProtocol};
+    !cls.is_null() && (0..count).all(|i| class_keeps_to(cls, unsafe { *protocols.add(i) } as *const ObjcProtocol))
 }
-
-pub extern "C" fn swift_dynamicCastObjCProtocolUnconditional(
+/// `object as? SomeProtocol`, for protocols of Objective-C.
+pub extern "C" fn swift_dynamicCastObjCProtocolConditional(
     obj: *mut c_void,
     num_protocols: usize,
     protocols: *const *const c_void,
+) -> *mut c_void {
+    if !obj.is_null() && unsafe { has_protocols(object_getClass(obj), num_protocols, protocols) } {
+        obj
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// `as!`: a Mac ends the program where this is not so. Classes of the engine may lack a method
+/// that was not needed yet, so here it goes on with what it has.
+pub extern "C" fn swift_dynamicCastObjCProtocolUnconditional(
+    obj: *mut c_void,
+    _num_protocols: usize,
+    _protocols: *const *const c_void,
     _file: *const c_char,
     _line: u32,
     _col: u32,
 ) -> *mut c_void {
-    swift_dynamicCastObjCProtocolConditional(obj, num_protocols, protocols)
+    obj
+}
+
+/// `SomeClass.self as? SomeProtocol.Type`.
+pub extern "C" fn swift_dynamicCastTypeToObjCProtocolConditional(ty: *const c_void, num_protocols: usize, protocols: *const *const c_void) -> *const c_void {
+    let cls = crate::metadata::swift_getObjCClassFromMetadata(ty) as *const ObjcClass;
+    if unsafe { has_protocols(cls, num_protocols, protocols) } { ty } else { std::ptr::null() }
+}
+/// The same for `as!`.
+pub extern "C" fn swift_dynamicCastTypeToObjCProtocolUnconditional(ty: *const c_void, _num_protocols: usize, _protocols: *const *const c_void, _file: *const c_char, _line: u32, _col: u32) -> *const c_void {
+    ty
 }
 
 pub extern "C" fn swift_dynamicCastForeignClass(
@@ -937,6 +955,32 @@ mod tests {
         let b = out_tbl.occupied()[0];
         assert_eq!(crate::rt::rd64(out_tbl.value_at(b)), 42);
         assert_eq!(crate::rt::rd64(out_tbl.value_at(b) + 24), int_ty as u64);
+    }
+
+    #[test]
+    fn an_object_is_only_what_it_keeps_to() {
+        use obuntu_abi_objc::protocol::{objc_allocateProtocol, register_named_protocol, class_addProtocol, ProtocolMethod};
+        use obuntu_abi_objc::runtime::{objc_alloc_init, objc_allocateClassPair, objc_getClass, objc_registerClassPair};
+        obuntu_abi_foundation::init_foundation_classes();
+        let with = |name: &std::ffi::CStr, method: &str| {
+            let p = objc_allocateProtocol(name.as_ptr());
+            unsafe { &*p }.add_method(ProtocolMethod { sel: obuntu_abi_objc::selector::intern_sel(method) as usize, types: String::new(), full_types: None, required: true, instance: true });
+            p as *const c_void
+        };
+        let is = |o, p: *const c_void| !swift_dynamicCastObjCProtocolConditional(o, 1, &p).is_null();
+        // The engine's own classes are judged by what they answer to.
+        let array = objc_alloc_init(objc_getClass(c"NSMutableArray".as_ptr()));
+        assert!(is(array, with(c"TestCounts", "count")));
+        assert!(!is(array, with(c"TestFlies", "flyAway")));
+        // An app's say so.
+        let own = objc_allocateClassPair(objc_getClass(c"NSObject".as_ptr()), c"TestOwnKind".as_ptr(), 0);
+        let said = register_named_protocol("TestSaid");
+        class_addProtocol(own, said);
+        objc_registerClassPair(own);
+        let o = objc_alloc_init(own);
+        assert!(is(o, said as *const c_void));
+        assert!(!is(o, with(c"TestNever", "neverHeardOf")));
+        assert!(swift_dynamicCastObjCProtocolConditional(std::ptr::null_mut(), 0, std::ptr::null()).is_null());
     }
 
     #[test]

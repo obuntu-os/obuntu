@@ -226,6 +226,9 @@ const _: () = assert!(std::mem::offset_of!(DarwinTm, tm_zone) == 48);
 
 const GLIBC_LC_ALL_MASK: c_int = 0x1fbf;
 
+/// `LC_C_LOCALE` is its address.
+pub static C_LOCALE: [usize; 8] = [0; 8];
+
 fn cached_c_locale() -> *mut c_void {
     static C_LOC: OnceLock<usize> = OnceLock::new();
     *C_LOC.get_or_init(|| {
@@ -240,7 +243,7 @@ fn cached_c_locale() -> *mut c_void {
 /// meaning "use the current / C locale", whereas Linux glibc segfaults on `NULL` or `-1` in `*_l`.
 #[inline]
 pub fn darwin_locale_or_c(loc: *mut c_void) -> *mut c_void {
-    if loc.is_null() || (loc as isize) == -1 {
+    if loc.is_null() || (loc as isize) == -1 || loc as usize == std::ptr::addr_of!(C_LOCALE) as usize {
         cached_c_locale()
     } else {
         loc

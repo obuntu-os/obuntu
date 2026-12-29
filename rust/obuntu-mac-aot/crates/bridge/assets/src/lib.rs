@@ -7,9 +7,11 @@
 //! atlas, vector data (PDF or SVG) or a colour.
 
 mod bom;
+mod contents;
 pub mod pixels;
 pub mod vector;
 
+use contents::Contents;
 use bom::{u16le, u32le, Bom};
 use std::collections::HashMap;
 use std::path::Path;
@@ -125,10 +127,10 @@ fn pairs(b: &[u8]) -> Key {
 
 impl Catalog {
     pub fn open(path: &Path) -> Option<Catalog> {
-        Catalog::parse(std::fs::read(path).ok()?)
+        Catalog::parse(Contents::of(path)?)
     }
 
-    pub fn parse(data: Vec<u8>) -> Option<Catalog> {
+    pub fn parse(data: Contents) -> Option<Catalog> {
         let bom = Bom::parse(data)?;
         let format = bom.block(bom.variable("KEYFORMAT")?)?;
         let count = u32le(format, 8)? as usize;
@@ -264,17 +266,28 @@ impl Catalog {
     }
 }
 
-/// Decoded atlases are kept: one sheet serves many images.
+/// The atlases decoded last are kept: one sheet serves many images, that are asked for together.
 fn atlas_pixels(catalog: &Catalog, block: usize, c: &Csi<'_>) -> Option<Arc<Vec<u8>>> {
-    type Sheets = Mutex<HashMap<(usize, usize), Arc<Vec<u8>>>>;
-    static SHEETS: OnceLock<Sheets> = OnceLock::new();
+    type Sheets = Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>;
+    static SHEETS: Sheets = Mutex::new(Vec::new());
+    const MOST_BYTES: usize = 8 << 20;
+    let lock = || SHEETS.lock().unwrap_or_else(|e| e.into_inner());
     let key = (catalog.bom.identity(), block);
-    let sheets = SHEETS.get_or_init(Default::default);
-    if let Some(s) = sheets.lock().unwrap().get(&key) {
-        return Some(s.clone());
+    {
+        let mut sheets = lock();
+        if let Some(i) = sheets.iter().position(|s| s.0 == key) {
+            let found = sheets.remove(i);
+            sheets.push(found);
+            return sheets.last().map(|s| s.1.clone());
+        }
     }
-    let s = Arc::new(pixels::decode(c.content, c.width, c.height, &c.format)?);
-    Some(sheets.lock().unwrap().entry(key).or_insert(s).clone())
+    let new = Arc::new(pixels::decode(c.content, c.width, c.height, &c.format)?);
+    let mut sheets = lock();
+    sheets.push((key, new.clone()));
+    while sheets.len() > 1 && sheets.iter().map(|s| s.1.len()).sum::<usize>() > MOST_BYTES {
+        sheets.remove(0);
+    }
+    Some(new)
 }
 
 /// The rendering intent in bits 3.. of the CSI flags: single-colour artwork carries 1 and
@@ -391,8 +404,8 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(Catalog::parse(Vec::new()).is_none());
-        assert!(Catalog::parse(b"BOMStore".to_vec()).is_none());
-        assert!(Catalog::parse([b"BOMStore".to_vec(), vec![0xff; 256]].concat()).is_none());
+        assert!(Catalog::parse(Contents::Here(Vec::new())).is_none());
+        assert!(Catalog::parse(Contents::Here(b"BOMStore".to_vec())).is_none());
+        assert!(Catalog::parse(Contents::Here([b"BOMStore".to_vec(), vec![0xff; 256]].concat())).is_none());
     }
 }

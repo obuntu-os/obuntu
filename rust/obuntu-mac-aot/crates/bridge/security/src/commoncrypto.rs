@@ -284,6 +284,13 @@ const ALGORITHM_3DES: u32 = 2;
 const OPTION_PKCS7_PADDING: u32 = 1;
 const OPTION_ECB_MODE: u32 = 2;
 
+const MODE_ECB: u32 = 1;
+const MODE_CBC: u32 = 2;
+const MODE_CFB: u32 = 3;
+const MODE_CTR: u32 = 4;
+const MODE_OFB: u32 = 7;
+const MODE_CFB8: u32 = 10;
+
 struct Cryptor {
     context: Owned,
     cipher: P,
@@ -319,13 +326,39 @@ impl Cryptor {
                 _ => return Err(UNIMPLEMENTED),
             }
         };
+        Cryptor::with(operation, cipher, block, key, options & OPTION_PKCS7_PADDING != 0, iv)
+    }
+
+    /// A mode in which blocks make a stream, so that any length is as good as another.
+    fn stream(operation: u32, mode: u32, key: &[u8], iv: *const u8) -> Result<Cryptor, i32> {
+        use ossl::*;
+        let size = match key.len() {
+            16 => 0,
+            24 => 1,
+            32 => 2,
+            _ => return Err(KEY_SIZE_ERROR),
+        };
+        let of: [unsafe fn() -> P; 3] = match mode {
+            MODE_CTR => [EVP_aes_128_ctr, EVP_aes_192_ctr, EVP_aes_256_ctr],
+            MODE_CFB => [EVP_aes_128_cfb128, EVP_aes_192_cfb128, EVP_aes_256_cfb128],
+            MODE_OFB => [EVP_aes_128_ofb, EVP_aes_192_ofb, EVP_aes_256_ofb],
+            MODE_CFB8 => [EVP_aes_128_cfb8, EVP_aes_192_cfb8, EVP_aes_256_cfb8],
+            _ => return Err(UNIMPLEMENTED),
+        };
+        Cryptor::with(operation, unsafe { of[size]() }, 1, key.to_vec(), false, iv)
+    }
+
+    fn with(operation: u32, cipher: P, block: usize, key: Vec<u8>, padding: bool, iv: *const u8) -> Result<Cryptor, i32> {
+        if operation != ENCRYPT && operation != DECRYPT {
+            return Err(PARAM_ERROR);
+        }
         let context = Owned::new(unsafe { ossl::EVP_CIPHER_CTX_new() }, ossl::EVP_CIPHER_CTX_free).ok_or(MEMORY_FAILURE)?;
         let mut cryptor = Cryptor {
             context,
             cipher,
             key,
             encrypt: operation == ENCRYPT,
-            padding: options & OPTION_PKCS7_PADDING != 0,
+            padding,
             block,
             held: 0,
             last: None,
@@ -435,6 +468,64 @@ pub extern "C" fn cc_cryptor_create(
     }
 }
 
+/// `CCCryptorCreateWithMode`. The tweak is for XTS alone, and how a counter counts is fixed.
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn cc_cryptor_create_with_mode(
+    operation: u32,
+    mode: u32,
+    algorithm: u32,
+    padding: u32,
+    iv: *const u8,
+    key: *const u8,
+    key_length: usize,
+    _tweak: *const u8,
+    _tweak_length: usize,
+    _rounds: i32,
+    _options: u32,
+    out: *mut *mut c_void,
+) -> i32 {
+    if key.is_null() || out.is_null() {
+        return PARAM_ERROR;
+    }
+    let key = bytes(key, key_length);
+    let pad = if padding != 0 { OPTION_PKCS7_PADDING } else { 0 };
+    let new = match mode {
+        MODE_ECB => Cryptor::new(operation, algorithm, pad | OPTION_ECB_MODE, key, iv),
+        MODE_CBC => Cryptor::new(operation, algorithm, pad, key, iv),
+        _ if algorithm == ALGORITHM_AES => Cryptor::stream(operation, mode, key, iv),
+        _ => Err(UNIMPLEMENTED),
+    };
+    match new {
+        Ok(cryptor) => {
+            unsafe { *out = Box::into_raw(Box::new(cryptor)) as *mut c_void };
+            SUCCESS
+        }
+        Err(e) => e,
+    }
+}
+
+/// `CCKeyDerivationPBKDF`: a key from a password.
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn cc_key_derivation_pbkdf(algorithm: u32, word: *const u8, word_length: usize, salt: *const u8, salt_length: usize, hash: u32, rounds: u32, out: *mut u8, out_length: usize) -> i32 {
+    const PBKDF2: u32 = 2;
+    let md = unsafe {
+        match hash {
+            1 => ossl::EVP_sha1(),
+            2 => ossl::EVP_sha224(),
+            3 => ossl::EVP_sha256(),
+            4 => ossl::EVP_sha384(),
+            5 => ossl::EVP_sha512(),
+            _ => return PARAM_ERROR,
+        }
+    };
+    let (Ok(w), Ok(s), Ok(n), Ok(o)) = (i32::try_from(word_length), i32::try_from(salt_length), i32::try_from(rounds), i32::try_from(out_length)) else { return PARAM_ERROR };
+    if algorithm != PBKDF2 || out.is_null() || o == 0 || n == 0 || word.is_null() && w != 0 {
+        return PARAM_ERROR;
+    }
+    let word = if word.is_null() { c"".as_ptr().cast() } else { word };
+    if unsafe { ossl::PKCS5_PBKDF2_HMAC(word, w, salt, s, n, md, o, out) } == 1 { SUCCESS } else { MEMORY_FAILURE }
+}
+
 pub extern "C" fn cc_cryptor_update(
     reference: *mut c_void,
     input: *const u8,
@@ -530,4 +621,31 @@ pub extern "C" fn cc_random_generate_bytes(out: *mut u8, length: usize) -> i32 {
         return PARAM_ERROR;
     }
     if ossl::random(unsafe { std::slice::from_raw_parts_mut(out, length) }) { SUCCESS } else { RNG_FAILURE }
+}
+
+#[cfg(test)]
+mod tests_modes {
+    use super::*;
+
+    #[test]
+    fn a_key_comes_from_a_password() {
+        // RFC 6070, the second.
+        let mut key = [0u8; 20];
+        assert_eq!(cc_key_derivation_pbkdf(2, b"password".as_ptr(), 8, b"salt".as_ptr(), 4, 1, 2, key.as_mut_ptr(), 20), SUCCESS);
+        assert_eq!(key, [0xea, 0x6c, 0x01, 0x4d, 0xc7, 0x2d, 0x6f, 0x8c, 0xcd, 0x1e, 0xd9, 0x2a, 0xce, 0x1d, 0x41, 0xf0, 0xd8, 0xde, 0x89, 0x57]);
+        assert_eq!(cc_key_derivation_pbkdf(2, b"p".as_ptr(), 1, b"s".as_ptr(), 1, 9, 2, key.as_mut_ptr(), 20), PARAM_ERROR);
+    }
+
+    #[test]
+    fn a_counter_makes_a_stream() {
+        // NIST SP 800-38A, F.5.1, cut off in the middle of a block.
+        let key = [0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c];
+        let iv: [u8; 16] = std::array::from_fn(|i| 0xf0 + i as u8);
+        let plain = [0x6b, 0xc1, 0xbe, 0xe2, 0x2e];
+        let (mut c, mut out, mut n) = (std::ptr::null_mut(), [0u8; 5], 0);
+        assert_eq!(cc_cryptor_create_with_mode(ENCRYPT, MODE_CTR, 0, 0, iv.as_ptr(), key.as_ptr(), 16, std::ptr::null(), 0, 0, 0, &mut c), SUCCESS);
+        assert_eq!(cc_cryptor_update(c, plain.as_ptr(), 5, out.as_mut_ptr(), 5, &mut n), SUCCESS);
+        assert_eq!((n, out), (5, [0x87, 0x4d, 0x61, 0x91, 0xb6]));
+        cc_cryptor_release(c);
+    }
 }

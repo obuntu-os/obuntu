@@ -161,7 +161,26 @@ user_pref("layers.acceleration.disabled", true);
 user_pref("dom.disable_open_during_load", false);
 user_pref("network.protocol-handler.warn-external-default", false);
 user_pref("mousewheel.default.delta_multiplier_y", 100);
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+user_pref("dom.ipc.processCount", 1);
+user_pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+user_pref("extensions.webextensions.remote", false);
+user_pref("media.rdd-process.enabled", false);
+user_pref("browser.pagethumbnails.capturing_disabled", true);
+user_pref("browser.newtab.preload", false);
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 "#;
+
+/// The browser's own window, that nobody sees when it has none: what its bars look like took more
+/// memory than the pages. This is only for the browser itself; pages are not touched by it.
+const PLAIN_WINDOW: &str = "*, *::before, *::after {
+  filter: none !important; backdrop-filter: none !important; box-shadow: none !important;
+  text-shadow: none !important; mask: none !important; clip-path: none !important;
+  background-image: none !important; border-radius: 0 !important; opacity: 1 !important;
+  mix-blend-mode: normal !important; will-change: auto !important;
+  animation: none !important; transition: none !important;
+}
+";
 
 /// Storage that was asked to be removed while the browser was using it: one line per item
 /// relative to the profile, deleted before the browser starts again.
@@ -226,6 +245,14 @@ fn spawn_browser(profile: &Path, headless: bool) -> Result<(Child, String), Stri
     let exe = command.remove(0);
     run_removals(profile);
     std::fs::write(profile.join("user.js"), USER_JS).map_err(|e| format!("web profile: {e}"))?;
+    let style = profile.join("chrome/userChrome.css");
+    if headless {
+        let _ = std::fs::create_dir_all(profile.join("chrome"));
+        std::fs::write(&style, PLAIN_WINDOW).map_err(|e| format!("web profile: {e}"))?;
+    } else {
+        // This one is looked at.
+        let _ = std::fs::remove_file(&style);
+    }
     let mut cmd = Command::new(&exe);
     cmd.args(command.iter().filter(|a| !a.starts_with("--profile") && !a.starts_with("-P")));
     cmd.args(["--no-remote", "--remote-debugging-port", "0", "--profile"]).arg(profile);
