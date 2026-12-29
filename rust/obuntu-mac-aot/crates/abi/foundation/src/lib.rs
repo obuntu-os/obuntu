@@ -71,6 +71,8 @@ pub mod url;
 pub mod files;
 mod folders;
 pub mod volumes;
+pub mod cookies;
+pub mod credentials;
 pub mod url_date;
 pub mod url_session;
 pub mod user_activity;
@@ -133,6 +135,8 @@ pub fn init_foundation_classes() {
         nsobject_ext::register();
         user_activity::register();
         foundation_ext::register();
+        cookies::register();
+        credentials::register();
         url_session::register();
         containers::register();
         variadics::register();

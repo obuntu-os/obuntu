@@ -136,12 +136,14 @@ pub extern "C" fn swift_slowAlloc(bytes: usize, align_mask: usize) -> *mut c_voi
     } else {
         align_mask.saturating_add(1).clamp(16, 4096).next_power_of_two()
     };
-    let size = bytes.max(1).saturating_add(align - 1) & !(align - 1);
+    use obuntu_abi_darwin::marks;
+    let size = marks::room(bytes.max(1)).saturating_add(align - 1) & !(align - 1);
     let ptr = unsafe { aligned_alloc(align, size) };
     if !ptr.is_null() {
         unsafe {
             std::ptr::write_bytes(ptr as *mut u8, 0, size);
         }
+        marks::put(ptr as usize, bytes.max(1), "a value");
         slow_allocs().lock().unwrap().insert(ptr as usize);
     }
     ptr
@@ -149,6 +151,7 @@ pub extern "C" fn swift_slowAlloc(bytes: usize, align_mask: usize) -> *mut c_voi
 
 pub extern "C" fn swift_slowDealloc(ptr: *mut c_void, _bytes: usize, _align_mask: usize) {
     if !ptr.is_null() && slow_allocs().lock().unwrap().remove(&(ptr as usize)) {
+        obuntu_abi_darwin::marks::take(ptr as usize);
         unsafe {
             free(ptr);
         }

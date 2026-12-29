@@ -2619,16 +2619,22 @@ fn meta_init_sync() -> &'static (Mutex<MetaInitState>, std::sync::Condvar) {
     S.get_or_init(|| (Mutex::new(MetaInitState::default()), std::sync::Condvar::new()))
 }
 
-fn wait_metadata_complete(meta: usize) {
+/// What is told of a type that is not finished: its layout can be asked, but an app must not keep
+/// its address where other threads take it from (`MetadataState::NonTransitiveComplete`).
+const NOT_YET: usize = 1;
+
+/// Waits until `meta` is finished, and says how far it is then: 0, or [`NOT_YET`] for a type that
+/// refers to itself, which this very thread is finishing.
+fn wait_metadata_complete(meta: usize) -> usize {
     let me = std::thread::current().id();
     let (lock, cvar) = meta_init_sync();
     let mut state = lock.lock().unwrap();
     loop {
         let Some(&owner) = state.owners.get(&meta) else {
-            break;
+            return 0;
         };
         if owner == me {
-            break;
+            return NOT_YET;
         }
         // Break cross-thread mutually-recursive metadata cycles without deadlocking.
         let mut cur = owner;
@@ -2641,7 +2647,7 @@ fn wait_metadata_complete(meta: usize) {
             cur = next;
         }
         if cycle {
-            break;
+            return NOT_YET;
         }
         state.waiting_on.insert(me, owner);
         state = cvar.wait(state).unwrap();
@@ -2655,6 +2661,17 @@ impl MetadataCompleteGuard {
         let (lock, _) = meta_init_sync();
         lock.lock().unwrap().owners.insert(meta, std::thread::current().id());
         Self(meta)
+    }
+    /// The same for a type that every thread knows the place of: only one finishes it.
+    fn claim(meta: usize) -> Option<Self> {
+        let (lock, _) = meta_init_sync();
+        match lock.lock().unwrap().owners.entry(meta) {
+            std::collections::hash_map::Entry::Occupied(_) => None,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(std::thread::current().id());
+                Some(Self(meta))
+            }
+        }
     }
 }
 impl Drop for MetadataCompleteGuard {
@@ -2684,8 +2701,7 @@ pub extern "C" fn swift_getGenericMetadata(
     let key = (description as usize, key_args);
     let cached = meta_reg().lock().unwrap().generics.get(&key).copied();
     if let Some(cached) = cached {
-        wait_metadata_complete(cached);
-        return MetadataResponse { value: cached as *const c_void, state: 0 };
+        return MetadataResponse { value: cached as *const c_void, state: wait_metadata_complete(cached) };
     }
 
     // The instantiation function allocates the metadata and stores the arguments.
@@ -2711,8 +2727,7 @@ pub extern "C" fn swift_getGenericMetadata(
     let entry = *meta_reg().lock().unwrap().generics.entry(key.clone()).or_insert(meta);
     if entry != meta {
         drop(_complete_guard);
-        wait_metadata_complete(entry);
-        return MetadataResponse { value: entry as *const c_void, state: 0 };
+        return MetadataResponse { value: entry as *const c_void, state: wait_metadata_complete(entry) };
     }
 
     // The completion function resolves the field types and lays the type out.
@@ -4900,10 +4915,7 @@ pub extern "C" fn swift_storeEnumTagMultiPayload(
 }
 
 pub extern "C" fn swift_checkMetadataState(_request: usize, meta: *const c_void) -> MetadataResponse {
-    MetadataResponse {
-        value: meta,
-        state: 0,
-    }
+    MetadataResponse { value: meta, state: wait_metadata_complete(meta as usize) }
 }
 
 pub extern "C" fn swift_getTypeByMangledNameInContextInMetadataState(
@@ -4950,11 +4962,7 @@ pub extern "C" fn swift_getSingletonMetadata(
                 if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
                     let cached = unsafe { &*(cache_ptr as *const AtomicUsize) }.load(Ordering::Acquire);
                     if cached >= 0x1000 {
-                        wait_metadata_complete(cached);
-                        return MetadataResponse {
-                            value: cached as *const c_void,
-                            state: 0,
-                        };
+                        return MetadataResponse { value: cached as *const c_void, state: 0 };
                     }
                 }
                 if !has_resilient_super {
@@ -4963,23 +4971,20 @@ pub extern "C" fn swift_getSingletonMetadata(
                     if meta_rel != 0 {
                         let meta_ptr = (meta_slot as isize).wrapping_add(meta_rel as isize) as usize;
                         if meta_ptr >= 0x1000 && meta_ptr.is_multiple_of(8) {
-                            let _complete_guard = MetadataCompleteGuard::begin(meta_ptr);
-                            if cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8) {
-                                let cell = unsafe { &*(cache_ptr as *const AtomicUsize) };
-                                if let Err(existing) = cell.compare_exchange(
-                                    0,
-                                    meta_ptr,
-                                    Ordering::AcqRel,
-                                    Ordering::Acquire,
-                                ) {
-                                    drop(_complete_guard);
-                                    wait_metadata_complete(existing);
-                                    return MetadataResponse {
-                                        value: existing as *const c_void,
-                                        state: 0,
-                                    };
+                            let cell = (cache_ptr >= 0x1000 && cache_ptr.is_multiple_of(8)).then(|| unsafe { &*(cache_ptr as *const AtomicUsize) });
+                            let done = || cell.is_some_and(|c| c.load(Ordering::Acquire) != 0);
+                            let _guard = loop {
+                                if let Some(g) = MetadataCompleteGuard::claim(meta_ptr) {
+                                    if done() {
+                                        return MetadataResponse { value: meta_ptr as *const c_void, state: 0 };
+                                    }
+                                    break g;
                                 }
-                            }
+                                let state = wait_metadata_complete(meta_ptr);
+                                if state != 0 || done() {
+                                    return MetadataResponse { value: meta_ptr as *const c_void, state };
+                                }
+                            };
                             let comp_slot = base.wrapping_add(off + 8);
                             let comp_rel = unsafe { *(comp_slot as *const i32) };
                             if comp_rel != 0 {
@@ -4992,6 +4997,11 @@ pub extern "C" fn swift_getSingletonMetadata(
                                     comp_ctx.as_mut_ptr() as usize,
                                     base,
                                 );
+                            }
+                            // The app's own code takes it from there without asking, so it is
+                            // put there only when it is finished.
+                            if let Some(c) = cell {
+                                c.store(meta_ptr, Ordering::Release);
                             }
                             return MetadataResponse {
                                 value: meta_ptr as *const c_void,

@@ -2775,6 +2775,9 @@ extern "C" fn linker_arm64_abi_call(ctx: *mut Arm64Context, import_idx: u32) {
 }
 
 fn invoke_host_c_from_arm64(c: &mut Arm64Context, fn_addr: usize, symbol: &str) {
+    if obuntu_abi_darwin::marks::is_on() {
+        obuntu_abi_darwin::marks::caller(c.x[30]);
+    }
     if symbol.is_empty() && call_block_method(c, fn_addr) {
         return;
     }

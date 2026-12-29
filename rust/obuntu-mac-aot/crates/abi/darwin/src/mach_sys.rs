@@ -109,7 +109,8 @@ pub extern "C" fn darwin_malloc_size(ptr: *const c_void) -> usize {
             return sz_fn(cz, ptr);
         }
     }
-    unsafe { malloc_usable_size(ptr as *mut c_void) }
+    // A block with a mark after its end has no more than was asked for.
+    crate::marks::size_of(ptr as usize).unwrap_or_else(|| unsafe { malloc_usable_size(ptr as *mut c_void) })
 }
 
 static DEFAULT_MALLOC_ZONE: [u64; 16] = [0; 16];
