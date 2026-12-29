@@ -40,6 +40,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import dev.obuntu.companion.crypto.ObuntuCrypto
 import dev.obuntu.companion.model.PairedHost
 import dev.obuntu.companion.net.CompanionApi
+import dev.obuntu.companion.screen.ScreenActivity
 import dev.obuntu.companion.security.CompanionStateHolder
 import dev.obuntu.companion.security.DeviceStore
 import dev.obuntu.companion.service.CompanionEventService
@@ -78,7 +79,12 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
         CompanionStateHolder.restoreCleared(store.loadCleared())
-        handleIncomingIntent(intent)
+        // Turning the phone starts this again with the same intent: a used pairing link must not come back
+        if (savedInstanceState == null) handleIncomingIntent(intent) else {
+            selectedTab = savedInstanceState.getInt("tab")
+            incomingQrUri = savedInstanceState.getString("pairing", "")        // empty once pairing is done
+            showPairing = savedInstanceState.getBoolean("showPairing")
+        }
         requestNotificationPermissionIfNeeded()
 
         if (store.activeHost() != null) {
@@ -224,6 +230,10 @@ class MainActivity : FragmentActivity() {
                                     hosts = hosts,
                                     activeHost = host,
                                     nativeInfo = nativeInfo,
+                                    status = status,
+                                    onSeeScreen = { ScreenActivity.open(this@MainActivity) },
+                                    onAskScreen = { runCatching { buildApi(host).askForView(); CompanionStateHolder.setNativeInfo(look(host)) } },
+                                    onLook = { runCatching { CompanionStateHolder.setNativeInfo(look(host)) } },
                                     onSelectHost = { chosen ->
                                         store.setActiveHost(chosen.deviceId)
                                         activeHost = chosen
@@ -268,6 +278,13 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", selectedTab)
+        outState.putString("pairing", incomingQrUri)
+        outState.putBoolean("showPairing", showPairing)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
@@ -301,6 +318,15 @@ class MainActivity : FragmentActivity() {
         /** On screen now: an AI answer shows here, so it does not also ring. */
         @Volatile var visible = false
             private set
+    }
+
+    /** One signed-in connection for the My PC tab's regular look, rebuilt whenever the stored host address changes. */
+    private var looker: Pair<Pair<String, String>, CompanionApi>? = null
+    private suspend fun look(host: PairedHost): dev.obuntu.companion.model.NativeInfo {
+        val fresh = store.listHosts().find { it.deviceId == host.deviceId } ?: host
+        val key = fresh.deviceId to fresh.baseUrl
+        val api = looker?.takeIf { it.first == key }?.second ?: buildApi(fresh).also { looker = key to it }
+        return api.fetchNativeInfo()
     }
 
     private fun buildApi(host: PairedHost): CompanionApi {

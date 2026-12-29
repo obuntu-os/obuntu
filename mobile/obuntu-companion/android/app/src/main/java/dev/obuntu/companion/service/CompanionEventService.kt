@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
@@ -77,7 +78,13 @@ class CompanionEventService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        restartStream()
+        // Opening the app or turning the phone starts this again: a connection that is up stays as it is
+        val up = streamJob?.isActive == true && CompanionStateHolder.status.value == ConnectionStatus.CONNECTED
+        if (up && connectedTo == store.activeHost()?.deviceId) {
+            updateStatusNotification(CompanionStateHolder.statusDetail.value)
+        } else {
+            restartStream()
+        }
         return START_STICKY
     }
 
@@ -95,8 +102,12 @@ class CompanionEventService : Service() {
         super.onDestroy()
     }
 
+    private var connectedTo: String? = null
+    @Volatile private var streaming: CompanionApi? = null
+
     private fun restartStream() {
         streamJob?.cancel()
+        streaming?.let { old -> serviceScope.launch { old.closeEvents() } }      // it is waiting for the network and would not notice
         streamJob = serviceScope.launch {
             var backoffMs = 1_000L
             while (isActive) {
@@ -113,6 +124,8 @@ class CompanionEventService : Service() {
                     continue
                 }
                 val api = CompanionApi(host, kp)
+                streaming = api
+                connectedTo = host.deviceId
                 try {
                     CompanionStateHolder.setStatus(ConnectionStatus.CONNECTING, "Connecting to ${host.deviceName}…")
                     updateStatusNotification("Connecting to ${host.deviceName}...")
@@ -135,10 +148,12 @@ class CompanionEventService : Service() {
                         backoffMs = 1_000L
                         handleEvent(host, event)
                     }
-                    CompanionStateHolder.setStatus(ConnectionStatus.DISCONNECTED, "Stream closed; reconnecting")
+                    ensureActive()                    // replaced by a newer connection: say nothing, or it would show as lost
+                    CompanionStateHolder.setStatus(ConnectionStatus.DISCONNECTED, "Connection lost; trying again")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: CompanionApiException) {
+                    ensureActive()
                     if (e.removed) {
                         store.removeHost(host.deviceId)
                         CompanionStateHolder.setCard(null)
@@ -149,6 +164,7 @@ class CompanionEventService : Service() {
                     }
                     CompanionStateHolder.setStatus(ConnectionStatus.ERROR, e.message ?: "Connection error")
                 } catch (e: java.io.IOException) {
+                    ensureActive()
                     // Can't reach it at this address: try its other one next (Wi-Fi <-> Tailscale), so leaving home or
                     // switching networks just works. The identity key and TLS pin are the same at every address.
                     host.nextAddress()?.let { moved ->
@@ -157,6 +173,7 @@ class CompanionEventService : Service() {
                     }
                     CompanionStateHolder.setStatus(ConnectionStatus.ERROR, "Can't reach your computer right now")
                 } catch (e: Exception) {
+                    ensureActive()
                     CompanionStateHolder.setStatus(ConnectionStatus.ERROR, e.message ?: "Offline")
                 }
 
@@ -409,7 +426,7 @@ class CompanionEventService : Service() {
             .setColor(BRAND_BLUE)
             .setContentTitle(if (a.state == "done") "Your computer has an answer" else "The AI could not answer")
             .setContentText(a.title)
-            .setStyle(NotificationCompat.BigTextStyle().setSummaryText(a.title).bigText(a.text))
+            .setStyle(NotificationCompat.BigTextStyle().setSummaryText(a.title).bigText(dev.obuntu.companion.model.Markdown.plain(a.text)))
             .setAutoCancel(true)
             .setContentIntent(open)
         runCatching { NotificationManagerCompat.from(this).notify(NOTIF_ID_ANSWER, b.build()) }

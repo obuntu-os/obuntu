@@ -270,6 +270,7 @@ def plan_ai(settings: dict, ctx: Context):
         "phone_companion_allowed": ai.get("allow_phone_companion"),
         "phone_polkit_allowed": ai.get("allow_phone_polkit"),
         "phone_admin_commands_allowed": ai.get("allow_phone_admin_commands"),
+        "phone_view_allowed": ai.get("allow_phone_view"),
         "phone_while_locked_allowed": ai.get("allow_phone_while_locked"),
         "phone_require_post_quantum": ai.get("phone_require_post_quantum"),
         "phone_polkit_min_pair_hours": ai.get("phone_polkit_min_pair_hours"),

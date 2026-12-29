@@ -302,6 +302,7 @@ POLICY_WORDS = {
     "ai.allow_phone_companion": ("Phone companion", allowed),
     "ai.allow_phone_polkit": ("Root and permission prompts on phone", allowed),
     "ai.allow_phone_admin_commands": ("Admin commands (sudo / pkexec) on phone", allowed),
+    "ai.allow_phone_view": ("This screen on phone", allowed),
     "ai.allow_phone_while_locked": ("Phone prompts while screen is locked", allowed),
     "ai.phone_require_post_quantum": ("Post-quantum phone passwords required", yesno),
     "ai.phone_polkit_min_pair_hours": ("Phone pairing cooling-off (hours)", str),

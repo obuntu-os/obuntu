@@ -296,6 +296,7 @@ TEXT = {
     ("ai", "allow_phone_companion"): ("Allow the phone companion", "Permit pairing a phone as an AI companion."),
     ("ai", "allow_phone_polkit"): ("Allow root and permission prompts on phone", "Permit administrator password, sudo and USB approval prompts on a paired phone."),
     ("ai", "allow_phone_admin_commands"): ("Allow admin commands on phone", "Permit commands run as administrator (pkexec, GUI sudo) to be approved from a paired phone, which shows the exact command first. Off on each phone until the person turns it on."),
+    ("ai", "allow_phone_view"): ("Allow seeing the screen on phone", "Permit a paired phone to see and, if the person allows it, use this computer's screen. Chat, mail and password windows are never shown. Off on each phone until the person turns it on."),
     ("ai", "allow_phone_while_locked"): ("Allow phone prompts while screen is locked", "Permit approval and authentication prompts on a paired phone while the computer's screen is locked."),
     ("ai", "phone_require_post_quantum"): ("Require post-quantum phone passwords", "Only accept passwords from a paired phone that are encrypted with the ML-KEM-768 + P-256 post-quantum hybrid."),
     ("ai", "phone_polkit_min_pair_hours"): ("Minimum pairing age for phone root prompts (hours)", "Hours a newly paired phone must wait (0 to 720, e.g. 24) before it can answer administrator password, sudo, or USB prompts."),
