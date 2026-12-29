@@ -667,6 +667,9 @@ impl RunLoop {
                     first = first.min(t.latest());
                 }
             }
+            if MAIN_RUNLOOP.get() == Some(&(self.at() as usize)) {
+                fds.extend(ALSO.get().map(|f| f()).unwrap_or_default().into_iter().map(|fd| PollFd { fd, events: POLLIN, revents: 0 }));
+            }
             const LONG: f64 = 1e8;
             let left = Duration::from_secs_f64((first - cf_absolute_time_now()).clamp(0.0, LONG));
             let time = [left.as_secs() as i64, left.subsec_nanos() as i64];
@@ -774,15 +777,22 @@ pub fn cf_runloop_end_wait() {
         }
     }
 }
-/// Waits in the default mode until there is something to do, for so many milliseconds at most.
+/// Waits in the default mode until there is something to do, for so many milliseconds at most. It
+/// is the wait that the last pump told of, whose end the next one tells.
 pub fn cf_runloop_wait_current(ms: i32) {
     let Some(l) = current() else { return };
     let had = l.now.swap(DEFAULT + 1, Ordering::AcqRel);
-    l.tell(K_CF_RUN_LOOP_BEFORE_WAITING);
+    if !l.announced.swap(true, Ordering::AcqRel) {
+        l.tell(K_CF_RUN_LOOP_BEFORE_WAITING);
+    }
     l.wait(cf_absolute_time_now() + f64::from(ms.max(0)) / 1000.0);
-    l.tell(K_CF_RUN_LOOP_AFTER_WAITING);
     l.now.store(had, Ordering::Release);
 }
+/// What else ends the waits of the main run loop: the descriptors this gives.
+pub fn wait_also_for(f: fn() -> Vec<c_int>) {
+    let _ = ALSO.set(f);
+}
+static ALSO: OnceLock<fn() -> Vec<c_int>> = OnceLock::new();
 /// Whether nothing in a mode could ever happen.
 pub fn cf_runloop_is_idle(l: *const c_void, mode: *const c_void) -> bool {
     run_loop(l).is_none_or(|l| l.is_empty(mode_of(mode)))

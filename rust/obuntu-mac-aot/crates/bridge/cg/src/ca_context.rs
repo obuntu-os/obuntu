@@ -389,6 +389,7 @@ fn publish_in_turn() -> Vec<usize> {
                         hdr.scale.store((scale as f32).to_bits(), Ordering::Release);
                         hdr.active_slot.store(next_slot as u32, Ordering::Release);
                         let new_seq = hdr.seq.fetch_add(1, Ordering::Release) + 1;
+                        ring(cid);
                         if std::env::var_os("OBUNTU_MAC_TRACE_METAL").is_some() && new_seq <= 5 {
                             eprintln!("[cacontext] published cid={cid} {w}x{h} seq={new_seq}");
                         }
@@ -486,6 +487,48 @@ pub fn composite_remote_ca_context(cid: u32, dst: &mut CGContext, rect: CGRect) 
     true
 }
 
+unsafe extern "C" {
+    fn utimensat(at: i32, path: *const std::ffi::c_char, times: *const [i64; 4], flags: i32) -> i32;
+    fn inotify_init1(flags: i32) -> i32;
+    fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, what: u32) -> i32;
+    fn read(fd: i32, to: *mut c_void, n: usize) -> isize;
+}
+/// Lets whoever shows a context's picture know that there is a new one: the times of its file
+/// change, which programs can wait for.
+fn ring(cid: u32) {
+    const HERE: i32 = -100;
+    if let Ok(path) = CString::new(ca_context_shm_path(cid).into_os_string().into_encoded_bytes()) {
+        // SAFETY: a path; no times are the time now.
+        unsafe { utimensat(HERE, path.as_ptr(), std::ptr::null(), 0) };
+    }
+}
+/// A descriptor that is ready when a context that this process shows may have a new picture.
+pub fn new_pictures() -> Option<i32> {
+    static BELL: OnceLock<Option<i32>> = OnceLock::new();
+    if hosted_context_ids().is_empty() {
+        return None;
+    }
+    *BELL.get_or_init(|| {
+        const NONBLOCK_CLOEXEC: i32 = 0o2004000;
+        const TIMES: u32 = 4;
+        const MADE: u32 = 0x100;
+        let folder = CString::new(ca_ipc_runtime_dir().into_os_string().into_encoded_bytes()).ok()?;
+        // SAFETY: a path, and a descriptor made here.
+        unsafe {
+            let fd = inotify_init1(NONBLOCK_CLOEXEC);
+            (fd >= 0 && inotify_add_watch(fd, folder.as_ptr(), TIMES | MADE) >= 0).then_some(fd)
+        }
+    })
+}
+/// They are looked at now, whatever rang.
+fn heard() {
+    if let Some(fd) = new_pictures() {
+        let mut b = [0u8; 4096];
+        // SAFETY: room for what is read; it does not wait.
+        while unsafe { read(fd, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+    }
+}
+
 /// Returns `true` if any `CALayerHost` in this process observes a newer `seq` in its remote
 /// `cacontext_<cid>.shm` since the previous poll — used by `app_run` to trigger repaints.
 pub fn any_remote_ca_context_updated() -> bool {
@@ -493,6 +536,7 @@ pub fn any_remote_ca_context_updated() -> bool {
     if cids.is_empty() {
         return false;
     }
+    heard();
     let Ok(mut st) = ctx_store().lock() else { return false };
     let mut updated = false;
     for cid in cids {

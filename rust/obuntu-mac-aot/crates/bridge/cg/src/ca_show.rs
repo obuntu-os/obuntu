@@ -692,6 +692,10 @@ pub(crate) fn convert_time(t: f64, from: usize, to: usize) -> f64 {
 }
 
 /// Goes on with the animations; true while any run, so that they are painted again.
+/// Whether any layer is moving.
+pub fn is_moving() -> bool {
+    ANY.load(Ordering::Acquire)
+}
 pub fn run_animations() -> bool {
     PUMPED.store(CACurrentMediaTime().to_bits(), Ordering::Release);
     advance()

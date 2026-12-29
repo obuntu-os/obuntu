@@ -1528,16 +1528,9 @@ pub fn metadata_vwt(meta: *const c_void) -> *const ValueWitnessTable {
     if addr < 0x1000 || (addr & 7) != 0 || !is_valid_user_ptr(slot, 8) {
         return std::ptr::null();
     }
-    // Guard against 32-bit truncated / unmapped low addresses (< 4 GiB) via zero-fault `mincore`.
-    if addr < 0x1_0000_0000 {
-        extern "C" {
-            fn mincore(addr: *mut c_void, length: usize, vec: *mut u8) -> i32;
-        }
-        let mut present = 0u8;
-        let page = (slot & !0xfff) as *mut c_void;
-        if unsafe { mincore(page, 4096, &mut present) } != 0 {
-            return std::ptr::null();
-        }
+    // What is this low is a number more often than an address.
+    if addr < 0x1_0000_0000 && !obuntu_abi_darwin::mach_sys::is_readable(slot, 8) {
+        return std::ptr::null();
     }
     let vwt_addr = unsafe { *((meta as *const usize).sub(1)) };
     if !is_valid_user_ptr(vwt_addr, 8) {

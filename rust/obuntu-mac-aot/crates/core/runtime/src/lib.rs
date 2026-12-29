@@ -14,6 +14,7 @@ mod arm64_unwind;
 mod arm64_variadic;
 pub mod constants;
 pub mod diag;
+mod exports;
 pub mod linker;
 pub mod unwind_mac;
 

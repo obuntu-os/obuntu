@@ -406,6 +406,9 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
         || obuntu_bridge_cg::take_layer_tree_dirty();
     let ids: Vec<usize> = windows().lock().unwrap().keys().copied().collect();
     let mut active_wayland = 0usize;
+    if remote_updated {
+        crate::pace::lively();
+    }
     let mut resized_events: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
     let mut close_requests: Vec<usize> = Vec::new();
     let mut live_resize_events: Vec<(usize, usize, usize, bool)> = Vec::new();
@@ -449,6 +452,9 @@ pub fn pump_all_windows(timeout_ms: i32) -> usize {
             }
             ws.visible && ws.dirty && !ws.closed
         };
+        if needs_composite || !arrived.is_empty() {
+            crate::pace::lively();
+        }
         for (id, height, ev) in arrived {
             crate::input::handle(id, height, &ev);
         }

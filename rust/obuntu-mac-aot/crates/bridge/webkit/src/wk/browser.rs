@@ -4,6 +4,9 @@
 //! ...), started without a window and driven over WebDriver BiDi. Every app has its own profile under
 //! `~/.local/share/obuntu-mac/<bundle id>/`, so its cookies and sign-ins persist and never mix
 //! with the user's browser profile, which is never opened.
+//!
+//! A browser is large, so there is one only while pages are open and shortly after. What it has
+//! in memory alone, cookies that end with the session, is kept here and given to the next.
 
 use super::bidi::Bidi;
 use super::driver::json::Json;
@@ -11,7 +14,7 @@ use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -26,6 +29,11 @@ pub struct Session {
     child: Mutex<Option<Child>>,
     /// The browser's own first tab, used before opening new ones.
     first_tab: Mutex<Option<String>>,
+    /// Pages of views, and when there was last something to do.
+    open: AtomicUsize,
+    used: Mutex<Instant>,
+    /// It holds data of a store that is never written, so it has to stay.
+    stays: AtomicBool,
     _profile_lock: std::fs::File,
 }
 
@@ -38,6 +46,22 @@ impl Drop for Session {
 impl Session {
     pub fn alive(&self) -> bool {
         self.bidi.alive.load(Ordering::SeqCst)
+    }
+
+    /// A view has a page of it, or no longer.
+    pub fn page_opened(&self) {
+        self.open.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn page_closed(&self) {
+        *lock(&self.used) = Instant::now();
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+    pub fn keep(&self) {
+        self.stays.store(true, Ordering::SeqCst);
+    }
+    fn is_idle(&self) -> bool {
+        const LONG_ENOUGH: Duration = Duration::from_secs(15);
+        self.open.load(Ordering::SeqCst) == 0 && !self.stays.load(Ordering::SeqCst) && lock(&self.used).elapsed() > LONG_ENOUGH
     }
 
     /// A new page; `user_context` selects a private identity.
@@ -277,6 +301,7 @@ pub fn session_for(profile: &Path, headless: bool) -> Result<Arc<Session>, Strin
         let mut all = lock(&SESSIONS);
         all.retain(|(_, _, s)| s.alive());
         if let Some((_, _, s)) = all.iter().find(|(p, h, _)| p == profile && *h == headless) {
+            *lock(&s.used) = Instant::now();
             return Ok(s.clone());
         }
     }
@@ -295,9 +320,69 @@ pub fn session_for(profile: &Path, headless: bool) -> Result<Arc<Session>, Strin
         }
     }
     let (bidi, first_tab) = connected?;
-    let s = Arc::new(Session { bidi, child: Mutex::new(child), first_tab: Mutex::new(first_tab), _profile_lock: profile_lock });
+    let s = Arc::new(Session { bidi, child: Mutex::new(child), first_tab: Mutex::new(first_tab), open: AtomicUsize::new(0), used: Mutex::new(Instant::now()), stays: AtomicBool::new(false), _profile_lock: profile_lock });
+    let kept: Vec<_> = lock(&COOKIES).extract_if(.., |c| c.0 == profile).flat_map(|c| c.1).collect();
+    for c in kept {
+        let _ = s.bidi.call("storage.setCookie", Json::obj().with("cookie", c));
+    }
+    end_when_idle(&s);
     lock(&SESSIONS).push((profile.to_owned(), headless, s.clone()));
     Ok(s)
+}
+
+/// Cookies of browsers that were ended, which only last as long as the app runs.
+static COOKIES: Mutex<Vec<(PathBuf, Vec<Json>)>> = Mutex::new(Vec::new());
+
+fn session_cookies(s: &Session) -> Result<Vec<Json>, String> {
+    let all = s.bidi.call_timeout("storage.getCookies", Json::obj(), Duration::from_secs(5))?;
+    let of = |c: &Json| {
+        ["name", "value", "domain", "path", "httpOnly", "secure", "sameSite"].iter().fold(Json::obj(), |o, k| match c.at(k) {
+            Json::Null => o,
+            v => o.with(k, v.clone()),
+        })
+    };
+    Ok(all.at("cookies").as_array().into_iter().flatten().filter(|c| matches!(c.at("expiry"), Json::Null)).map(of).collect())
+}
+/// Ends a browser if that still holds once its cookies are kept: somebody may ask for it meanwhile.
+fn retire(s: &Arc<Session>, may: impl Fn(&Session) -> bool) -> bool {
+    let Ok(cookies) = session_cookies(s) else { return false };
+    let mut all = lock(&SESSIONS);
+    let Some(i) = all.iter().position(|x| Arc::ptr_eq(&x.2, s)).filter(|_| may(s)) else { return false };
+    let (profile, ..) = all.remove(i);
+    if !cookies.is_empty() {
+        lock(&COOKIES).push((profile, cookies));
+    }
+    drop(all);
+    s.shutdown();
+    true
+}
+/// Ends the browser of a page as if it had been idle.
+#[cfg(test)]
+pub fn retire_now(s: &Arc<Session>) -> bool {
+    retire(s, |_| true)
+}
+/// Ends a browser some time after its last page was closed.
+fn end_when_idle(s: &Arc<Session>) {
+    let s = Arc::downgrade(s);
+    let watch = move || {
+        while let Some(s) = s.upgrade().filter(|s| s.alive()) {
+            if s.is_idle() && retire(&s, Session::is_idle) {
+                return;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    };
+    let _ = std::thread::Builder::new().name("web-browser-idle".into()).spawn(watch);
+}
+
+/// What the browser calls itself to pages, without starting it.
+pub fn own_user_agent() -> Option<String> {
+    let program = std::fs::canonicalize(browser_command()?.first()?).ok()?;
+    let about = std::fs::read_to_string(program.parent()?.join("platform.ini")).ok()?;
+    let version: u32 = about.lines().find_map(|l| l.strip_prefix("Milestone="))?.split('.').next()?.parse().ok()?;
+    let machine = std::env::consts::ARCH;
+    Some(format!("Mozilla/5.0 (X11; Linux {machine}; rv:{version}.0) Gecko/20100101 Firefox/{version}.0"))
 }
 
 fn connect(url: &str) -> Result<(Arc<Bidi>, Option<String>), String> {

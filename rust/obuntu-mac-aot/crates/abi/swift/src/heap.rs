@@ -50,7 +50,6 @@ fn is_valid_heap_ptr(obj: *const SwiftHeapObject) -> bool {
 extern "C" {
     fn aligned_alloc(align: usize, size: usize) -> *mut c_void;
     fn free(ptr: *mut c_void);
-    fn mincore(addr: *mut c_void, length: usize, vec: *mut u8) -> i32;
 }
 
 /// Verifies that the memory range `[ptr, ptr + 48)` is mapped in the Linux page tables before
@@ -61,11 +60,8 @@ fn is_mapped_readable(ptr: *const c_void) -> bool {
     if addr < 0x10000 || (addr & 7) != 0 || (addr >> 48) != 0 {
         return false;
     }
-    let page = (addr & !4095) as *mut c_void;
-    let off = addr & 4095;
-    let len = if off + 48 > 4096 { 8192 } else { 4096 };
-    let mut vec = [0u8; 2];
-    unsafe { mincore(page, len, vec.as_mut_ptr()) == 0 }
+    const HEAD: usize = 48;
+    obuntu_abi_darwin::mach_sys::is_readable(addr, HEAD)
 }
 
 static SWIFT_ALLOCATED_OBJECTS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();

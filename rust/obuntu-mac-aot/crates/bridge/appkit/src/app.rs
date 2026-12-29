@@ -395,6 +395,7 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
     let started = *EVENT_LOOP_STARTED.get_or_init(Instant::now);
 
     quit_on_sigterm();
+    crate::pace::begin();
 
     while APP_RUNNING.load(Ordering::Acquire) {
         if QUIT_REQUESTED.load(Ordering::Acquire) && !QUIT_SENT.swap(true, Ordering::AcqRel) {
@@ -409,7 +410,7 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
             objc_msgSend(app, intern_sel("sendEvent:"), ev as usize, 0, 0, 0);
         }
         let cf_work = runloop::cf_runloop_pump_current(16);
-        let active = pump_all_windows(if cf_work { 0 } else { 16 });
+        let active = pump_all_windows(0);
         if active > 0 {
             had_active_window = true;
         }
@@ -439,11 +440,11 @@ extern "C" fn app_run(app: *mut c_void, _sel: *const c_char, _: usize, _: usize,
         if let Some(limit) = auto_close {
             auto_close_tick(app, started.elapsed(), limit);
         }
-        if active == 0 && !cf_work {
-            if had_active_window && auto_close.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(8));
+        if active == 0 && !cf_work && had_active_window && auto_close.is_none() {
+            break;
+        }
+        if !cf_work && !crate::events::has_queued_events() {
+            runloop::cf_runloop_wait_current(crate::pace::rest());
         }
     }
     if !shot_saved {
@@ -651,7 +652,7 @@ extern "C" fn app_next_event(app: *mut c_void, _sel: *const c_char, mask: u64, u
         let now = Instant::now();
         match deadline {
             Some(d) if d > now => {
-                let ms = (d - now).as_millis().min(16) as i32;
+                let ms = (d - now).as_millis().min(crate::pace::rest() as u128) as i32;
                 wait_in(mode, ms.max(1));
             }
             _ => return std::ptr::null_mut(),

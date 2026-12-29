@@ -270,6 +270,7 @@ extern "C" fn dealloc(this: Id, _: Sel) {
         s.page.take()
     };
     if let Some(p) = page {
+        p.session.page_closed();
         p.session.bidi.unroute(&p.context);
         p.session.bidi.unroute(&page::channel_of(&v));
         p.session.bidi.tell("browsingContext.close", super::bidi::context_target(&p.context));

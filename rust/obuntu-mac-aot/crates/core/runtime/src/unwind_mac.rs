@@ -1,16 +1,14 @@
-//! Mach-O x86_64 C++ exception unwinding (`__TEXT,__unwind_info` + `__TEXT,__eh_frame`)
-//! registered with host `libgcc_s.so.1` via `__register_frame`.
+//! C++ and Objective-C exceptions through the code of x86_64 Mac programs.
 //!
-//! macOS x86_64 binaries encode almost all functions in Apple's compact unwind format
-//! (`__TEXT,__unwind_info`) with complex functions spilling into `__TEXT,__eh_frame`.
-//! Host `libc++abi.so.1` / `libgcc_s.so.1` only understands DWARF `.eh_frame`, so we
-//! translate `__unwind_info` + relocate `__eh_frame` into a 0-terminated DWARF `.eh_frame`
-//! table using absolute 64-bit pointers and register it once each image's GOT is bound.
+//! `libgcc_s` asks `_Unwind_Find_FDE` how each function's frame is laid out. The engine answers
+//! that itself for a Mac program's code, from Apple's compact table (`__unwind_info`) and what
+//! that leaves to `__eh_frame`: an entry is made when a frame is first gone through, as few ever
+//! are, and a browser has half a million functions.
 
 use obuntu_macho::Arch;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const UNWIND_HAS_LSDA: u32 = 0x4000_0000;
@@ -301,144 +299,78 @@ fn emit_fde(
     buf[start..start + 4].copy_from_slice(&body_len.to_le_bytes());
 }
 
-fn build_eh_frame_from_unwind_info(base: u64, ui: &[u8]) -> Option<Vec<u8>> {
-    if ui.len() < 28 || rd32(ui, 0)? != 1 {
+/// What the compact table says of the function an address is in.
+struct Compact {
+    start: u64,
+    end: u64,
+    encoding: u32,
+    /// The function that handles its exceptions, and what that is given.
+    personality: u64,
+    lsda: u64,
+}
+/// The last of `n` ordered numbers that is not above `v`.
+fn last_not_above(n: usize, v: u32, at: impl Fn(usize) -> Option<u32>) -> Option<usize> {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if at(mid)? <= v { lo = mid + 1 } else { hi = mid }
+    }
+    lo.checked_sub(1)
+}
+fn find_compact(base: u64, ui: &[u8], pc: u64) -> Option<Compact> {
+    if rd32(ui, 0)? != 1 {
         return None;
     }
-    let common_off = rd32(ui, 4)? as usize;
-    let common_cnt = rd32(ui, 8)? as usize;
-    let pers_off = rd32(ui, 12)? as usize;
-    let pers_cnt = rd32(ui, 16)? as usize;
-    let idx_off = rd32(ui, 20)? as usize;
-    let idx_cnt = rd32(ui, 24)? as usize;
-    if idx_cnt < 2 {
+    let word = |i: usize| rd32(ui, i * 4).map(|v| v as usize);
+    let (common, common_n, handlers, handlers_n, index, index_n) = (word(1)?, word(2)?, word(3)?, word(4)?, word(5)?, word(6)?);
+    let pc = u32::try_from(pc.checked_sub(base)?).ok()?;
+    // Each part of the index says where its functions begin, a page of them and their handlers' data.
+    const PART: usize = 12;
+    let part = last_not_above(index_n, pc, |i| rd32(ui, index + i * PART))?;
+    if part + 1 >= index_n {
         return None;
     }
-
-    let mut common = Vec::with_capacity(common_cnt);
-    for i in 0..common_cnt {
-        common.push(rd32(ui, common_off + i * 4)?);
-    }
-
-    let mut personalities = Vec::with_capacity(pers_cnt);
-    for i in 0..pers_cnt {
-        let got_rel = rd32(ui, pers_off + i * 4)? as u64;
-        let ptr = if got_rel != 0 {
-            unsafe { ((base + got_rel) as *const u64).read_unaligned() }
-        } else {
-            0
-        };
-        personalities.push(ptr);
-    }
-
-    let first_lsda_off = rd32(ui, idx_off + 8)? as usize;
-    let last_lsda_off = rd32(ui, idx_off + (idx_cnt - 1) * 12 + 8)? as usize;
-    let mut lsda_map: HashMap<u32, u32> = HashMap::new();
-    if last_lsda_off >= first_lsda_off && last_lsda_off <= ui.len() {
-        let mut p = first_lsda_off;
-        while p + 8 <= last_lsda_off {
-            let fn_off = rd32(ui, p)?;
-            let lsda_off = rd32(ui, p + 4)?;
-            lsda_map.insert(fn_off, lsda_off);
-            p += 8;
-        }
-    }
-
-    let mut entries: Vec<(u32, u32)> = Vec::new();
-    for i in 0..(idx_cnt - 1) {
-        let e_off = idx_off + i * 12;
-        let page_fn_base = rd32(ui, e_off)?;
-        let page_off = rd32(ui, e_off + 4)? as usize;
-        if page_off == 0 || page_off + 8 > ui.len() {
-            continue;
-        }
-        let kind = rd32(ui, page_off)?;
-        if kind == SECOND_LEVEL_REGULAR {
-            let ent_off = rd16(ui, page_off + 4)? as usize;
-            let ent_cnt = rd16(ui, page_off + 6)? as usize;
-            for j in 0..ent_cnt {
-                let p = page_off + ent_off + j * 8;
-                if let (Some(fo), Some(enc)) = (rd32(ui, p), rd32(ui, p + 4)) {
-                    entries.push((fo, enc));
-                }
-            }
-        } else if kind == SECOND_LEVEL_COMPRESSED {
-            let ent_off = rd16(ui, page_off + 4)? as usize;
-            let ent_cnt = rd16(ui, page_off + 6)? as usize;
-            let encs_off = rd16(ui, page_off + 8)? as usize;
-            let encs_cnt = rd16(ui, page_off + 10)? as usize;
-            for j in 0..ent_cnt {
-                let Some(word) = rd32(ui, page_off + ent_off + j * 4) else {
-                    break;
-                };
-                let fo = page_fn_base.wrapping_add(word & 0x00ff_ffff);
-                let idx = (word >> 24) as usize;
-                let enc = if idx < common.len() {
-                    common[idx]
-                } else {
-                    let local = idx - common.len();
-                    if local < encs_cnt {
-                        rd32(ui, page_off + encs_off + local * 4).unwrap_or(0)
-                    } else {
-                        0
-                    }
-                };
-                entries.push((fo, enc));
-            }
-        }
-    }
-    let sentinel_end = rd32(ui, idx_off + (idx_cnt - 1) * 12)?;
-    if entries.is_empty() {
+    let at = index + part * PART;
+    let (first, page, data) = (rd32(ui, at)?, rd32(ui, at + 4)? as usize, rd32(ui, at + 8)? as usize);
+    let (next_part, data_end) = (rd32(ui, at + PART)?, rd32(ui, at + PART + 8)? as usize);
+    if page == 0 {
         return None;
     }
-
-    let mut eh = Vec::with_capacity(entries.len() * 48);
-    let cie_none = emit_cie(&mut eh, None);
-    let mut cie_pers: Vec<Option<usize>> = Vec::with_capacity(personalities.len());
-    for &p in &personalities {
-        cie_pers.push(if p != 0 { Some(emit_cie(&mut eh, Some(p))) } else { None });
-    }
-
-    for i in 0..entries.len() {
-        let (fn_off, enc) = entries[i];
-        let next_off = if i + 1 < entries.len() {
-            entries[i + 1].0
-        } else {
-            sentinel_end
-        };
-        if next_off <= fn_off {
-            continue;
+    let (entries, n) = (page + rd16(ui, page + 4)? as usize, rd16(ui, page + 6)? as usize);
+    let (start, end, encoding) = match rd32(ui, page)? {
+        SECOND_LEVEL_REGULAR => {
+            let start = |i: usize| rd32(ui, entries + i * 8);
+            let i = last_not_above(n, pc, start)?;
+            (start(i)?, if i + 1 < n { start(i + 1)? } else { next_part }, rd32(ui, entries + i * 8 + 4)?)
         }
-        let mode = enc & UNWIND_MODE_MASK;
-        if mode == MODE_DWARF {
-            continue;
+        SECOND_LEVEL_COMPRESSED => {
+            const OFFSET: u32 = 0x00ff_ffff;
+            let entry = |i: usize| rd32(ui, entries + i * 4);
+            let start = |i: usize| Some(first.wrapping_add(entry(i)? & OFFSET));
+            let i = last_not_above(n, pc, start)?;
+            let which = (entry(i)? >> 24) as usize;
+            let encoding = if which < common_n { rd32(ui, common + which * 4)? } else { rd32(ui, page + rd16(ui, page + 8)? as usize + (which - common_n) * 4)? };
+            (start(i)?, if i + 1 < n { start(i + 1)? } else { next_part }, encoding)
         }
-        let pidx = ((enc & UNWIND_PERSONALITY_MASK) >> 28) as usize;
-        let (cie_off, has_pers) = if pidx > 0 && pidx <= cie_pers.len() {
-            match cie_pers[pidx - 1] {
-                Some(co) => (co, true),
-                None => (cie_none, false),
-            }
-        } else {
-            (cie_none, false)
-        };
-        let lsda = if has_pers && (enc & UNWIND_HAS_LSDA) != 0 {
-            lsda_map.get(&fn_off).map(|&o| base + o as u64).unwrap_or(0)
-        } else {
-            0
-        };
-        emit_fde(
-            &mut eh,
-            cie_off,
-            has_pers,
-            base + fn_off as u64,
-            (next_off - fn_off) as u64,
-            lsda,
-            enc,
-        );
+        _ => return None,
+    };
+    let handler = ((encoding & UNWIND_PERSONALITY_MASK) >> 28) as usize;
+    let personality = match handler {
+        1.. if handler <= handlers_n => {
+            let slot = rd32(ui, handlers + (handler - 1) * 4)? as u64;
+            // SAFETY: a slot of the image's own, which its imports were written to.
+            if slot == 0 { 0 } else { unsafe { ((base + slot) as *const u64).read_unaligned() } }
+        }
+        _ => 0,
+    };
+    let mut lsda = 0;
+    if personality != 0 && encoding & UNWIND_HAS_LSDA != 0 && data_end >= data {
+        let all = (data_end - data) / 8;
+        if let Some(i) = last_not_above(all, start, |i| rd32(ui, data + i * 8)).filter(|i| rd32(ui, data + i * 8) == Some(start)) {
+            lsda = base + rd32(ui, data + i * 8 + 4)? as u64;
+        }
     }
-
-    Some(eh)
+    Some(Compact { start: base + start as u64, end: base + end as u64, encoding, personality, lsda })
 }
 
 fn decode_eh_raw(b: &[u8], p: &mut usize, enc: u8) -> Option<u64> {
@@ -494,7 +426,10 @@ fn decode_eh_ptr(b: &[u8], p: &mut usize, base_addr: u64, enc: u8) -> Option<u64
     Some(val)
 }
 
-fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
+/// Copies one record and the one it goes by, with addresses as they are; says where it is then.
+fn relocated_record(out: &mut Vec<u8>, eh_addr: u64, src: &[u8], record: usize) -> Option<usize> {
+    let shared = (record + 4).checked_sub(rd32(src, record + 4)? as usize)?;
+    let mut found = None;
     struct CieMeta {
         new_off: usize,
         orig_has_z: bool,
@@ -503,8 +438,7 @@ fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
         lsda_enc: Option<u8>,
     }
     let mut cies: HashMap<usize, CieMeta> = HashMap::new();
-    let mut pos = 0usize;
-    while pos + 4 <= src.len() {
+    for pos in [shared, record] {
         let Some(len) = rd32(src, pos) else { break };
         if len == 0 || len == 0xffff_ffff {
             break;
@@ -516,19 +450,19 @@ fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
         let id = rd32(src, pos + 4).unwrap_or(0);
         if id == 0 {
             let mut q = pos + 8;
-            let Some(&ver) = src.get(q) else { pos = rec_end; continue };
+            let Some(&ver) = src.get(q) else { return None };
             q += 1;
-            let Some(nul_rel) = src[q..rec_end].iter().position(|&c| c == 0) else { pos = rec_end; continue };
+            let Some(nul_rel) = src[q..rec_end].iter().position(|&c| c == 0) else { return None };
             let aug = &src[q..q + nul_rel];
             q += nul_rel + 1;
-            let Some(code_align) = read_uleb(src, &mut q) else { pos = rec_end; continue };
-            let Some(data_align) = read_sleb(src, &mut q) else { pos = rec_end; continue };
+            let Some(code_align) = read_uleb(src, &mut q) else { return None };
+            let Some(data_align) = read_sleb(src, &mut q) else { return None };
             let ra_reg = if ver == 1 {
-                let Some(&b) = src.get(q) else { pos = rec_end; continue };
+                let Some(&b) = src.get(q) else { return None };
                 q += 1;
                 b as u64
             } else {
-                let Some(v) = read_uleb(src, &mut q) else { pos = rec_end; continue };
+                let Some(v) = read_uleb(src, &mut q) else { return None };
                 v
             };
             let orig_has_z = aug.first() == Some(&b'z');
@@ -634,11 +568,11 @@ fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
                 });
             }
         } else {
-            let Some(orig_cie) = (pos + 4).checked_sub(id as usize) else { pos = rec_end; continue };
-            let Some(meta) = cies.get(&orig_cie) else { pos = rec_end; continue };
+            let Some(orig_cie) = (pos + 4).checked_sub(id as usize) else { return None };
+            let Some(meta) = cies.get(&orig_cie) else { return None };
             let mut q = pos + 8;
-            let Some(pc_begin) = decode_eh_ptr(src, &mut q, eh_addr, meta.fde_enc) else { pos = rec_end; continue };
-            let Some(pc_range) = decode_eh_raw(src, &mut q, meta.fde_enc) else { pos = rec_end; continue };
+            let Some(pc_begin) = decode_eh_ptr(src, &mut q, eh_addr, meta.fde_enc) else { return None };
+            let Some(pc_range) = decode_eh_raw(src, &mut q, meta.fde_enc) else { return None };
             let mut lsda = 0u64;
             let mut ok = pc_begin != 0 && pc_range != 0;
             if ok && meta.orig_has_z {
@@ -664,6 +598,7 @@ fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
             if ok && q <= rec_end {
                 let cfa_insns = &src[q..rec_end];
                 let start = out.len();
+                found = Some(start);
                 out.extend_from_slice(&0u32.to_le_bytes());
                 let cie_ptr = (out.len() - meta.new_off) as u32;
                 out.extend_from_slice(&cie_ptr.to_le_bytes());
@@ -683,113 +618,189 @@ fn append_relocated_eh_frame(out: &mut Vec<u8>, eh_addr: u64, src: &[u8]) {
                 out[start..start + 4].copy_from_slice(&blen.to_le_bytes());
             }
         }
-        pos = rec_end;
     }
+    found
 }
 
-unsafe extern "C" {
-    fn dlopen(name: *const i8, flags: i32) -> *mut c_void;
-    fn dlsym(h: *mut c_void, name: *const i8) -> *mut c_void;
-}
-
-type RegisterFrameFn = unsafe extern "C" fn(*const u8);
-
-fn register_frame_fn() -> Option<RegisterFrameFn> {
-    static FN: OnceLock<Option<RegisterFrameFn>> = OnceLock::new();
-    *FN.get_or_init(|| unsafe {
-        let h = dlopen(b"libgcc_s.so.1\0".as_ptr() as *const i8, 0x102);
-        let sym = dlsym(
-            if h.is_null() { std::ptr::null_mut() } else { h },
-            b"__register_frame\0".as_ptr() as *const i8,
-        );
-        if sym.is_null() {
-            None
-        } else {
-            Some(std::mem::transmute::<*mut c_void, RegisterFrameFn>(sym))
+/// Where the functions of `__eh_frame` are: for programs that have no compact table, and for what
+/// it says nothing of.
+fn index_of_records(eh_addr: u64, src: &[u8]) -> Vec<(u64, u64, u32)> {
+    let mut all = Vec::new();
+    let mut shared: HashMap<usize, Option<u8>> = HashMap::new();
+    let mut pos = 0;
+    while let Some(len) = rd32(src, pos).filter(|l| (4..u32::MAX).contains(l)) {
+        let end = pos + 4 + len as usize;
+        if end > src.len() {
+            break;
         }
+        let id = rd32(src, pos + 4).unwrap_or(0) as usize;
+        if id != 0 {
+            let of = (pos + 4).wrapping_sub(id);
+            let how = *shared.entry(of).or_insert_with(|| address_encoding(src, of));
+            let mut q = pos + 8;
+            if let Some((start, size)) = how.and_then(|e| Some((decode_eh_ptr(src, &mut q, eh_addr, e)?, decode_eh_raw(src, &mut q, e)?))) {
+                if start != 0 && size != 0 {
+                    all.push((start, start + size, pos as u32));
+                }
+            }
+        }
+        pos = end;
+    }
+    all.sort_unstable();
+    all
+}
+/// How the records that go by one of the shared kind write addresses.
+fn address_encoding(src: &[u8], at: usize) -> Option<u8> {
+    let end = at + 4 + rd32(src, at)? as usize;
+    let mut q = at + 9;
+    let text = src.get(q..end)?;
+    let text = &text[..text.iter().position(|c| *c == 0)?];
+    q += text.len() + 1;
+    if text.first() != Some(&b'z') {
+        return Some(DW_EH_PE_ABSPTR);
+    }
+    read_uleb(src, &mut q)?;
+    read_sleb(src, &mut q)?;
+    if src[at + 8] == 1 { q += 1 } else { read_uleb(src, &mut q)?; }
+    read_uleb(src, &mut q)?;
+    for c in &text[1..] {
+        match c {
+            b'R' => return src.get(q).copied(),
+            b'L' => q += 1,
+            b'P' => {
+                let e = *src.get(q)?;
+                q += 1;
+                decode_eh_raw(src, &mut q, e)?;
+            }
+            _ => {}
+        }
+    }
+    Some(DW_EH_PE_ABSPTR)
+}
+
+/// The code of a program, and its tables.
+struct Image {
+    start: u64,
+    end: u64,
+    compact: &'static [u8],
+    frames: (u64, &'static [u8]),
+    records: OnceLock<Vec<(u64, u64, u32)>>,
+}
+/// They are only ever added to, so a signal handler can go through them.
+const MOST: usize = 4096;
+static IMAGES: [AtomicPtr<Image>; MOST] = [const { AtomicPtr::new(std::ptr::null_mut()) }; MOST];
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Has exceptions go through the code of a program.
+pub fn register_sections(arch: Arch, base: u64, size: usize, unwind_info: Option<(u64, usize)>, eh_frame: Option<(u64, usize)>) {
+    if arch != Arch::X86_64 || unwind_info.is_none() && eh_frame.is_none() {
+        return;
+    }
+    // SAFETY: parts of the image, which stays.
+    let of = |p: Option<(u64, usize)>| p.map_or(&[][..], |(at, n)| unsafe { std::slice::from_raw_parts(at as *const u8, n) });
+    let i = Image { start: base, end: base + size as u64, compact: of(unwind_info), frames: (eh_frame.map_or(0, |e| e.0), of(eh_frame)), records: OnceLock::new() };
+    let at = COUNT.fetch_add(1, Ordering::AcqRel);
+    assert!(at < MOST, "more than {MOST} parts of programs");
+    IMAGES[at].store(Box::into_raw(Box::new(i)), Ordering::Release);
+}
+fn image_of(pc: u64) -> Option<&'static Image> {
+    IMAGES[..COUNT.load(Ordering::Acquire).min(MOST)].iter().rev().find_map(|i| {
+        // SAFETY: never freed.
+        unsafe { i.load(Ordering::Acquire).as_ref() }.filter(|i| (i.start..i.end).contains(&pc))
     })
 }
 
-struct PendingImage {
-    base: u64,
-    unwind_info: Option<(u64, usize)>,
-    eh_frame: Option<(u64, usize)>,
+/// An entry as `libgcc_s` reads it: the record, and the function it is of.
+#[derive(Clone, Copy)]
+struct Entry {
+    record: usize,
+    start: u64,
+    end: u64,
 }
-
-static REGISTERED_TABLES: OnceLock<Mutex<Vec<Vec<u8>>>> = OnceLock::new();
-static PENDING_IMAGES: OnceLock<Mutex<Vec<PendingImage>>> = OnceLock::new();
-static HAS_PENDING: AtomicBool = AtomicBool::new(false);
-
-/// Register `__TEXT,__unwind_info` and `__TEXT,__eh_frame` for a bound x86_64 Mach-O image
-/// with host `libgcc_s.so.1` so C++ `try/catch` (`__cxa_throw`) unwinds cleanly through guest frames.
-pub fn register_sections(
-    arch: Arch,
-    image_base: u64,
-    unwind_info: Option<(u64, usize)>,
-    eh_frame: Option<(u64, usize)>,
-) {
-    if arch != Arch::X86_64 {
-        return;
-    }
-    if unwind_info.is_some() || eh_frame.is_some() {
-        PENDING_IMAGES
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(PendingImage {
-                base: image_base,
-                unwind_info,
-                eh_frame,
-            });
-        HAS_PENDING.store(true, Ordering::Release);
-        ensure_registered();
-    }
-}
-
-/// Materialize and register any queued `__unwind_info` / `__eh_frame` tables with `libgcc_s`.
-pub fn ensure_registered() {
-    if !HAS_PENDING.load(Ordering::Acquire) {
-        return;
-    }
-    let Some(pending_lock) = PENDING_IMAGES.get() else {
-        HAS_PENDING.store(false, Ordering::Release);
-        return;
+fn make(i: &Image, pc: u64) -> Option<Entry> {
+    let (at, src) = i.frames;
+    let copied = |record: usize, start: u64, end: u64| {
+        let mut out = Vec::new();
+        let own = relocated_record(&mut out, at, src, record)?;
+        Some(Entry { record: out.leak().as_ptr() as usize + own, start, end })
     };
-    let mut g = pending_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if g.is_empty() {
-        HAS_PENDING.store(false, Ordering::Release);
-        return;
-    }
-    let batch: Vec<PendingImage> = std::mem::take(&mut *g);
-    let Some(reg) = register_frame_fn() else {
-        HAS_PENDING.store(false, Ordering::Release);
-        return;
+    let recorded = |pc: u64| {
+        let all = i.records.get_or_init(|| index_of_records(at, src));
+        let (start, end, record) = *all[..all.partition_point(|r| r.0 <= pc)].last().filter(|r| pc < r.1)?;
+        copied(record as usize, start, end)
     };
-    let tables = REGISTERED_TABLES.get_or_init(|| Mutex::new(Vec::new()));
-    let mut tg = tables.lock().unwrap_or_else(|e| e.into_inner());
-    for item in batch {
-        let mut eh = match item.unwind_info {
-            Some((ui_addr, ui_size)) => {
-                let ui = unsafe { std::slice::from_raw_parts(ui_addr as *const u8, ui_size) };
-                build_eh_frame_from_unwind_info(item.base, ui).unwrap_or_default()
+    let Some(c) = find_compact(i.start, i.compact, pc) else { return recorded(pc) };
+    match c.encoding & UNWIND_MODE_MASK {
+        MODE_DWARF => {
+            // It says where the record is, if that is near enough.
+            const NEAR: u32 = 0x00ff_ffff;
+            let near = (c.encoding & NEAR) as usize;
+            return if near != 0 { copied(near, c.start, c.end) } else { None }.or_else(|| recorded(pc));
+        }
+        0 => {
+            if let Some(e) = recorded(pc) {
+                return Some(e);
             }
-            None => Vec::new(),
-        };
-        if let Some((eh_addr, eh_size)) = item.eh_frame {
-            let raw = unsafe { std::slice::from_raw_parts(eh_addr as *const u8, eh_size) };
-            append_relocated_eh_frame(&mut eh, eh_addr, raw);
         }
-        if !eh.is_empty() {
-            eh.extend_from_slice(&0u32.to_le_bytes());
-            let ptr = eh.as_ptr();
-            tg.push(eh);
-            unsafe { reg(ptr) };
-        }
+        _ => {}
     }
-    if g.is_empty() {
-        HAS_PENDING.store(false, Ordering::Release);
-    }
+    let mut out = Vec::new();
+    let shared = emit_cie(&mut out, (c.personality != 0).then_some(c.personality));
+    let own = out.len();
+    emit_fde(&mut out, shared, c.personality != 0, c.start, c.end - c.start, c.lsda, c.encoding);
+    Some(Entry { record: out.leak().as_ptr() as usize + own, start: c.start, end: c.end })
 }
+fn entry(pc: u64) -> Option<Entry> {
+    static MADE: Mutex<BTreeMap<u64, Entry>> = Mutex::new(BTreeMap::new());
+    let i = image_of(pc)?;
+    let had = |all: &BTreeMap<u64, Entry>| all.range(..=pc).next_back().map(|e| *e.1).filter(|e| pc < e.end);
+    // A signal may have come while this thread had it: then one is made without it.
+    if let Some(e) = MADE.try_lock().ok().and_then(|all| had(&all)) {
+        return Some(e);
+    }
+    let e = make(i, pc)?;
+    if let Ok(mut all) = MADE.try_lock() {
+        all.insert(e.start, e);
+    }
+    Some(e)
+}
+
+#[repr(C)]
+pub struct Bases {
+    text: usize,
+    data: usize,
+    function: usize,
+}
+type Find = unsafe extern "C" fn(*const c_void, *mut Bases) -> *const c_void;
+unsafe extern "C" {
+    fn dlsym(h: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+}
+/// Takes the place of the one in `libgcc_s`, which calls it for each frame it goes through.
+///
+/// # Safety
+/// `bases` has room for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _Unwind_Find_FDE(pc: *const c_void, bases: *mut Bases) -> *const c_void {
+    if let Some(e) = entry(pc as u64) {
+        unsafe { *bases = Bases { text: 0, data: 0, function: e.start as usize } };
+        return e.record as *const c_void;
+    }
+    static THEIRS: AtomicUsize = AtomicUsize::new(0);
+    let mut f = THEIRS.load(Ordering::Acquire);
+    if f == 0 {
+        const NEXT: *mut c_void = -1isize as *mut c_void;
+        f = unsafe { dlsym(NEXT, c"_Unwind_Find_FDE".as_ptr()) } as usize;
+        THEIRS.store(f, Ordering::Release);
+    }
+    if f == 0 {
+        return std::ptr::null();
+    }
+    let f: Find = unsafe { std::mem::transmute(f) };
+    unsafe { f(pc, bases) }
+}
+/// Keeps it in the program: nothing here calls it.
+#[used]
+static FIND: Find = _Unwind_Find_FDE;
 
 #[cfg(test)]
 mod tests {
@@ -810,5 +821,37 @@ mod tests {
         assert!(buf.len().is_multiple_of(8));
         emit_fde(&mut buf, cie, true, 0x1000_0000, 0x100, 0x2000_0000, MODE_RBP_FRAME);
         assert!(buf.len().is_multiple_of(8));
+    }
+
+    /// A table's head and index, for two pages that follow.
+    fn table() -> Vec<u8> {
+        let mut t: Vec<u32> = vec![1, 28, 1, 32, 1, 36, 3];
+        t.push(MODE_RBP_FRAME); // the common encoding
+        t.push(0); // the handler's slot: none
+        // where functions begin, a page of them, their handlers' data
+        t.extend([0x1000, 96, 72, 0x3000, 112, 80, 0x5000, 0, 88]);
+        t.extend([0x1000, 0x9000, 0x3010, 0x9100]); // functions and their data
+        t.extend([0, 0]);
+        t.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+    #[test]
+    fn a_function_is_found_in_apples_table() {
+        let mut t = table();
+        // The first page: header of 12 bytes, two entries, one encoding.
+        let page: Vec<u8> = [3u32, 12 | 2 << 16, 20 | 1 << 16, 0, 1 << 24 | 0x40, MODE_STACK_IMMD | 2 << 16].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let first = t.len() as u32;
+        t.extend(page);
+        t[36 + 4..36 + 8].copy_from_slice(&first.to_le_bytes());
+        let second = t.len() as u32;
+        t.extend([2u32, 8 | 1 << 16, 0x3010, MODE_DWARF | 0x44].iter().flat_map(|w| w.to_le_bytes()));
+        t[48 + 4..48 + 8].copy_from_slice(&second.to_le_bytes());
+        const BASE: u64 = 0x10_0000;
+        let find = |pc: u64| find_compact(BASE, &t, BASE + pc).map(|c| (c.start - BASE, c.end - BASE, c.encoding));
+        assert_eq!(find(0xfff), None);
+        assert_eq!(find(0x1000), Some((0x1000, 0x1040, MODE_RBP_FRAME)));
+        assert_eq!(find(0x103f), Some((0x1000, 0x1040, MODE_RBP_FRAME)));
+        assert_eq!(find(0x1040), Some((0x1040, 0x3000, MODE_STACK_IMMD | 2 << 16)));
+        assert_eq!(find(0x3010), Some((0x3010, 0x5000, MODE_DWARF | 0x44)));
+        assert_eq!((find(0x3000), find(0x5000)), (None, None));
     }
 }

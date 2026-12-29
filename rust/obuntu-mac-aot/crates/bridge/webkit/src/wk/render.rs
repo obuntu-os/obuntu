@@ -1,8 +1,8 @@
 //! What a web view shows and the input it takes.
 //!
 //! The browser has no window. While a view is on screen, its page is captured as an image that
-//! `drawRect:` paints: often while something is happening, otherwise a few times a second, and
-//! the view is only redrawn when the image changed. Mouse, scroll and key events are replayed
+//! `drawRect:` paints: often while something is happening, and seldom once the page has said that
+//! it tells of changes and nothing does. The view is only redrawn when the image changed. Mouse, scroll and key events are replayed
 //! in the page. The browser does not draw a text cursor into captures, so the view draws one.
 
 use super::bidi::context_target;
@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 const BUSY: Duration = Duration::from_millis(65);
 const QUIET: Duration = Duration::from_millis(250);
+/// For a page that says when it changes.
+const STILL: Duration = Duration::from_millis(2000);
 const BLINK: Duration = Duration::from_millis(530);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +45,9 @@ pub struct Picture {
     hash: u64,
     on_screen: bool,
     busy_until: Option<Instant>,
+    /// The page tells of its changes.
+    pub tells: bool,
+    looked: Option<Instant>,
     caret: Option<Caret>,
     /// When the caret last moved: it is solid then, and blinks from there on.
     caret_since: Option<Instant>,
@@ -69,15 +74,43 @@ pub fn bump(v: &View) {
     v.state().picture.busy_until = Some(Instant::now() + Duration::from_secs(3));
 }
 
+/// The page says that it may look different now.
+pub fn changed(v: &View) {
+    const A_MOMENT: Duration = Duration::from_millis(300);
+    {
+        let mut s = v.state();
+        s.picture.tells = true;
+        let until = Instant::now() + A_MOMENT;
+        s.picture.busy_until = s.picture.busy_until.max(Some(until));
+    }
+    // Its thread may have settled down to wait.
+    v.run(|_| {});
+}
+
 /// How long the view's thread may wait for work before the next capture; `None` if the
 /// view is not on screen.
 pub fn pause(v: &View) -> Option<Duration> {
     let s = v.state();
-    (s.picture.on_screen && s.page.is_some()).then(|| if s.picture.busy() { BUSY } else { QUIET })
+    (s.picture.on_screen && s.page.is_some()).then(|| match () {
+        _ if s.picture.busy() => BUSY,
+        // The text cursor blinks.
+        _ if s.picture.caret.is_some() || !s.picture.tells => QUIET,
+        _ => STILL,
+    })
 }
 
 pub fn tick(v: &Arc<View>) {
-    if capture(v) {
+    // The cursor blinks more often than a still page is looked at.
+    let is_time = {
+        let mut s = v.state();
+        let p = &mut s.picture;
+        let is_time = p.busy() || !p.tells || p.looked.is_none_or(|t| t.elapsed() >= STILL);
+        if is_time {
+            p.looked = Some(Instant::now());
+        }
+        is_time
+    };
+    if is_time && capture(v) {
         // More may follow (a page that is being filled in, an animation).
         bump(v);
         sync_caret(v);

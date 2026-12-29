@@ -12,7 +12,7 @@ pub mod x64_asm;
 pub use context::Arm64Context;
 pub use elf_emit::{emit_elf64, OmaImportRecord, OmaMetaHeader, ParsedAotElf, OMA_ELF_MAGIC, OMA_ELF_VERSION};
 pub use lower::{entry_trampoline, translate_arm64_text, AotCodeOutput, AotTranslationStats, AOT_EXIT_SENTINEL};
-pub use prebind_x64::{analyze_x64_text, X64PrebindReport};
+pub use prebind_x64::{analyze_x64_text, may_have_raw_syscalls, X64PrebindReport};
 
 use obuntu_macho::fat::{select_slice, ArchPreference};
 use obuntu_macho::fixups::analyze_fixups;

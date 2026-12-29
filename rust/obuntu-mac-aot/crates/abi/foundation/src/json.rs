@@ -302,14 +302,11 @@ impl<'a> JsonParser<'a> {
                 }
                 0x00..=0x1F => return Err("Unescaped control character in JSON string"),
                 _ => {
-                    // Decode UTF-8 sequence starting at self.pos - 1
+                    // All up to what means something, at once.
                     let start = self.pos - 1;
-                    let s = std::str::from_utf8(&self.bytes[start..])
-                        .or_else(|e| std::str::from_utf8(&self.bytes[start..start + e.valid_up_to()]))
-                        .map_err(|_| "Invalid UTF-8 in JSON string")?;
-                    let ch = s.chars().next().ok_or("Invalid UTF-8")?;
-                    out.push(ch);
-                    self.pos = start + ch.len_utf8();
+                    let more = self.bytes[self.pos..].iter().position(|b| matches!(b, b'"' | b'\\' | 0x00..=0x1F));
+                    self.pos = more.map_or(self.bytes.len(), |n| self.pos + n);
+                    out.push_str(std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "Invalid UTF-8 in JSON string")?);
                 }
             }
         }

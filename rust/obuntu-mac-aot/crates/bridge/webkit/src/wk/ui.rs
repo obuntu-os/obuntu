@@ -85,6 +85,7 @@ fn message(v: &Arc<View>, page: &Page, p: &Json) {
     let get = |k: &str| field(data, k).at("value").as_str().unwrap_or_default().to_owned();
     let flag = |k: &str| field(data, k).at("value").as_bool().unwrap_or_default();
     match get("k").as_str() {
+        "changed" => super::render::changed(v),
         "copy" => {
             let pb = send(cls("NSPasteboard"), "generalPasteboard", &[]);
             send(pb, "clearContents", &[]);

@@ -639,6 +639,10 @@ impl NativeWaylandWindow {
         Ok(())
     }
 
+    /// The descriptor that is ready when the desktop has something to say.
+    pub fn descriptor(&self) -> i32 {
+        self.stream.as_raw_fd()
+    }
     pub fn pump_events(&mut self, timeout_ms: i32) -> Result<Vec<WaylandEvent>, String> {
         self.looked = Instant::now();
         self.show_cursor()?;
