@@ -586,15 +586,35 @@ EOF
   fido2)
     if gui; then
       devs="$(systemd-cryptenroll --fido2-device=list 2>/dev/null || true)"
-      sp="$(spec '{"title":"Security key (FIDO2 / YubiKey)","icon":"󰌋","ok":"Register my key","cancel":"Close",
-        "text":"Register a hardware security key so it can be used for signing in.",
-        "fields":[{"id":"d","type":"info","label":"Keys plugged in","mono":True,"value":a[0] or "No security key detected. Plug one in first."},
-                  {"id":"h","type":"info","value":"Registering saves the key to ~/.config/Yubico/u2f_keys (installs libpam-u2f if needed). Touch the key when it blinks.\n\nTo unlock an encrypted disk with the key (advanced): sudo systemd-cryptenroll --fido2-device=auto /dev/<disk>"}]}' "$devs")"
+      has_keys=0
+      [[ -s "$HOME/.config/Yubico/u2f_keys" ]] && has_keys=1
+      if (( has_keys )); then
+        sp="$(spec '{"title":"Security key (FIDO2 / YubiKey)","icon":"󰌋","ok":"Continue","cancel":"Close",
+          "text":"Register a hardware security key so it can be used for signing in (password sign-in always stays as fallback).",
+          "fields":[{"id":"d","type":"info","label":"Keys plugged in","mono":True,"value":a[0] or "No security key detected. Plug one in first."},
+                    {"id":"mode","type":"choice","label":"Existing key found","value":"append",
+                     "options":[{"value":"append","label":"Add as a backup key (keep existing)"},
+                                {"value":"replace","label":"Replace existing keys"}]},
+                    {"id":"h","type":"info","value":"Saves to ~/.config/Yubico/u2f_keys (mode 0600), installs libpam-u2f if needed, and enables PAM U2F via pam-auth-update.\n\nTo unlock an encrypted disk with the key (advanced): sudo systemd-cryptenroll --fido2-device=auto /dev/<disk>"}]}' "$devs")"
+      else
+        sp="$(spec '{"title":"Security key (FIDO2 / YubiKey)","icon":"󰌋","ok":"Register my key","cancel":"Close",
+          "text":"Register a hardware security key so it can be used for signing in (password sign-in always stays as fallback).",
+          "fields":[{"id":"d","type":"info","label":"Keys plugged in","mono":True,"value":a[0] or "No security key detected. Plug one in first."},
+                    {"id":"h","type":"info","value":"Saves to ~/.config/Yubico/u2f_keys (mode 0600), installs libpam-u2f if needed, and enables PAM U2F via pam-auth-update.\n\nTo unlock an encrypted disk with the key (advanced): sudo systemd-cryptenroll --fido2-device=auto /dev/<disk>"}]}' "$devs")"
+      fi
       if gui_form "$sp"; then
-        exec obuntu-task "Registering security key" "{ command -v pamu2fcfg >/dev/null || pkexec apt-get install -y libpam-u2f; } && mkdir -p ~/.config/Yubico && echo 'Touch your key now...' && pamu2fcfg > ~/.config/Yubico/u2f_keys.new && mv ~/.config/Yubico/u2f_keys.new ~/.config/Yubico/u2f_keys && echo 'Security key registered.'"
+        mode="replace"
+        if (( has_keys )); then
+          mode="$(fv mode)"
+        fi
+        if [[ "$mode" == "append" ]]; then
+          exec obuntu-task "Adding backup security key" "{ command -v pamu2fcfg >/dev/null || pkexec apt-get install -y libpam-u2f; } && mkdir -p -m 700 ~/.config/Yubico && echo 'Touch your backup key now...' && { cat ~/.config/Yubico/u2f_keys; pamu2fcfg -n; } > ~/.config/Yubico/u2f_keys.new && chmod 600 ~/.config/Yubico/u2f_keys.new && mv ~/.config/Yubico/u2f_keys.new ~/.config/Yubico/u2f_keys && pkexec pam-auth-update --enable obuntu-u2f && echo 'Backup security key added and FIDO2 sign-in is on.'"
+        else
+          exec obuntu-task "Registering security key" "{ command -v pamu2fcfg >/dev/null || pkexec apt-get install -y libpam-u2f; } && mkdir -p -m 700 ~/.config/Yubico && echo 'Touch your key now...' && pamu2fcfg > ~/.config/Yubico/u2f_keys.new && chmod 600 ~/.config/Yubico/u2f_keys.new && mv ~/.config/Yubico/u2f_keys.new ~/.config/Yubico/u2f_keys && pkexec pam-auth-update --enable obuntu-u2f && echo 'Security key registered and FIDO2 sign-in is on.'"
+        fi
       fi
     fi
-    obuntu_term_run "FIDO2 / YubiKey Setup" bash -lc "echo '=== FIDO2 / Hardware Security Key ==='; echo 'PAM U2F: obuntu-pkg install libpam-u2f && mkdir -p ~/.config/Yubico && pamu2fcfg > ~/.config/Yubico/u2f_keys'; echo 'LUKS2 FIDO2: sudo systemd-cryptenroll --fido2-device=auto /dev/<luks-dev>'; systemd-cryptenroll --fido2-device=list 2>/dev/null || true; read -rp 'Press Enter...'"
+    obuntu_term_run "FIDO2 / YubiKey Setup" bash -lc "echo '=== FIDO2 / Hardware Security Key ==='; echo 'PAM U2F: obuntu-pkg install libpam-u2f && mkdir -p -m 700 ~/.config/Yubico && pamu2fcfg > ~/.config/Yubico/u2f_keys && chmod 600 ~/.config/Yubico/u2f_keys && sudo pam-auth-update --enable obuntu-u2f'; echo 'Backup key: pamu2fcfg -n >> ~/.config/Yubico/u2f_keys'; echo 'LUKS2 FIDO2: sudo systemd-cryptenroll --fido2-device=auto /dev/<luks-dev>'; systemd-cryptenroll --fido2-device=list 2>/dev/null || true; read -rp 'Press Enter...'"
     ;;
   qualys)
     exec obuntu-task --show "Qualys Cloud Agent" "obuntu-qualys-check --setup"
