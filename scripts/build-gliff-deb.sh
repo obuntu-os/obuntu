@@ -5,8 +5,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GLIFF_TAG="${GLIFF_TAG:-v0.5.1}"
-GLIFF_COMMIT="${GLIFF_COMMIT:-fc8cb3bf7e940ac8820ca16efb3735c150283061}"
+GLIFF_TAG="${GLIFF_TAG:-v0.5.3}"
+GLIFF_COMMIT="${GLIFF_COMMIT:-2f5a49a19d1856f79d3a47ee9ec54f13881e3a94}"
 OUT_DIR="${ROOT_DIR}/build/debs"
 ENGINE="${CONTAINER_ENGINE:-docker}"
 mkdir -p "${OUT_DIR}"
